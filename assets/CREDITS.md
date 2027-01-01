@@ -157,3 +157,46 @@ AI 생성물 0건. LottieFiles에서 내려받은 GIF 35종을 결과별 랜덤 
 - `split_what.mp4` — "What?" by **Orenji Studio** — https://lottiefiles.com/free-animation/what-nQLR8Zpg8j
 - `split_dizzy_emoji.mp4` — "Dizzy 3D Emoji" by **Permadi Creative** — https://lottiefiles.com/free-animation/dizzy-3d-emoji-uRSzIWqsYJ
 - `split_shocked_lolo.mp4` — "Shocked Lolo" by **LottieFiles** — https://lottiefiles.com/free-animation/shocked-lolo-9wTai5YwBk
+
+## v1.9 — 레트로 전광판 애니메이션 34종 (assets/crt/retro/*.mp4)
+
+출처: 사용자가 수집한 레트로 볼링 GIF 35종(중복 1종 제외 = 34종). 원본은 Brunswick **Frameworx Exciter** 볼링장 애니메이션(저작권 표기 1995/1999 Brunswick)이며, `archive.org` 의 `brunswick-frameworx-ten-pin-animations` 아카이브와 파일 용량·MD5·프레임을 대조해 공식 애니메이션 이름을 식별했습니다. 변환: 512×320 H.264/yuv420p, 30 fps, 무음, 마지막 프레임 0.45 s 정지 + 0.45 s 페이드아웃 꼬리 포함, `+faststart`.
+
+| 파일 | 공식 이름 | 분류 | 비고 |
+|---|---|---|---|
+| open_golf_hook.mp4 | OPENFRM3 | OPEN | 3핀 중 1핀 |
+| gutter_jail_sheriff.mp4 | OPENFRM2 | GUTTER | 감옥에 갇힌 볼 |
+| open_armor_sign.mp4 | OPENFRM1 | OPEN | "YOU'RE OPEN" |
+| spare_lumberjack_dog.mp4 | SPARE2 | SPARE | 밀림 나무꾼 핀 |
+| strike_baseball.mp4 | STRIKE1 | STRIKE | 야구공 스트라이크 |
+| spare_sparedini.mp4 | SPARE2_alt | SPARE | 스페어디니 |
+| split_pins_step_aside.mp4 | SPLTLEAV | SPLIT | 비켜서는 10핀 |
+| strike_redhead_bomb.mp4 | REDHEAD | STRIKE | 빨간 머리 폭탄 |
+| spare_cartoon_target.mp4 | SPARE1 | SPARE | 과녁 핀 박살 |
+| spare_ufo_beam.mp4 | SPARE3 | SPARE | UFO 빔 |
+| strike_rhino_pro_charge.mp4 | STRIKE2 | STRIKE | RHINO PRO |
+| strike_terminator_x.mp4 | STRIKE2_alt | STRIKE | 금속 X |
+| strike_big_red_x.mp4 | STRIKE3 | STRIKE | 거대한 빨간 X |
+| open_head_pin_goal.mp4 | HEADPIN | OPEN | 헤드핀 1개 |
+| spare_boxing_champ.mp4 | HILGGAME | SPARE | THE CHAMP |
+| split_lightning.mp4 | SPLTLEAV_alt | SPLIT | 번개 SPLIT |
+| turkey_monster_truck_4inrow.mp4 | STRIKE4 | TURKEY (4연속) | 4 IN A ROW |
+| double_split_lane.mp4 | DOUBLE3 | DOUBLE | 갈라진 두 레인 |
+| double_steamroller.mp4 | DOUBLE2 | DOUBLE | 스팀롤러 |
+| open_fence_bulls.mp4 | FENCE | OPEN | 울타리 황소떼 |
+| foul_referee.mp4 | FOUL | FOUL | 심판 파울 선언 |
+| special_clean_game.mp4 | CLEANGAM | SPECIAL | CLEAN GAME |
+| open_chop_off.mp4 | CHOPOFF | OPEN | 핀 2개 생존 |
+| special_beer_frame.mp4 | BEERFRAM | SPECIAL | BEER FRAME |
+| split_aces_7_10.mp4 | ACES | SPLIT | 7·10 스플릿 |
+| turkey_five_in_a_row.mp4 | STRIKE5 | TURKEY (5연속) | FIVE IN A ROW |
+| turkey_six_in_a_row.mp4 | STRIKE6 | TURKEY (6연속) | SIX IN A ROW |
+| turkey_lucky_7_in_a_row.mp4 | STRIKE7 | TURKEY (7연속) | Lucky 7 IN A ROW |
+| turkey_eight_in_a_row.mp4 | STRIKE8 | TURKEY (8연속) | 8 IN A ROW |
+| turkey_nine_in_a_row.mp4 | STRIKE9 | TURKEY (9연속) | NINE IN A ROW |
+| turkey_hang_10_in_a_row.mp4 | STRIKE10 | TURKEY (10연속) | HANG 10 IN A ROW |
+| turkey_eleven_in_a_row.mp4 | STRIKE11 | TURKEY (11연속) | ELEVEN IN A ROW |
+| turkey_cooked_bird.mp4 | TURKEY2 | TURKEY (3연속) | TURKEY (COOKED!) |
+| turkey_egg_hatch.mp4 | TURKEY1 | TURKEY (3연속) | TURKEY 부화 |
+
+> v1.6~v1.8에서 쓰던 LottieFiles 전광판 클립 35종(Lottie Simple License)은 v1.9에서 이 레트로 세트로 전면 교체되었습니다. `assets/crt/funny/*.mp4`(구 클립)는 참고용으로 남겨 두었습니다.

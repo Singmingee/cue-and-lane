@@ -422,6 +422,23 @@ export class BowlingRules {
     return rows;
   }
 
+  /** v1.9 — end-of-game statistics for the result card: strike rate · spare rate · best strike streak. */
+  shotStats(player = 0) {
+    const row = this.rolls[player] || [];
+    let strikes = 0, spares = 0, frames = 0, best = 0, run = 0;
+    for (let f = 0; f < 10; f++) {
+      const fr = row[f] || []; if (!fr.length) continue;
+      frames++;
+      if (fr[0] === 10) { strikes++; run++; if (run > best) best = run; }
+      else { run = 0; if (fr.length >= 2 && fr[0] + fr[1] === 10) spares++; }
+    }
+    return {
+      frames, strikes, spares, bestStreak: best,
+      strikePct: frames ? Math.round((strikes / frames) * 100) : 0,
+      sparePct: frames ? Math.round((spares / frames) * 100) : 0,
+    };
+  }
+
   currentTotals() {
     if (this.mode === 'spare') return [this.stageResults.filter(Boolean).length, 0];
     return this.totals();

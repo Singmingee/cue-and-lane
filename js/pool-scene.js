@@ -4,14 +4,14 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
-import { PoolPhysics, makePocketTable, makeCaromTable, powerToSpeed, speedToPower } from './pool-physics.js?v=1.8';
-import { PoolRules, chooseAIShot, POOL_MODES, POCKET_LABELS as POCKET_NAMES, isSolid, isStripe } from './pool-rules.js?v=1.8';
-import { CUE_SKINS, findSkin } from './skins.js?v=1.8';
+import { PoolPhysics, makePocketTable, makeCaromTable, powerToSpeed, speedToPower } from './pool-physics.js?v=1.9';
+import { PoolRules, chooseAIShot, POOL_MODES, POCKET_LABELS as POCKET_NAMES, isSolid, isStripe } from './pool-rules.js?v=1.9';
+import { CUE_SKINS, findSkin } from './skins.js?v=1.9';
 import { EffectComposer } from '../vendor/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from '../vendor/jsm/postprocessing/RenderPass.js';
 import { OutputPass } from '../vendor/jsm/postprocessing/OutputPass.js';
-import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=1.8';
-import { spatialFromCamera, hapticPatternFor } from './audio.js?v=1.8';
+import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=1.9';
+import { spatialFromCamera, hapticPatternFor } from './audio.js?v=1.9';
 
 export const FELT_Y = 0.7614; // measured felt surface height of pool_table.glb (metres)
 // v1.2 cue power curve lives in pool-physics.js (powerToSpeed / speedToPower) so Node tests can import it
@@ -80,8 +80,8 @@ function drawCueGrain(ctx, w, h, base, kind) {
     // wood grain — wavy lines running along the cue (vertical in the wrapped texture)
     for (let i = 0; i < 90; i++) {
       const x0 = Math.random() * w, amp = 1 + Math.random() * 3, fr = 0.018 + Math.random() * 0.04, ph = Math.random() * 6.28;
-      ctx.strokeStyle = Math.random() < 0.55 ? `rgba(0,0,0,${(0.05 + Math.random() * 0.15).toFixed(3)})` : `rgba(255,255,255,${(0.04 + Math.random() * 0.1).toFixed(3)})`;
-      ctx.lineWidth = 0.6 + Math.random() * 1.6;
+      ctx.strokeStyle = Math.random() < 0.55 ? `rgba(40,20,6,${(0.10 + Math.random() * 0.24).toFixed(3)})` : `rgba(255,236,200,${(0.06 + Math.random() * 0.14).toFixed(3)})`;
+      ctx.lineWidth = 0.7 + Math.random() * 1.9;
       ctx.beginPath();
       for (let y = 0; y <= h; y += 8) { const x = x0 + Math.sin(y * fr + ph) * amp; if (y === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); }
       ctx.stroke();
@@ -114,6 +114,21 @@ function drawCueForearm(ctx, w, h, L) {
   }
 }
 function drawCueBaseWrap(ctx, w, h, base, kind) { drawCueGrain(ctx, w, h, base, kind); }
+
+/** v1.9 — grip wrap: pressed-linen rings (horizontal threads) for cloth wraps, fine stipple for rubber/carbon grips. */
+function drawCueWrap(ctx, w, h, base, metal) {
+  ctx.fillStyle = base; ctx.fillRect(0, 0, w, h);
+  if (metal > 0.5) return;   // metallic wraps stay clean
+  const dark = _shade(base, -0.22), light = _shade(base, 0.18);
+  for (let y = 0; y < h; y += 2) {
+    ctx.fillStyle = (y / 2) % 2 ? dark : light; ctx.globalAlpha = 0.55;
+    ctx.fillRect(0, y, w, 1);
+  }
+  ctx.globalAlpha = 1;
+  // linen cross threads
+  for (let x = 0; x < w; x += 4) { ctx.strokeStyle = 'rgba(0,0,0,0.12)'; ctx.beginPath(); ctx.moveTo(x + ((x / 4) % 2 ? 1 : 0), 0); ctx.lineTo(x, h); ctx.stroke(); }
+  for (let y = 0; y < h; y += 16) { ctx.fillStyle = 'rgba(0,0,0,0.20)'; ctx.fillRect(0, y, w, 1.5); ctx.fillStyle = 'rgba(255,255,255,0.10)'; ctx.fillRect(0, y + 2, w, 1); }
+}
 
 export class PoolGame {
   constructor(app) {
@@ -156,7 +171,7 @@ export class PoolGame {
     // ---- v1.2 shot-follow camera state machine
     this.shotCam = null;          // { phase:'recoil'|'track'|'hold'|'return', t, ... }
     this._camLock = false;
-    this.baseFov = 44;
+    this.baseFov = 47;   // v1.9: +3° — pocket mouths and corners stay clear of the HUD panels
     this.shake = 0; this.slowmoT = 0;   // v1.4: break camera shake + 8-ball slow-mo
     // ---- v1.7: game-feel · cinematic post-processing · volumetric · match-point slow-mo
     this.hitStop = 0; this.timeScale = 1; this.matchSlow = null; this._cineW = 0; this._matchPocket = -1;
@@ -257,6 +272,12 @@ export class PoolGame {
         roughness: 0.04, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.02, envMapIntensity: 1.2,
         specularIntensity: 1.0,
       });
+      // v1.9: international standard colour feel — cobalt 2 · deep crimson 3 · deep purple 4/12 · vivid orange 5 · burgundy 7.
+      // A multiply tint deepens those hues, and a softer roughness / lower env intensity tames the harsh vertical
+      // HDRI stripe reflections into a smooth pub/studio sheen.
+      const BALL_TINT = { 2: 0xb6c8ff, 3: 0xffb9a8, 4: 0xbfa8ff, 12: 0xbfa8ff, 5: 0xffd9a8, 7: 0xff9a9a };
+      if (BALL_TINT[id]) mat.color = new THREE.Color(BALL_TINT[id]);
+      mat.roughness = 0.10; mat.clearcoat = 0.9; mat.clearcoatRoughness = 0.08; mat.envMapIntensity = 0.62; mat.specularIntensity = 0.7;
       this.templates[id] = { geometry: g, material: mat, radius };
     });
     // ---- procedural balls (cue ball + carom balls)
@@ -267,10 +288,11 @@ export class PoolGame {
       for (const [u, v] of dots) { ctx.beginPath(); ctx.arc(u * w, v * h, 9, 0, TAU); ctx.fill(); }
     });
     this.plainTex = {};
-    for (const [k, col] of [['white', '#f7f3e6'], ['yellow', '#f2c81f'], ['red', '#c9251b']]) {
+    // v1.9: solid carom ball colours (no baked white blob) — a clearly crimson red, vivid yellow, ivory white
+    for (const [k, col] of [['white', '#f4efe2'], ['yellow', '#f0c21c'], ['red', '#bf1a15']]) {
       this.plainTex[k] = makeCanvasTex(64, 64, (ctx, w, h) => {
-        const g = ctx.createRadialGradient(w * 0.4, h * 0.4, 2, w * 0.5, h * 0.5, w * 0.7);
-        g.addColorStop(0, '#ffffff'); g.addColorStop(0.35, col); g.addColorStop(1, col);
+        const g = ctx.createRadialGradient(w * 0.42, h * 0.4, 2, w * 0.5, h * 0.5, w * 0.72);
+        g.addColorStop(0, _shade(col, 0.16)); g.addColorStop(0.55, col); g.addColorStop(1, _shade(col, -0.22));
         ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
       });
     }
@@ -410,7 +432,7 @@ export class PoolGame {
     set('shaft', { color: '#ffffff', map: tex.shaft, rough: L.shaftRough ?? 0.34, metal: L.shaftMetal ?? 0.04 });
     set('ring', { color: L.ring, rough: L.ringRough ?? 0.28, metal: L.ringMetal ?? 0.9, clear: 0.3 });
     set('forearm', { color: '#ffffff', map: tex.forearm, rough: L.forearmRough ?? 0.32, metal: L.forearmMetal ?? 0.04 });
-    set('wrap', { color: L.wrap, rough: L.wrapRough ?? 0.75, metal: L.wrapMetal ?? 0.0, clear: 0.05 });
+    set('wrap', { color: '#ffffff', map: tex.wrap, rough: L.wrapRough ?? 0.75, metal: L.wrapMetal ?? 0.0, clear: 0.05 });
     set('butt', { color: '#ffffff', map: tex.butt, rough: L.buttRough ?? 0.34, metal: L.buttMetal ?? 0.04 });
     set('cap', { color: L.ring, rough: L.ringRough ?? 0.28, metal: L.ringMetal ?? 0.9, clear: 0.3 });
   }
@@ -463,9 +485,10 @@ export class PoolGame {
       shaft: makeCanvasTex(256, 256, (ctx, w, h) => drawCueGrain(ctx, w, h, L.shaft, L.shaftMap)),
       forearm: makeCanvasTex(512, 128, (ctx, w, h) => drawCueForearm(ctx, w, h, L)),
       butt: makeCanvasTex(256, 256, (ctx, w, h) => drawCueGrain(ctx, w, h, L.butt, L.buttMap)),
+      wrap: makeCanvasTex(128, 64, (ctx, w, h) => drawCueWrap(ctx, w, h, L.wrap, L.wrapMetal)),
     };
     for (const k in tex) { tex[k].wrapS = tex[k].wrapT = THREE.RepeatWrapping; tex[k].anisotropy = 4; tex[k].needsUpdate = true; }
-    tex.shaft.repeat.set(1, 3); tex.butt.repeat.set(1, 1);
+    tex.shaft.repeat.set(1, 3); tex.butt.repeat.set(1, 1); tex.wrap.repeat.set(2, 2);
     this.cueTexCache[skin.id] = tex;
     return tex;
   }
@@ -478,9 +501,13 @@ export class PoolGame {
       const l = new THREE.Line(geo, mat); l.frustumCulled = false; l.renderOrder = 5; return l;
     };
     // v1.2: clean aim guides — v1.4: thin, translucent DASHED ribbons (brass / ivory) instead of thick white bars
+    // v1.9: round soft dots (not square bars) — a thin translucent dotted line that lets the felt grain show
     const dashTex = (() => {
-      const c = document.createElement('canvas'); c.width = 32; c.height = 4; const x = c.getContext('2d');
-      x.fillStyle = '#000'; x.fillRect(0, 0, 32, 4); x.fillStyle = '#fff'; x.fillRect(0, 0, 19, 4);
+      const c = document.createElement('canvas'); c.width = 64; c.height = 16; const x = c.getContext('2d');
+      x.clearRect(0, 0, 64, 16);
+      const g = x.createRadialGradient(32, 8, 1, 32, 8, 8);
+      g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.62, 'rgba(255,255,255,0.95)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+      x.fillStyle = g; x.beginPath(); x.arc(32, 8, 8, 0, Math.PI * 2); x.fill();
       const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
     })();
     this._dashTex = dashTex;
@@ -489,7 +516,7 @@ export class PoolGame {
       const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthTest: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, alphaMap: a }));
       m.renderOrder = order; m.frustumCulled = false; m.rotation.x = -Math.PI / 2; m.visible = false; return m;
     };
-    this.guideCue = mkRibbon(0xfff6e2, 0.82, 6);        // cue ball path — thin dashed ivory
+    this.guideCue = mkRibbon(0xfff6e2, 0.66, 6);        // cue ball path — thin dotted ivory
     // v1.4: object-ball path is solid-thin and FADES OUT toward its clipped end (alpha gradient)
     const fade = (() => {
       const c = document.createElement('canvas'); c.width = 64; c.height = 4; const x = c.getContext('2d');
@@ -499,8 +526,9 @@ export class PoolGame {
     })();
     this.guideObj = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0xe7bd7d, transparent: true, opacity: 0.92, depthTest: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, alphaMap: fade }));
     this.guideObj.renderOrder = 6; this.guideObj.frustumCulled = false; this.guideObj.rotation.x = -Math.PI / 2; this.guideObj.visible = false;
-    this.guideCueAfter = mkRibbon(0x9fd8ff, 0.55, 5);   // cue ball after contact
-    this.guideGlow = mkRibbon(0xffe7c0, 0.10, 5);       // soft under-glow of the cue path
+    this.guideCueAfter = mkRibbon(0x9fd8ff, 0.5, 5);    // cue ball after contact
+    this.guideGlow = mkRibbon(0xffe7c0, 0.05, 5);       // very soft under-glow of the cue path (barely there)
+    this.guideTangent = mkRibbon(0xbfe9ff, 0.5, 5);     // v1.9: cue-ball tangent (separation angle) line at contact
     // opponent's live aim line while it is their turn (online rooms)
     this.remoteLine = mkLine(0xd4a259, 0.95);
     this.remoteLine.visible = false;
@@ -516,7 +544,7 @@ export class PoolGame {
     gs.position.y = 1.0; gs.renderOrder = 7; this.ghost.add(gs);
     this.aimDot = new THREE.Mesh(new THREE.SphereGeometry(0.014, 12, 8), new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, toneMapped: false }));
     this.aimDot.renderOrder = 8;
-    this.guideGroup.add(this.guideGlow, this.guideCue, this.guideObj, this.guideCueAfter, this.ghost, this.aimDot);
+    this.guideGroup.add(this.guideGlow, this.guideCue, this.guideObj, this.guideCueAfter, this.guideTangent, this.ghost, this.aimDot);
     // v1.2: called-pocket ring for the 8 ball (WPA call shot)
     this.callRing = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.005, 10, 40), new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.95, depthTest: false }));
     this.callRing.rotation.x = -Math.PI / 2; this.callRing.renderOrder = 7; this.callRing.visible = false;
@@ -596,16 +624,17 @@ export class PoolGame {
     });
     this.feltAoTex = aoCircle;
     // 3) pockets: deep dark throat + soft leather rim + slim brass/metallic inner trim (metalness 0.8 · roughness 0.25)
-    const metalMat = new THREE.MeshStandardMaterial({ color: 0xc9a35a, roughness: 0.25, metalness: 0.8, envMapIntensity: 1.3 });
+    // v1.9: matte aged leather/rubber rim (no more glossy highlights) + subdued brass trim
+    const metalMat = new THREE.MeshStandardMaterial({ color: 0x9c7a3c, roughness: 0.46, metalness: 0.55, envMapIntensity: 0.55 });
     this.pocketMetalMat = metalMat;
-    const leatherMat = new THREE.MeshStandardMaterial({ color: 0x2a1a12, roughness: 0.62, metalness: 0.02, envMapIntensity: 0.4 });
+    const leatherMat = new THREE.MeshStandardMaterial({ color: 0x17100c, roughness: 0.94, metalness: 0.0, envMapIntensity: 0.12 });
     this.pocketLeatherMat = leatherMat;
     const throatMat = new THREE.MeshBasicMaterial({ color: 0x020303, toneMapped: false });
     for (const pk of T.pockets) {
       const ao = new THREE.Mesh(new THREE.PlaneGeometry(pk.R * 2.5, pk.R * 2.5), new THREE.MeshBasicMaterial({ map: aoCircle, transparent: true, depthWrite: false, toneMapped: false, opacity: 0.85 }));
       ao.rotation.x = -Math.PI / 2; ao.position.set(pk.x * 0.9, FELT_Y + 0.0025, pk.z * 0.9); ao.renderOrder = 2; g.add(ao);
       // deep dark mouth
-      const throat = new THREE.Mesh(new THREE.CircleGeometry(pk.R * 0.86, 28), throatMat);
+      const throat = new THREE.Mesh(new THREE.CircleGeometry(pk.R * 0.95, 28), throatMat);
       throat.rotation.x = -Math.PI / 2; throat.position.set(pk.x * 0.965, FELT_Y + 0.002, pk.z * 0.965); throat.renderOrder = 2; g.add(throat);
       // leather rim + slim brass inner trim — v1.5: FLUSH inside the pocket mouth at felt height.
       // v1.4 placed them at FELT_Y + 0.03 / +0.04 with the full 0.09 m radius: above the cushion nose they read as
@@ -1169,7 +1198,7 @@ export class PoolGame {
     let mesh;
     if (id === 0) {
       const geo = new THREE.SphereGeometry(R_POOL, 48, 32);
-      const mat = new THREE.MeshPhysicalMaterial({ map: this.cueBallTex, roughness: 0.04, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.02, envMapIntensity: 1.2 });
+      const mat = new THREE.MeshPhysicalMaterial({ map: this.cueBallTex, roughness: 0.16, metalness: 0.0, clearcoat: 0.55, clearcoatRoughness: 0.16, envMapIntensity: 0.4, specularIntensity: 0.45 });
       mesh = new THREE.Mesh(geo, mat);
     } else {
       const tpl = this.templates[id];
@@ -1185,7 +1214,7 @@ export class PoolGame {
     if (this.kind === 'carom') {
       const geo = new THREE.SphereGeometry(R_CAROM, 48, 32);
       const texKey = b.id === 0 ? 'white' : b.id === 1 ? 'yellow' : 'red';
-      const mat = new THREE.MeshPhysicalMaterial({ map: this.plainTex[texKey], roughness: 0.04, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.02, envMapIntensity: 1.2 });
+      const mat = new THREE.MeshPhysicalMaterial({ map: this.plainTex[texKey], roughness: 0.16, metalness: 0.0, clearcoat: 0.55, clearcoatRoughness: 0.16, envMapIntensity: 0.4, specularIntensity: 0.45 });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.castShadow = true; mesh.receiveShadow = true;
       return mesh;
@@ -1359,16 +1388,22 @@ export class PoolGame {
       mesh.scale.set(len, width, 1);
       // v1.4: dashed pattern follows the real length (≈ 4.6 cm dash + 3.2 cm gap)
       const am = mesh.material.alphaMap;
-      if (am) am.repeat.x = Math.max(1, Math.round(len / 0.078));
+      if (am) am.repeat.x = Math.max(1, Math.round(len / 0.062));   // v1.9: round dots ≈ 3.6 cm pitch
     };
-    ribbon(this.guideGlow, g.pts, 0.050);
-    ribbon(this.guideCue, g.pts, 0.0075);
-    ribbon(this.guideCueAfter, g.cueAfter, 0.0055);
+    ribbon(this.guideGlow, g.pts, 0.030);
+    ribbon(this.guideCue, g.pts, 0.0052);
+    ribbon(this.guideCueAfter, g.cueAfter, 0.0045);
     if (ghostHidden) { this.guideGlow.visible = false; this.guideCue.visible = false; this.guideCueAfter.visible = false; }
     if (g.objLine) {
       const L = g.objLine.len || 0.4;
-      ribbon(this.guideObj, [[g.objLine.x0, g.objLine.z0], [g.objLine.x0 + g.objLine.dx * L, g.objLine.z0 + g.objLine.dz * L]], 0.0075);
-    } else this.guideObj.visible = false;
+      ribbon(this.guideObj, [[g.objLine.x0, g.objLine.z0], [g.objLine.x0 + g.objLine.dx * L, g.objLine.z0 + g.objLine.dz * L]], 0.0056);
+      // v1.9: tangent line — the cue ball leaves along the line perpendicular to the object-ball path at the
+      // ghost-ball centre (90° separation angle). Drawn both ways, short and faint.
+      if (!ghostHidden && g.objInfo) {
+        const tx = -g.objLine.dz, tz = g.objLine.dx, TL = 0.14;
+        ribbon(this.guideTangent, [[g.objInfo.ghostX - tx * TL, g.objInfo.ghostZ - tz * TL], [g.objInfo.ghostX + tx * TL, g.objInfo.ghostZ + tz * TL]], 0.004);
+      } else this.guideTangent.visible = false;
+    } else { this.guideObj.visible = false; this.guideTangent.visible = false; }
     if (ghostHidden) {
       this.ghost.visible = false;
     } else if (g.objInfo) {
@@ -2405,7 +2440,7 @@ export class PoolGame {
     if (!Number.isFinite(h) || h <= 0) h = Math.max(1, this.app.height || 1);
     this.camera.aspect = w / h;
     this.portrait = w < h;
-    this.baseFov = this.portrait ? 56 : 42;   // v1.2: portrait 56° / landscape 42° (benchmark P0-6)
+    this.baseFov = this.portrait ? 58 : 45;   // v1.9: +2~3° over v1.8 (56/42) — pocket mouths & corners never hidden behind the HUD
     if (this.cameraMode !== 'top' && this.state !== 'home') this.camera.fov = this.baseFov;
     this.camera.updateProjectionMatrix();
     this._sizeComposer(w, h);

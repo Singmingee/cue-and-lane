@@ -1568,3 +1568,207 @@ textarea.adm-in.adm-ta { width: 100%; height: auto; padding: 8px 10px; resize: v
   .turn-banner .tb-name { font-size: clamp(21px, 6.4vw, 30px); }
   .loading-meta #loading-pct { font-size: 19px; }
 }
+
+/* =====================================================================================
+   v1.9 — 마스터 폴리시: 레트로 전광판 · 남은 공 좌우 분리 · 미니 스코어 스트립 ·
+          조건 배지 · 카드 캐러셀 화살표 · 오일 히트맵 버튼 · 경기 통계 · 확인 모달
+   ===================================================================================== */
+
+/* ---- 공통: 조건 배지 (cta-note 회색 문구 → 읽기 쉬운 칩) ---- */
+.cta-badges { flex: 1 1 220px; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.cond-badge { display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px 4px 7px; border-radius: 999px; background: rgba(255, 255, 255, 0.055); border: 1px solid rgba(255, 255, 255, 0.16); color: var(--ivory); font-family: var(--font-display); font-weight: 700; font-size: 11px; letter-spacing: 0.01em; white-space: nowrap; line-height: 1.15; }
+.cond-badge .ic { width: 12px; height: 12px; flex: none; }
+.cond-badge.gold { background: rgba(212, 162, 89, 0.16); border-color: rgba(231, 189, 125, 0.6); color: var(--brass-hi); }
+.cond-badge.on { background: rgba(120, 220, 170, 0.10); border-color: rgba(120, 220, 170, 0.42); color: #b9f2d6; }
+.cond-badge.warn { background: rgba(224, 88, 76, 0.16); border-color: rgba(255, 130, 118, 0.6); color: #ffc0b6; }
+@media (max-width: 760px) { .cond-badge { font-size: 10px; padding: 3px 7px 3px 6px; } .cond-badge .ic { width: 10px; height: 10px; } }
+
+/* ---- 모드 선택: 5장 카드가 잘리지 않게 폭 조정 + 좌우 화살표 페이드 ---- */
+#pool-carousel .tile { width: clamp(150px, 17vw, 246px); }
+#pool-carousel { padding-left: clamp(44px, 5vw, 64px); padding-right: clamp(44px, 5vw, 64px); }
+.carousel-wrap { overflow: hidden; }
+.car-arrow { position: absolute; top: 50%; transform: translateY(-50%); z-index: 7; width: 40px; height: 64px; display: grid; place-items: center; border-radius: 14px; border: 1px solid rgba(231, 189, 125, 0.42); background: rgba(12, 9, 6, 0.72); color: var(--brass-hi); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); transition: background 0.15s, opacity 0.2s, transform 0.15s; }
+.car-arrow:hover { background: rgba(34, 24, 12, 0.92); }
+.car-arrow:active { transform: translateY(-50%) scale(0.94); }
+.car-arrow .ic { width: 20px; height: 20px; }
+.car-prev { left: clamp(4px, 0.8vw, 12px); }
+.car-next { right: clamp(4px, 0.8vw, 12px); }
+.car-arrow.dim { opacity: 0.28; }
+@media (max-width: 900px) { #pool-carousel .tile { width: clamp(128px, 16.4vw, 180px); } }
+@media (max-width: 640px) { #pool-carousel .tile { width: 148px; } .car-arrow { width: 32px; height: 52px; } }
+
+/* ---- 상단 유틸리티 바 통일 (select-bar-right 도 같은 버튼 높이/간격) ---- */
+.select-bar-right, .lobby-top-right { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+.select-bar-right .line-btn, .lobby-top-right .line-btn { white-space: nowrap; }
+@media (max-width: 760px) {
+  .select-bar .select-title small { display: none; }
+  .select-bar-right .line-btn span.js-gfx-label, .select-bar-right .line-btn span.js-sound-label, .select-bar-right .line-btn.js-help span { display: none; }
+  .select-bar-right .line-btn { padding: 0 7px; }
+  .lobby-top-right .line-btn span.js-gfx-label, .lobby-top-right .line-btn span.js-sound-label, .lobby-top-right .line-btn.js-help span { display: none; }
+}
+
+/* ---- 당구: 남은 공 좌우 분리 HUD ---- */
+#pool-remain { gap: 10px; width: 100%; justify-content: center; flex-wrap: nowrap; }
+#pool-remain.hidden { display: none; }
+.pr-side { display: flex; align-items: center; min-width: 0; }
+.pr-side.pr-left { justify-content: flex-end; flex: 1 1 0; }
+.pr-side.pr-right { justify-content: flex-start; flex: 1 1 0; }
+.pr-col { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pr-name { font-family: var(--font-display); font-weight: 700; font-size: 10.5px; letter-spacing: 0.02em; color: var(--ivory-dim); white-space: nowrap; max-width: 74px; overflow: hidden; text-overflow: ellipsis; }
+.pr-balls { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; }
+.pr-col.hot .pr-name { color: var(--brass-hi); }
+.pr-col.hot .mb { box-shadow: 0 0 0 1.5px rgba(231, 189, 125, 0.85), 0 0 9px rgba(231, 189, 125, 0.42); }
+.pr-col.dim .mb { opacity: 0.4; filter: saturate(0.5); box-shadow: none; }
+.pr-col.dim .pr-name { opacity: 0.55; }
+.pr-col.dim .pr-balls .mb.sunk { opacity: 0.2; }
+.mb.sunk { opacity: 0.2; filter: grayscale(0.85); }
+.mb.target { animation: targetPulse 1.15s ease-in-out infinite; }
+@keyframes targetPulse { 0%, 100% { box-shadow: 0 0 0 1.5px rgba(231, 189, 125, 0.95), 0 0 6px rgba(231, 189, 125, 0.4); } 50% { box-shadow: 0 0 0 2.5px rgba(255, 224, 150, 1), 0 0 14px rgba(255, 214, 130, 0.85); } }
+.pr-mid { flex: none; display: flex; align-items: center; padding: 0 2px; }
+.pr-mid.hidden { display: none; }
+.pr-mid .mb.eight { --c: #1a1a1d; width: 25px; height: 25px; box-shadow: 0 0 0 1.5px var(--brass), 0 0 10px rgba(212, 162, 89, 0.35); }
+.pr-mid .mb.eight::before { inset: 6px; background: #f7f2e6; }
+.pr-mid .mb.eight b { font-size: 9.5px; }
+.pr-mid.hot .mb.eight { animation: targetPulse 1.15s ease-in-out infinite; }
+.pr-none { font-size: 10px; color: var(--ivory-faint); padding: 0 4px; white-space: nowrap; }
+#pool-remain.no-mid .pr-side.pr-left { justify-content: center; flex: 1 1 100%; }
+#pool-remain.no-mid .pr-side.pr-right { display: none; }
+@media (max-width: 760px) {
+  #pool-remain { gap: 6px; }
+  .pr-name { display: none; }
+  .pr-mid .mb.eight { width: 21px; height: 21px; }
+}
+
+/* ---- 당구: 파워 바 · 타격 버튼 슬림 + 반투명 (포켓 입구 가림 해소) ---- */
+.p14-power { padding: 7px 6px 6px; gap: 4px; background: rgba(14, 10, 6, 0.5); border-color: rgba(231, 189, 125, 0.28); box-shadow: 0 8px 20px rgba(0, 0, 0, 0.32); }
+.p14-power-track { width: 22px; height: min(30vh, 216px); }
+.p14-power-cap { font-size: 10px; }
+.p14-power-val { font-size: 19px; }
+.p14-power-tag { font-size: 9.5px; }
+.p14-fine button { background: rgba(22, 15, 8, 0.58); }
+.p14-shoot { width: 98px; min-height: 72px; border-radius: 18px; font-size: 23px; background: rgba(212, 162, 89, 0.84); border-color: rgba(243, 211, 154, 0.8); box-shadow: 0 8px 22px rgba(0, 0, 0, 0.35); opacity: 0.92; }
+.p14-shoot:hover { opacity: 1; }
+.p14-shoot small { font-size: 9.5px; opacity: 0.8; }
+.p14-spin { background: rgba(11, 8, 5, 0.5); }
+.p14-top .line-btn, .p14-top .icon-btn { background: rgba(16, 11, 7, 0.55); }
+.call-pockets button.selected { box-shadow: 0 0 0 2px rgba(255, 224, 150, 0.95), 0 0 16px rgba(231, 189, 125, 0.7); }
+.call-pockets button:hover { border-color: var(--brass-hi); }
+@media (max-width: 760px) {
+  .p14-power { padding: 6px 4px 5px; }
+  .p14-power-track { width: 18px; height: min(26vh, 170px); }
+  .p14-power-val { font-size: 15px; }
+  .p14-shoot { width: 86px; min-height: 64px; font-size: 20px; }
+}
+
+/* ---- 볼링: 컴팩트 미니 스코어 스트립 → 탭하면 전체 10프레임 펼침 ---- */
+.b14-mini { position: absolute; left: calc(10px + var(--safe-l)); top: calc(54px + var(--safe-t)); z-index: 5; display: flex; align-items: center; gap: 7px; padding: 4px 10px 4px 6px; background: linear-gradient(180deg, rgba(22, 15, 8, 0.82), rgba(11, 8, 5, 0.82)); border: 1px solid rgba(231, 189, 125, 0.34); border-radius: 12px; box-shadow: 0 8px 22px rgba(0, 0, 0, 0.36); cursor: pointer; user-select: none; touch-action: manipulation; }
+.b14-mini .b14-pins { grid-template-columns: repeat(7, 6px); grid-template-rows: repeat(4, 6px); gap: 2px; padding: 4px 6px 4px; }
+.b14-mini .b14-pins i { width: 6px; height: 6px; }
+.b14-mini-strip { display: flex; align-items: stretch; gap: 4px; }
+.bm-cell { display: flex; flex-direction: column; align-items: center; gap: 1px; min-width: 46px; padding: 3px 6px 2px; border-radius: 7px; background: rgba(255, 255, 255, 0.045); border: 1px solid rgba(255, 255, 255, 0.1); }
+.bm-cell small { font-family: var(--font-display); font-weight: 700; font-size: 8.5px; letter-spacing: 0.02em; color: var(--ivory-faint); line-height: 1; }
+.bm-cell .bm-rolls { display: flex; gap: 2px; }
+.bm-cell .bm-rolls b { min-width: 11px; text-align: center; font-family: var(--font-display); font-weight: 800; font-size: 13px; line-height: 1.1; color: var(--ivory); }
+.bm-cell em { font-style: normal; font-family: var(--font-display); font-weight: 800; font-size: 11px; color: var(--brass-hi); line-height: 1.05; }
+.bm-cell.cur { border-color: var(--brass-hi); background: rgba(212, 162, 89, 0.14); }
+.bm-cell.hit b { color: #9ff0c4; } .bm-cell.miss b { color: #ff9b8f; }
+.b14-mini-total { display: flex; flex-direction: column; align-items: center; line-height: 1; padding-left: 4px; }
+.b14-mini-total small { font-family: var(--font-display); font-weight: 700; font-size: 8.5px; color: var(--ivory-faint); letter-spacing: 0.04em; }
+.b14-mini-total b { font-family: var(--font-display); font-weight: 800; font-size: 20px; color: var(--brass-hi); font-variant-numeric: tabular-nums; }
+.b14-mini-caret { font-size: 11px; color: var(--ivory-dim); transition: transform 0.2s; }
+.b14-mini.open .b14-mini-caret { transform: rotate(180deg); }
+
+.b14-sheet-wrap { top: calc(108px + var(--safe-t)); opacity: 0; transform: translateY(-10px) scale(0.985); transition: opacity 0.24s ease, transform 0.24s cubic-bezier(0.22, 0.9, 0.3, 1); pointer-events: none !important; z-index: 6; }
+.b14-sheet-wrap.open { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto !important; }
+@media (max-width: 760px) { .b14-sheet-wrap { top: calc(96px + var(--safe-t)); } }
+@media (max-height: 470px) and (orientation: landscape) { .b14-sheet-wrap { top: calc(84px + var(--safe-t)); } }
+.b14-sheet-wrap:not(.open) .b14-sheet { pointer-events: none; }
+
+/* 볼링 도크 슬림화 — 트랙·보드·스핀 다이얼을 살짝 낮춰 시야 확보 */
+.bowl-dock.b14-dock { gap: 7px; }
+.b14-board { width: 64px; padding: 6px 4px 4px; }
+.b14-board b { font-size: 19px; }
+.bowl-dock .spin-dial { transform: scale(0.92); transform-origin: 50% 100%; margin: 0 -6px -4px; }
+.bowl-dock .power-meter { padding-top: 6px; padding-bottom: 6px; }
+.b14-throw { width: 104px; min-height: 76px; font-size: 24px; }
+.flick-hint.gone { opacity: 0; }
+.flick-hint { transition: opacity 0.25s; letter-spacing: 0.08em; }
+
+/* ---- 볼링: 상단 오일 히트맵 토글 버튼 ---- */
+.hud-oil { background: rgba(22, 15, 8, 0.8); border: 1px solid rgba(231, 189, 125, 0.32); color: var(--ivory); }
+.hud-oil.on { background: rgba(212, 162, 89, 0.24); border-color: var(--brass-hi); color: var(--brass-hi); box-shadow: 0 0 14px rgba(231, 189, 125, 0.35); }
+.hud-oil span { font-family: var(--font-display); font-weight: 700; font-size: 11px; letter-spacing: 0.02em; }
+@media (max-width: 760px) { .hud-oil span { display: none; } .hud-oil { padding: 0 7px; } }
+
+/* ---- 경기 종료 통계 카드 ---- */
+.ov-stats { margin: 10px 0 6px; text-align: left; }
+.ovs-title { margin: 0 0 6px; font-family: var(--font-display); font-weight: 700; font-size: 10.5px; letter-spacing: 0.24em; color: var(--brass-hi); text-transform: uppercase; }
+.ovs-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.ovs-tile { display: flex; flex-direction: column; gap: 3px; padding: 8px 8px 7px; border-radius: 10px; background: rgba(255, 255, 255, 0.045); border: 1px solid rgba(231, 189, 125, 0.22); }
+.ovs-tile small { font-family: var(--font-display); font-weight: 700; font-size: 9.5px; letter-spacing: 0.06em; color: var(--ivory-dim); white-space: nowrap; }
+.ovs-tile b { font-family: var(--font-display); font-weight: 800; font-size: 21px; line-height: 1; color: var(--brass-hi); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ovs-tile b small { font-size: 10px; color: var(--ivory-dim); margin-left: 2px; letter-spacing: 0; }
+@media (max-width: 480px) { .ovs-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* ---- 경기 중 뒤로가기 확인 모달 ---- */
+.confirm-card { max-width: 420px; }
+.confirm-card .lede { margin: 4px 0 0; font-size: 13.5px; line-height: 1.55; color: var(--ivory-dim); word-break: keep-all; }
+.confirm-card .overlay-actions .cta { min-width: 132px; }
+
+/* ---- 캐러셀 스크롤 힌트(끝단 페이드) ---- */
+.carousel-wrap::before, .carousel-wrap::after { content: ''; position: absolute; top: 0; bottom: 0; width: clamp(26px, 4vw, 56px); z-index: 4; pointer-events: none; }
+.carousel-wrap::before { left: 0; background: linear-gradient(90deg, rgba(5, 7, 9, 0.75), rgba(5, 7, 9, 0)); }
+.carousel-wrap::after { right: 0; background: linear-gradient(270deg, rgba(5, 7, 9, 0.75), rgba(5, 7, 9, 0)); }
+
+/* ---- 볼링 셀 시작 버튼: 오일 패턴 줄 ---- */
+#bowl-oil-field .seg-btn { white-space: nowrap; }
+
+/* ---- v1.9 당구 파울 경고 배지 (!) ---- */
+.p14-warn { display: inline-flex; align-items: center; gap: 5px; align-self: center; }
+.p14-warn.hidden { display: none; }
+.p14-warn b { width: 17px; height: 17px; border-radius: 50%; display: inline-grid; place-items: center; background: #e0584c; color: #fff6ee; font-family: var(--font-display); font-weight: 800; font-size: 12px; line-height: 1; box-shadow: 0 0 10px rgba(224, 88, 76, 0.7); animation: foulBlink 0.9s ease-in-out infinite; }
+.p14-warn span { font-family: var(--font-display); font-weight: 700; font-size: 11px; color: #ffc0b6; white-space: nowrap; }
+@keyframes foulBlink { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+@media (max-width: 760px) { .p14-warn span { display: none; } }
+.pr-col.open .mb { opacity: 0.88; }
+.pr-col.open .pr-name { opacity: 0.8; }
+.pr-name { max-width: 96px; flex: none; }
+
+/* ---- v1.9 볼링 스플릿: 붉은 연결선 + SPLIT 배지 ---- */
+.b14-pins { position: relative; }
+.b14-pins .pm-split { position: absolute; left: 6px; top: 4px; width: 54px; height: 30px; pointer-events: none; overflow: visible; }
+.b14-pins .pm-split polyline { fill: none; stroke: #ff5a4d; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; opacity: 0.95; filter: drop-shadow(0 0 2px rgba(255, 90, 77, 0.9)); }
+.b14-pins i.split-pin { background: #ffd9d2; box-shadow: 0 0 0 1px #ff5a4d, 0 0 7px rgba(255, 90, 77, 0.8); }
+.split-badge { display: inline-grid; place-items: center; padding: 2px 6px; border-radius: 6px; background: rgba(224, 62, 50, 0.92); color: #fff5f0; font-family: var(--font-display); font-weight: 800; font-size: 9.5px; letter-spacing: 0.08em; box-shadow: 0 0 12px rgba(255, 90, 77, 0.55); animation: splitPop 0.5s cubic-bezier(0.22, 1.4, 0.36, 1); }
+.split-badge.hidden { display: none; }
+@keyframes splitPop { 0% { transform: scale(0.4); opacity: 0; } 60% { transform: scale(1.12); opacity: 1; } 100% { transform: scale(1); } }
+@media (max-width: 760px) { .b14-mini .b14-pins .pm-split { left: 5px; top: 3px; width: 52px; height: 28px; } }
+
+/* v1.9: tight remaining-ball columns — 7 balls + name always fit on one row per side at 1024 */
+#pool-remain .pr-name { max-width: 62px; font-size: 10px; }
+#pool-remain .pr-col { gap: 4px; }
+#pool-remain .pr-balls { gap: 2px; flex-wrap: nowrap; }
+#pool-remain .pr-side .mb { width: 18px; height: 18px; }
+#pool-remain .pr-side .mb::before { inset: 3.5px; }
+#pool-remain .pr-side .mb b { font-size: 8px; }
+#pool-remain .pr-mid .mb.eight { width: 24px; height: 24px; }
+@media (max-width: 760px) { #pool-remain .pr-side .mb { width: 15px; height: 15px; } #pool-remain .pr-mid .mb.eight { width: 20px; height: 20px; } #pool-remain .pr-balls { flex-wrap: wrap; } }
+
+/* ---- v1.9 모바일(≤760) HUD 정리: 유틸 버튼·힌트·남은 공이 서로 겹치지 않게 ---- */
+@media (max-width: 760px) {
+  .flick-hint { left: 8px; right: 8px; transform: none; max-width: none; white-space: normal; text-align: center; line-height: 1.35; top: calc(104px + var(--safe-t)); background: rgba(10, 12, 15, 0.8); }
+  .back-main span { display: none; }
+  .hud-info { padding: 0 8px; gap: 6px; }
+  .hud-actions { gap: 4px; }
+  .p14-score { max-width: 56vw; padding: calc(8px + var(--safe-t)) 8px 7px; }
+  .p14-score-main { gap: 6px; }
+  .p14-players { font-size: 11px; }
+  .p14-turn { font-size: 12px; }
+  #pool-remain { gap: 4px; }
+  #pool-remain .pr-balls { justify-content: center; }
+  #pool-remain .pr-side .mb { width: 14px; height: 14px; }
+  #pool-remain .pr-side .mb::before { inset: 3px; }
+  #pool-remain .pr-side .mb b { font-size: 6.5px; }
+  #pool-remain .pr-mid .mb.eight { width: 18px; height: 18px; }
+  #pool-remain .pr-mid .mb.eight::before { inset: 4px; }
+}

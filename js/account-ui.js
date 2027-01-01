@@ -2,8 +2,8 @@
  * CUE & LANE v1.3 — account (ID/PW login · sign-up · my account) + skin shop UI.
  * Pure DOM: reads/writes the account store (account.js) and asks main to refresh the 3D skins.
  */
-import { store, profileAverages, freshProfile } from './account.js?v=1.8';
-import { skinList, findSkin } from './skins.js?v=1.8';
+import { store, profileAverages, freshProfile } from './account.js?v=1.9';
+import { skinList, findSkin } from './skins.js?v=1.9';
 
 const $ = (id) => document.getElementById(id);
 const show = (el) => el && el.classList.remove('hidden');
@@ -277,7 +277,7 @@ function renderShop() {
     // v1.6: real 3D skins show their pre-rendered WebP thumbnail (img — zero canvas/WebGL work);
     // the v1.3 procedural skins keep their lightweight 2D canvas preview.
     const media = skin.thumb
-      ? `<img class="skin-thumb" src="${skin.thumb}?v=1.8" alt="${esc(skin.name)}" loading="lazy" decoding="async" draggable="false"${skin.author ? ` title="${esc(skin.name)} — ${esc(skin.author)} (${esc(skin.license || 'CC BY 4.0')})"` : ''}/>`
+      ? `<img class="skin-thumb" src="${skin.thumb}?v=1.9" alt="${esc(skin.name)}" loading="lazy" decoding="async" draggable="false"${skin.author ? ` title="${esc(skin.name)} — ${esc(skin.author)} (${esc(skin.license || 'CC BY 4.0')})"` : ''}/>`
       : `<canvas class="skin-prev" width="300" height="225" data-prev="${skin.id}"></canvas>`;
     return `<div class="skin-card${eq ? ' equipped' : ''}${owned ? ' owned' : ''}${skin.model ? ' real3d' : ''}" data-id="${skin.id}">
       <div class="skin-stage">${media}</div>

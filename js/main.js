@@ -4,19 +4,19 @@
  */
 import * as THREE from 'three';
 import { HDRLoader } from '../vendor/jsm/loaders/HDRLoader.js';
-import { AudioManager, JINGLE_VOL, setHapticsEnabled, HAPTIC_KEY } from './audio.js?v=1.8';
-import { CRT } from './crt.js?v=1.8';
-import { PoolGame } from './pool-scene.js?v=1.8';
-import { BowlingGame } from './bowling-scene.js?v=1.8';
-import { HubStage } from './hub.js?v=1.8';
-import { POOL_MODES } from './pool-rules.js?v=1.8';
-import * as Net from './net.js?v=1.8';
-import { store as accountStore } from './account.js?v=1.8';
-import { initAccountUI, refreshAccountUI } from './account-ui.js?v=1.8';
-import { initAdmin } from './admin.js?v=1.8';
-import { initProgressionUI, refreshProgressUI, maybeShowWhatsNew } from './progression-ui.js?v=1.8';
-import { Presence } from './presence.js?v=1.8';
-import { countBowlingMarks } from './account.js?v=1.8';
+import { AudioManager, JINGLE_VOL, setHapticsEnabled, HAPTIC_KEY } from './audio.js?v=1.9';
+import { CRT } from './crt.js?v=1.9';
+import { PoolGame } from './pool-scene.js?v=1.9';
+import { BowlingGame } from './bowling-scene.js?v=1.9';
+import { HubStage } from './hub.js?v=1.9';
+import { POOL_MODES } from './pool-rules.js?v=1.9';
+import * as Net from './net.js?v=1.9';
+import { store as accountStore } from './account.js?v=1.9';
+import { initAccountUI, refreshAccountUI } from './account-ui.js?v=1.9';
+import { initAdmin } from './admin.js?v=1.9';
+import { initProgressionUI, refreshProgressUI, maybeShowWhatsNew } from './progression-ui.js?v=1.9';
+import { Presence } from './presence.js?v=1.9';
+import { countBowlingMarks } from './account.js?v=1.9';
 
 const $ = (id) => document.getElementById(id);
 const show = (el) => el && el.classList.remove('hidden');
@@ -39,6 +39,7 @@ let poolOpts = { mode: '8ball', opp: 'ai-medium', target: null, hard: false };
 let bowlOpts = {
   mode: 'classic', opp: 'ai-medium', games: 1,
   format: 'solo', teams: 3, members: 3, teamNet: 'local', hard: false,
+  oil: 'house',              // v1.9 oil pattern condition: house | short | long
   teamNames: ['A', 'B', 'C', 'D'], memberNames: [[], [], [], []],
 };
 let lastGame = null;
@@ -666,7 +667,7 @@ function poolOptionsFromUI(mode, opp) {
   return { mode, players: 1, ai: true, aiLevel: opp.replace('ai-', ''), ...tgt, ...hard };
 }
 function bowlOptionsFromUI(mode, opp, games) {
-  const gy = bowlOpts.hard ? { hard: true } : {};
+  const gy = { ...(bowlOpts.hard ? { hard: true } : {}), oil: bowlOpts.oil || 'house' };
   if (mode === 'spare') return { players: 1, solo: true, ...gy };
   if (bowlOpts.format === 'team') {
     const teams = collectTeams();
@@ -1134,6 +1135,60 @@ function poolPowerUI(s) {
   const track = $('pool-power-track'); if (track) track.setAttribute('aria-valuenow', String(pct));
 }
 
+/* v1.9 — [플레이어 남은 공] — [8볼] — [AI 남은 공]: my target balls stay bright, the opponent's and the
+ * potted balls are dimmed; 9-ball highlights the lowest ball, carom modes hide the row. */
+function poolRemainHtml(s) {
+  const potted = new Set(s.potted || []);
+  const mode = s.mode;
+  if (mode === '3cushion' || mode === '4ball') return { hide: true };
+  const mk = (id, extra) => `<i class="mb${id > 8 ? ' stripe' : ''}${potted.has(id) ? ' sunk' : ''}${extra ? ' ' + extra : ''}" style="--c:${BALL_HEX[id] || '#8a8f98'}" title="${id}번${potted.has(id) ? ' · 넣음' : ''}"><b>${id}</b></i>`;
+  const names = s.players || [];
+  const mySlot = s.mySlot === 1 ? 1 : 0;
+  const other = 1 - mySlot;
+  const nm = (i) => (names[i] || (i === 0 ? '플레이어' : (s.isAI ? 'AI' : '상대')));
+  if (mode === 'practice') {
+    const ids = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].filter((id) => !potted.has(id));
+    return { hide: false, midHot: false, dimMid: true,
+      left: `<span class="pr-col pr-left hot"><span class="pr-name">연습</span><span class="pr-balls">${ids.map((id) => mk(id)).join('') || '<span class="pr-none">올 클리어!</span>'}</span></span>`, right: '' };
+  }
+  if (mode === '9ball') {
+    const rest = [1, 2, 3, 4, 5, 6, 7, 8, 9].filter((id) => id !== 9 && !potted.has(id));
+    const lo = rest.length ? rest[0] : 9;
+    const target = mk(lo, 'target');
+    const mine = rest.map((id) => (id === lo ? target : mk(id, 'dim'))).join('') || target;
+    const theirs = rest.map((id) => mk(id, 'dim')).join('') || '<span class="pr-none">클리어</span>';
+    return { hide: false, midHot: lo === 9,
+      left: `<span class="pr-col pr-left hot"><span class="pr-name">${esc(nm(mySlot))} 목표</span><span class="pr-balls">${mine}</span></span>`,
+      right: `<span class="pr-col pr-right dim"><span class="pr-name">${esc(nm(other))}</span><span class="pr-balls">${theirs}</span></span>` };
+  }
+  // 8-ball
+  const g = (i) => (s.groups && s.groups[i]) || null;
+  const idsOf = (grp) => grp === 'solid' ? [1, 2, 3, 4, 5, 6, 7] : grp === 'stripe' ? [9, 10, 11, 12, 13, 14, 15] : [];
+  const mg = g(mySlot), og = g(other);
+  if (!mg && !og) {
+    // open table: neither group is owned yet — solids sit on the left, stripes on the right, both neutral
+    const solids = [1, 2, 3, 4, 5, 6, 7].filter((id) => !potted.has(id));
+    const stripes = [9, 10, 11, 12, 13, 14, 15].filter((id) => !potted.has(id));
+    return { hide: false, midHot: false,
+      left: `<span class="pr-col pr-left open"><span class="pr-name">${esc(nm(mySlot))}</span><span class="pr-balls">${solids.map((id) => mk(id)).join('') || '<span class="pr-none">솔리드 클리어</span>'}</span></span>`,
+      right: `<span class="pr-col pr-right open"><span class="pr-name">${esc(nm(other))}</span><span class="pr-balls">${stripes.map((id) => mk(id)).join('') || '<span class="pr-none">스트라이프 클리어</span>'}</span></span>` };
+  }
+  const col = (i, cls, ids, grp) => `<span class="pr-col ${cls}"><span class="pr-name">${esc(nm(i))}</span><span class="pr-balls">${ids.length ? ids.map((id) => mk(id)).join('') : '<span class="pr-none">' + (grp ? '클리어' : '그룹 미정') + '</span>'}</span></span>`;
+  return { hide: false, midHot: false,
+    left: col(mySlot, 'pr-left' + (mg ? ' hot' : ' dim'), idsOf(mg), mg),
+    right: col(other, 'pr-right dim', idsOf(og), og) };
+}
+function renderPoolRemain(s) {
+  const row = $('pool-remain'); if (!row) return;
+  const rem = poolRemainHtml(s);
+  row.classList.toggle('hidden', !!rem.hide);
+  if (rem.hide) return;
+  const L = $('pool-remain-left'), R = $('pool-remain-right'), M = $('pool-remain-mid');
+  if (L) L.innerHTML = rem.left; if (R) R.innerHTML = rem.right;
+  if (M) { M.classList.toggle('hot', !!rem.midHot); M.classList.toggle('hidden', !!rem.dimMid); }
+  row.classList.toggle('no-mid', !!rem.dimMid);
+}
+
 function poolHud(h) {
   if (!h) return;
   if (h.mode) poolHudState = { ...poolHudState, ...h }; else Object.assign(poolHudState, h);
@@ -1147,7 +1202,7 @@ function poolHud(h) {
   }
   if (s.power !== undefined) poolPowerUI(s);
   if (s.spin) drawSpinWidget(s.spin.side, s.spin.vert);
-  if (s.balls !== undefined || s.potted !== undefined) { const el = $('pool-ball-icons'); if (el) el.innerHTML = ballIconsHtml(s.allBalls || s.balls, new Set(s.potted || [])); }
+  if (s.balls !== undefined || s.potted !== undefined || s.mode) renderPoolRemain(s);
   renderPoolTray(s);
   if (s.cameraMode) $('pool-cam-mode').textContent = ({ low: '근접', high: '오버헤드', top: '탑뷰' }[s.cameraMode] || s.cameraMode);
   // v1.2 official-rule controls: 8-ball call pocket / 9-ball push out
@@ -1174,6 +1229,14 @@ function poolHud(h) {
   if (tgt) tgt.textContent = (s.mode === '3cushion' || s.mode === '4ball') ? `목표 ${s.target}점` : '';
   const gb = $('pool-guide-btn');
   if (gb) { gb.classList.toggle('sel', !s.hard); const gl = $('pool-guide-label'); if (gl) gl.textContent = s.hard ? '하드' : '가이드'; }
+  // v1.9: foul warning badge (!) — 9-ball consecutive fouls; hidden in hard mode (no helper warnings)
+  const fw = $('pool-foul-warn');
+  if (fw) {
+    const fs = s.foulStreak | 0;
+    const on = !s.hard && s.state === 'aim' && fs >= 1 && s.mode === '9ball';
+    fw.classList.toggle('hidden', !on);
+    if (on) { const ft = $('pool-foul-text'); if (ft) ft.textContent = `연속 파울 ${fs}/3 — 다음 파울은 패배!`; }
+  }
   // v1.8: elastic turn-transition banner whenever the turn changes (aim state only — not mid-roll)
   if (s.state === 'aim' && s.turn !== undefined && s.mode && s.mode !== 'practice') {
     const key = `${s.turn}|${s.isAI ? 1 : 0}|${s.myTurn === false ? 0 : 1}`;
@@ -1243,12 +1306,26 @@ function bowlHud(h) {
   $('bowl-turn').textContent = s.myTurn === false ? '상대 차례' : (s.isAI ? 'AI 투구' : (s.isTeam ? `${teamPrefix}${s.playerName || ''}` : (s.players > 1 ? (s.playerName || '') : '')));
   const can = !!s.canThrow;
   $('bowl-throw').classList.toggle('disabled', !can);
-  $('bowl-hint').textContent = s.myTurn === false ? '상대 차례를 기다리는 중' : (s.isAI ? 'AI가 투구합니다' : (s.state === 'aim' ? '파워 미터 드래그 · 스핀 다이얼 회전 · 투구 버튼 또는 위로 스와이프' : ''));
+  // v1.9: ONE hint line (the old swipe card + throw button fought each other) — hidden after the first throw
+  const hintEl = $('bowl-hint');
+  if (hintEl) {
+    const txt = s.myTurn === false ? '상대 차례를 기다리는 중' : (s.isAI ? 'AI가 투구합니다'
+      : (s.state === 'aim' && !bowlHudState.__thrown ? '위로 스와이프 · Space · 투구 버튼 — 좌우 드래그로 위치 이동' : ''));
+    hintEl.textContent = txt;
+    hintEl.classList.toggle('gone', !txt);
+  }
   setRulerMarker(s.x || 0);
   bowlPowerUI(s);
-  if (s.standing) renderBowlPinMap(s.standing);
+  if (s.standing) renderBowlPinMap(s.standing, !!s.split);
+  const sb = $('bowl-split-badge'); if (sb) sb.classList.toggle('hidden', !(s.split && s.standing && s.mode === 'classic'));
+  const miniBox = $('bowl-mini'); if (miniBox) miniBox.classList.toggle('split', !!s.split);
+  renderBowlMini(s);
   if (s.rolls10) renderBowlSheet(s); else { const el = $('bowl-sheet'); if (el && el.innerHTML) el.innerHTML = ''; }
+  const oilLbl = $('bowl-oil-label'); if (oilLbl) oilLbl.textContent = OIL_LABEL[s.oil || bowlHudState.oil || 'house'] || '하우스';
   if (s.state === 'rolling' || s.state === 'swing' || s.state === 'impact') { bowlHudState.__thrown = true; hideBowlSwipeHint(true); }
+  // v1.9: full 10-frame sheet auto-unfolds on a new frame (ball return) — then folds back to the mini strip
+  const fKey = `${s.game || 1}|${s.frame | 0}|${s.turn | 0}`;
+  if (s.state === 'aim' && fKey !== bowlFrameKey) { if (bowlFrameKey) bowlSheetPeek(2600); bowlFrameKey = fKey; }
   // v1.8: elastic turn-transition banner whenever the bowler changes (not in spare challenge)
   if (s.state === 'aim' && s.turn !== undefined && s.mode && s.mode !== 'spare') {
     const key = `${s.turn}|${s.isAI ? 1 : 0}|${s.myTurn === false ? 0 : 1}`;
@@ -1306,23 +1383,65 @@ function hideBowlSwipeHint(hide) {
   if (hide) el.classList.add('hidden'); else el.classList.remove('hidden', 'gone');
 }
 let bowlSheetKey = '';
-function resetBowlSheet() { bowlSheetKey = ''; const sh = $('bowl-sheet'); if (sh) sh.innerHTML = ''; const pm = $('bowl-pinmap'); if (pm) pm.innerHTML = ''; }
-function renderBowlPinMap(standing) {
+let bowlFrameKey = '', bowlPeekTimer = 0;
+const OIL_LABEL = { house: '하우스', short: '숏 오일', long: '롱 오일' };
+function bowlSheetPeek(ms = 2600) {
+  const w = $('bowl-sheet-wrap'); if (!w) return;
+  w.classList.add('open');
+  clearTimeout(bowlPeekTimer);
+  bowlPeekTimer = setTimeout(() => { try { w.classList.remove('open'); } catch (_) {} }, ms);
+}
+function bowlSheetFold() { const w = $('bowl-sheet-wrap'); if (w) w.classList.remove('open'); clearTimeout(bowlPeekTimer); }
+function resetBowlSheet() { bowlSheetKey = ''; bowlFrameKey = ''; bowlSheetFold(); const sh = $('bowl-sheet'); if (sh) sh.innerHTML = ''; const pm = $('bowl-pinmap'); if (pm) pm.innerHTML = ''; const ms = $('bowl-mini-strip'); if (ms) ms.innerHTML = ''; const mt = $('bowl-mini-total'); if (mt) mt.textContent = '0'; }
+/** v1.9 — compact mini score strip: current frame ±1 (rolls + running score), and the total. */
+function renderBowlMini(s) {
+  const strip = $('bowl-mini-strip'); if (!strip) return;
+  if (s.mode === 'spare') {
+    const cur = Math.max(0, Math.min(4, s.stage | 0));
+    const res = s.stageResults || [];
+    strip.innerHTML = [0, 1, 2, 3, 4].map((i) => `<span class="bm-cell${i === cur ? ' cur' : ''}${res[i] === true ? ' hit' : res[i] === false ? ' miss' : ''}"><small>${i + 1}</small><b>${res[i] === true ? 'O' : res[i] === false ? 'X' : '·'}</b></span>`).join('');
+    const tot = $('bowl-mini-total'); if (tot) tot.textContent = String(res.filter(Boolean).length);
+    return;
+  }
+  const pi = s.turn | 0;
+  const rolls = (s.allRolls && s.allRolls[pi]) || s.rolls10 || [];
+  const scores = (s.allScores && s.allScores[pi]) || s.scores10 || [];
+  const frames = framesFromRolls(rolls || []);
+  const cur = Math.max(0, Math.min(9, s.frame | 0));
+  const cells = [];
+  for (let f = Math.max(0, cur - 1); f <= Math.min(9, cur + 1); f++) {
+    const fr = frames[f] || [];
+    const mk = (k) => { const v = fr[k]; if (v === undefined || v === null) return ''; if (v === 10 && k === 0) return 'X'; if (k === 1 && fr[0] !== 10 && fr[0] + v === 10) return '/'; return v === 0 ? '-' : String(v); };
+    const sc = scores[f];
+    cells.push(`<span class="bm-cell${f === cur ? ' cur' : ''}"><small>${f + 1}프레임</small><span class="bm-rolls"><b>${mk(0)}</b><b>${mk(1)}</b></span><em>${sc !== undefined && sc !== null ? sc : '·'}</em></span>`);
+  }
+  strip.innerHTML = cells.join('');
+  const tot = $('bowl-mini-total');
+  if (tot) { const t = (s.totals || [])[pi]; tot.textContent = String(t !== undefined && t !== null ? t : 0); }
+}
+let bowlPinSplit = false, bowlPinStand = [];
+function renderBowlPinMap(standing, split) {
   const el = $('bowl-pinmap'); if (!el) return;
   const stand = new Set(standing || []);
+  const spKey = (standing || []).join(',') + (split ? '|s' : '');
+  if (spKey === bowlPinSplit && el.dataset.key === spKey) return;
+  el.dataset.key = spKey;
   // v1.5: the map is drawn from the bowler's side — 7·8·9·10 at the TOP (far end), 1 at the BOTTOM (player side).
   const layout = [[7, 8, 9, 10], [4, 5, 6], [2, 3], [1]];
-  const cells = [];
+  const cells = []; const pts = [];
   for (let r = 0; r < 4; r++) {
     const cols = layout[r];
     const colFor = (k) => { const span = 7; const start = (span - (cols.length * 2 - 1)) / 2 + 1; return start + k * 2; };
     for (let c = 1; c <= 7; c++) {
       const k = cols.findIndex((_, ki) => colFor(ki) === c);
       const id = k >= 0 ? cols[k] : null;
-      cells.push(id ? `<i class="${stand.has(id) ? '' : 'down'}" title="${id}번 핀"></i>` : '<i class="void"></i>');
+      cells.push(id ? `<i class="${stand.has(id) ? (split ? 'up split-pin' : 'up') : 'down'}" title="${id}번 핀"></i>` : '<i class="void"></i>');
+      if (id && stand.has(id)) pts.push([3 + (c - 1) * 8, 3 + r * 8]);   // cell centre inside the 54×30 grid (svg origin = grid body)
     }
   }
-  el.innerHTML = cells.join('');
+  // v1.9: split → red connection line between the standing pins (drawn in the pin-map's own coordinate grid)
+  const svg = (split && pts.length > 1) ? `<svg class="pm-split" viewBox="0 0 54 30" aria-hidden="true"><polyline points="${pts.map((p) => p.join(',')).join(' ')}" /></svg>` : '';
+  el.innerHTML = svg + cells.join('');
 }
 function rollMark(v, ballIdx, isTenth) {
   if (v === undefined || v === null) return '';
@@ -1551,6 +1670,21 @@ function onGameOver(info) {
   else title = w === 0 ? '승리!' : 'AI 승리';
   $('ov-title').textContent = title;
   $('ov-sub').textContent = info.message || '';
+  // v1.9: end-of-game stats card (average ball speed · strike rate · spare rate · best streak)
+  const statsEl = $('ov-stats');
+  if (statsEl) {
+    const st = info.stats;
+    if (st && info.mode !== 'spare' && ((st.shots | 0) > 0 || (st.frames | 0) > 0)) {
+      const tiles = [
+        ['평균 구속', (st.avgSpeedKmh ? Number(st.avgSpeedKmh).toFixed(1) : '0.0') + '<small>km/h</small>'],
+        ['스트라이크율', (st.strikePct | 0) + '<small>%</small>'],
+        ['스페어율', (st.sparePct | 0) + '<small>%</small>'],
+        ['최고 연속', (st.bestStreak | 0) + '<small>연속</small>'],
+      ];
+      statsEl.innerHTML = `<p class="ovs-title">경기 분석</p><div class="ovs-grid">` + tiles.map(([k, v]) => `<div class="ovs-tile"><small>${k}</small><b>${v}</b></div>`).join('') + '</div>';
+      statsEl.classList.remove('hidden');
+    } else statsEl.classList.add('hidden');
+  }
   // v1.3: coins + stats for the account (or the guest wallet) — v1.4: trophy pop + count-up
   const award = awardMatchCoins(info);
   // v1.6: boss clear reward + battle-pass XP & daily missions (local games only)
@@ -1629,7 +1763,16 @@ function updatePoolHomeUI() {
   }
   $('pool-cta-label').textContent = online ? '방 만들기' : '경기 시작';
   $('pool-join-code').classList.toggle('hidden', !online);
-  $('pool-cta-note').textContent = (online ? '2인 실시간 대전 · 방 코드로 친구 초대' : (poolOpts.opp === '2p' ? '한 화면에서 2인 번갈아 플레이' : poolOpts.opp === 'solo' ? '자유롭게 즐기는 연습' : 'AI와 1:1 대전')) + (poolOpts.hard ? ' · 하드 모드(가이드 숨김)' : '');
+  // v1.9: condition hints are separate badges (not grey body text) so each rule is readable at a glance
+  const badges = (arr) => arr.filter(Boolean).map((b) => `<span class="cond-badge ${b.cls || ''}">${b.icon ? `<svg class="ic"><use href="#${b.icon}"/></svg>` : ''}${esc(b.t)}</span>`).join('');
+  $('pool-cta-note').innerHTML = badges([
+    online ? { t: '2인 실시간 대전', icon: 'i-users' } : (poolOpts.opp === '2p' ? { t: '2인 번갈아 플레이', icon: 'i-users' }
+      : poolOpts.opp === 'solo' ? { t: '자유 연습', icon: 'i-play' }
+      : { t: `AI 1:1 대전 · ${poolOpts.opp === 'ai-easy' ? '쉬움' : poolOpts.opp === 'ai-hard' ? '어려움' : '보통'}`, icon: 'i-target' }),
+    online ? { t: '방 코드로 친구 초대', icon: 'i-link' } : null,
+    (poolOpts.mode === '3cushion' || poolOpts.mode === '4ball') && poolOpts.target ? { t: `목표 ${poolOpts.target}점`, icon: 'i-flag', cls: 'gold' } : null,
+    poolOpts.hard ? { t: '하드 모드 · 가이드 숨김', cls: 'warn' } : { t: '에임 가이드 켜짐', cls: 'on' },
+  ]);
   // v1.5: easy description + personal best + per-mode background
   const info = POOL_INFO[poolOpts.mode] || POOL_INFO['8ball'];
   const ni = $('pool-info-name'), di = $('pool-info-desc'), bi = $('pool-info-best');
@@ -1652,11 +1795,17 @@ function updateBowlHomeUI() {
   $('bowl-team-field').classList.toggle('hidden', !team);
   if (team) buildTeamInputs();
   document.querySelectorAll('#bowl-guide-seg .seg-btn').forEach((b) => b.classList.toggle('selected', (b.dataset.guide === 'hard') === !!bowlOpts.hard));
+  document.querySelectorAll('#bowl-oil-seg .seg-btn').forEach((b) => b.classList.toggle('selected', b.dataset.oil === (bowlOpts.oil || 'house')));
   const n = bowlOpts.teams * bowlOpts.members;
-  $('bowl-cta-note').textContent = team
-    ? (online ? `볼링 팀 리그 ${bowlOpts.teams}팀 × ${bowlOpts.members}명 = ${n}명 · 온라인 방으로 초대`
-      : `볼링 팀 리그 ${bowlOpts.teams}팀 × ${bowlOpts.members}명 = ${n}명 · 한 기기에서 번갈아 · ${bowlOpts.games}게임`)
-    : online ? '2~4인 실시간 대전 · 방 코드로 친구 초대' : spare ? '5단계 스페어 스플릿 챌린지' : `${bowlOpts.games}게임 · ${bowlOpts.opp === '2p' ? '2인 대결' : bowlOpts.opp === 'solo' ? '혼자' : 'AI 대전'}`;
+  const bBadges = (arr) => arr.filter(Boolean).map((b) => `<span class="cond-badge ${b.cls || ''}">${b.icon ? `<svg class="ic"><use href="#${b.icon}"/></svg>` : ''}${esc(b.t)}</span>`).join('');
+  $('bowl-cta-note').innerHTML = bBadges([
+    team ? { t: `팀 리그 ${bowlOpts.teams}팀 × ${bowlOpts.members}명 = ${n}명`, icon: 'i-users' } : null,
+    online ? { t: '온라인 실시간 대전', icon: 'i-link' } : null,
+    team ? (online ? null : { t: '한 기기에서 번갈아', icon: 'i-play' }) : (online ? null : spare ? { t: '5단계 스페어 챌린지', icon: 'i-target' } : { t: `${bowlOpts.games}게임`, icon: 'i-ball' }),
+    (!online && !spare) ? (bowlOpts.opp === '2p' ? { t: '2인 대결', icon: 'i-users' } : bowlOpts.opp === 'solo' ? { t: '혼자 도전', icon: 'i-play' } : { t: `AI 1:1 대전 · ${bowlOpts.opp === 'ai-easy' ? '쉬움' : bowlOpts.opp === 'ai-hard' ? '어려움' : '보통'}`, icon: 'i-target' }) : null,
+    spare ? null : { t: `오일 · ${OIL_LABEL[bowlOpts.oil || 'house']}`, icon: 'i-flag', cls: 'gold' },
+    bowlOpts.hard ? { t: '하드 모드 · 가이드 숨김', cls: 'warn' } : { t: '훅 가이드 켜짐', cls: 'on' },
+  ]);
   // v1.5: easy description + personal best + per-mode background
   const info = BOWL_INFO[tileKey] || BOWL_INFO.classic;
   const ni = $('bowl-info-name'), di = $('bowl-info-desc'), bi = $('bowl-info-best');
@@ -1676,7 +1825,7 @@ function wireUI() {
   $('btn-join').addEventListener('click', () => { app.audio.unlock(); app.audio.play('ui_click'); openJoinModal({}); });
   const rs = $('btn-resume'); if (rs) rs.addEventListener('click', (e) => { e.stopPropagation(); app.audio.play('ui_confirm'); doResume(); });
   document.querySelectorAll('.js-gfx').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); toggleGfx(); }));
-  $('btn-help').addEventListener('click', () => { app.audio.play('ui_click'); show($('help-modal')); });
+  document.querySelectorAll('.js-help').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); app.audio.play('ui_click'); show($('help-modal')); }));
   $('help-close').addEventListener('click', () => { app.audio.play('ui_back'); hide($('help-modal')); });
   $('btn-sound').addEventListener('click', toggleMute);
   // v1.8: the "● N명 접속 중" badges open the live "현재 접속자" modal (hub + both lobbies)
@@ -1698,7 +1847,7 @@ function wireUI() {
   $('pool-home-back').addEventListener('click', () => { app.audio.play('ui_back'); goHub(); });
   $('pool-home-sound').addEventListener('click', toggleMute);
   $('pool-select-sound').addEventListener('click', toggleMute);
-  $('pool-play-btn').addEventListener('click', () => { app.audio.play('ui_confirm'); setSubLayer('pool', 'select'); refreshBestUI(); });
+  $('pool-play-btn').addEventListener('click', () => { app.audio.play('ui_confirm'); setSubLayer('pool', 'select'); refreshBestUI(); setTimeout(() => { try { window.syncCarArrows && window.syncCarArrows(); } catch (_) {} }, 60); });
   $('pool-select-back').addEventListener('click', () => { app.audio.play('ui_back'); setSubLayer('pool', 'lobby'); refreshBestUI(); });
   const pmb = $('pool-lobby-multi'); if (pmb) pmb.addEventListener('click', () => { app.audio.play('ui_confirm'); poolOpts.opp = 'online'; updatePoolHomeUI(); setSubLayer('pool', 'select'); });
   document.querySelectorAll('#pool-carousel .tile').forEach((b) => b.addEventListener('click', () => {
@@ -1720,7 +1869,7 @@ function wireUI() {
   $('bowl-home-back').addEventListener('click', () => { app.audio.play('ui_back'); goHub(); });
   $('bowl-home-sound').addEventListener('click', toggleMute);
   $('bowl-select-sound').addEventListener('click', toggleMute);
-  $('bowl-play-btn').addEventListener('click', () => { app.audio.play('ui_confirm'); setSubLayer('bowl', 'select'); refreshBestUI(); });
+  $('bowl-play-btn').addEventListener('click', () => { app.audio.play('ui_confirm'); setSubLayer('bowl', 'select'); refreshBestUI(); setTimeout(() => { try { window.syncCarArrows && window.syncCarArrows(); } catch (_) {} }, 60); });
   $('bowl-select-back').addEventListener('click', () => { app.audio.play('ui_back'); setSubLayer('bowl', 'lobby'); refreshBestUI(); });
   const bmb = $('bowl-lobby-multi'); if (bmb) bmb.addEventListener('click', () => { app.audio.play('ui_confirm'); bowlOpts.mode = 'classic'; bowlOpts.format = 'solo'; bowlOpts.opp = 'online'; updateBowlHomeUI(); setSubLayer('bowl', 'select'); });
   document.querySelectorAll('#bowl-carousel .tile').forEach((b) => b.addEventListener('click', (e) => {
@@ -1754,6 +1903,45 @@ function wireUI() {
     else startBowlingLocal(bowlOpts.mode, bowlOptionsFromUI(bowlOpts.mode, bowlOpts.opp, bowlOpts.games));
   });
   $('bowl-join-code').addEventListener('click', () => { app.audio.play('ui_click'); net.roomStage = 'bowl'; openJoinModal({}); });
+  // v1.9: oil pattern condition (house / short / long)
+  document.querySelectorAll('#bowl-oil-seg .seg-btn').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('bowl-oil-seg'), b); bowlOpts.oil = b.dataset.oil; updateBowlHomeUI(); }));
+  // v1.9: mode-select carousels — arrow buttons page the tiles (5th tile never hidden behind a clipped edge)
+  const carScroll = (carId, dir) => {
+    const c = $(carId); if (!c) return;
+    const step = Math.max(140, Math.round(c.clientWidth * 0.46));
+    try { if (c.scrollBy) c.scrollBy({ left: dir * step, behavior: 'smooth' }); else c.scrollLeft += dir * step; } catch (_) { c.scrollLeft += dir * step; }
+    app.audio.play('ui_select', { volume: 0.4 });
+    setTimeout(syncCarArrows, 380);
+  };
+  window.syncCarArrows = () => {
+    for (const [carId, prevId, nextId] of [['pool-carousel', 'pool-car-prev', 'pool-car-next'], ['bowl-carousel', 'bowl-car-prev', 'bowl-car-next']]) {
+      const c = $(carId); if (!c) continue;
+      const max = c.scrollWidth - c.clientWidth;
+      const prev = $(prevId), next = $(nextId);
+      if (prev) prev.classList.toggle('dim', max <= 4 || c.scrollLeft <= 2);
+      if (next) next.classList.toggle('dim', max <= 4 || c.scrollLeft >= max - 2);
+    }
+  };
+  ['pool-carousel', 'bowl-carousel'].forEach((id) => { const c = $(id); if (c) c.addEventListener('scroll', () => { clearTimeout(c.__t); c.__t = setTimeout(() => { try { window.syncCarArrows(); } catch (_) {} }, 80); }); });
+  for (const [id, car, dir] of [['pool-car-prev', 'pool-carousel', -1], ['pool-car-next', 'pool-carousel', 1], ['bowl-car-prev', 'bowl-carousel', -1], ['bowl-car-next', 'bowl-carousel', 1]]) {
+    const el = $(id); if (el) el.addEventListener('click', (e) => { e.stopPropagation(); carScroll(car, dir); });
+  }
+  // v1.9: tap the compact mini score strip → unfold the full 10-frame sheet
+  const miniEl = $('bowl-mini');
+  if (miniEl) {
+    miniEl.addEventListener('click', (e) => { e.stopPropagation(); const w = $('bowl-sheet-wrap'); if (!w) return; app.audio.play('ui_select', { volume: 0.35 }); if (w.classList.contains('open')) bowlSheetFold(); else bowlSheetPeek(4200); });
+    miniEl.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); miniEl.click(); } });
+  }
+  // v1.9: in-game mini oil heatmap toggle
+  const oilBtn = $('bowl-oil-toggle');
+  if (oilBtn) oilBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!bowling || !bowling.toggleOilMap) return;
+    const on = bowling.toggleOilMap();
+    app.audio.play('ui_select', { volume: 0.5 });
+    oilBtn.classList.toggle('on', !!on); oilBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    toast(on ? '오일 히트맵 켜짐 — 초록은 오일, 붉은색은 드라이 백엔드' : '오일 히트맵 꺼짐', 1600);
+  });
 
   // room
   $('room-leave').addEventListener('click', () => { app.audio.play('ui_back'); leaveRoomToHub(true); });
@@ -1812,6 +2000,36 @@ function wireUI() {
   if (al) al.addEventListener('click', (e) => { e.stopPropagation(); fineAim(-1); });
   if (ar) ar.addEventListener('click', (e) => { e.stopPropagation(); fineAim(1); });
   attachBowlControls();
+  // v1.9: in-game back → confirm modal (계속하기 / 나가기)
+  const cs = $('confirm-stay'), cl = $('confirm-leave'), cm = $('confirm-modal');
+  if (cs) cs.addEventListener('click', () => { app.audio.play('ui_back'); closeConfirm(); });
+  if (cl) cl.addEventListener('click', () => { app.audio.play('ui_back'); closeConfirm(); onGameBack(true); });
+  if (cm) cm.addEventListener('click', (e) => { if (e.target === cm) closeConfirm(); });
+  // v1.9: PC shortcuts — ←/→ fine aim · Space throw/strike · V camera (pool) / hook guide (bowling)
+  window.addEventListener('keydown', (e) => {
+    const tag = (e.target && e.target.tagName) || '';
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(tag) || e.isContentEditable) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const confirmOpen = cm && !cm.classList.contains('hidden');
+    if (confirmOpen) { if (e.key === 'Escape') { closeConfirm(); } return; }
+    const modalOpen = Array.from(document.querySelectorAll('.overlay')).some((m) => !m.classList.contains('hidden'));
+    if (modalOpen) return;
+    const k = e.key;
+    if (screen === 'poolGame' && pool && pool.rules && pool.ready) {
+      if (k === 'ArrowLeft') { e.preventDefault(); fineAim(-1); }
+      else if (k === 'ArrowRight') { e.preventDefault(); fineAim(1); }
+      else if (k === ' ' || k === 'Spacebar') {
+        e.preventDefault();
+        if (pool.canAct && pool.canAct() && !pool.ballInHand && !pool._camLock) { app.audio.unlock(); pool.shoot(); }
+      } else if (k === 'v' || k === 'V') { e.preventDefault(); if (pool.toggleCamera) pool.toggleCamera(); }
+    } else if (screen === 'bowlGame' && bowling && bowling.rules && bowling.ready) {
+      if (k === 'ArrowLeft' || k === 'ArrowRight') {
+        e.preventDefault();
+        if (bowling._canThrow && bowling._canThrow()) { const d = (k === 'ArrowLeft' ? -1 : 1) * 0.02; bowling.uiSetAim({ x: clamp(bowling.aim.x + d, -0.40, 0.40) }); app.audio.play('ui_select', { volume: 0.22 }); }
+      } else if (k === ' ' || k === 'Spacebar') { e.preventDefault(); onRollButton(); }
+      else if (k === 'v' || k === 'V') { e.preventDefault(); if (bowling.toggleGuide) { const on = bowling.toggleGuide(); toast(on ? '훅 가이드 켜짐' : '훅 가이드 숨김', 1300); } }
+    }
+  });
 
   // bowling HUD
   $('bowl-back').addEventListener('click', () => { app.audio.play('ui_back'); onGameBack(); });
@@ -1849,7 +2067,8 @@ function wireUI() {
     }
   };
   app.onBowlFx = (kind) => {
-    const heading = kind === 'turkey' ? '터키!' : kind === 'double' ? '더블!' : kind === 'spare' ? '스페어!' : '스트라이크!';
+    if (kind === 'foul') return;
+    const heading = kind === 'turkey' ? '터키!' : kind === 'double' ? '더블!' : kind === 'spare' ? '스페어!' : kind === 'clean' ? '클린 게임!' : kind === 'beer' ? '비어 프레임!' : '스트라이크!';
     fxPop('bowl-fx', heading, 'ivory');
     const coins = kind === 'spare' ? 3 : 5;
     fxCoin('bowl-fx', coins);
@@ -1901,7 +2120,22 @@ function setupHubPreviews() {
 
 function onlineNow() { return !!(lastGame && String(lastGame.kind).endsWith('Online')); }
 
-function onGameBack() {
+let confirmTimer = 0;
+function closeConfirm() { const m = $('confirm-modal'); if (m) m.classList.add('hidden'); clearTimeout(confirmTimer); }
+/** v1.9 — leaving mid-game asks first: 계속하기 / 나가기 (the result overlay / lobby never asks). */
+function onGameBack(force = false) {
+  const inGame = (screen === 'poolGame' || screen === 'bowlGame');
+  const over = $('overlay') && !$('overlay').classList.contains('hidden');
+  if (inGame && !force && !over) {
+    const m = $('confirm-modal');
+    if (m) {
+      const sub = $('confirm-sub');
+      if (sub) sub.textContent = screen === 'poolGame' ? '지금 나가면 이번 당구 경기 기록은 저장되지 않습니다.' : '지금 나가면 이번 볼링 경기 기록은 저장되지 않습니다.';
+      show(m);
+      return;
+    }
+  }
+  closeConfirm();
   if (net.code && (screen === 'poolGame' || screen === 'bowlGame')) {
     if (net.isHost || true) { leaveRoomToHub(true); return; }
   }
@@ -1945,15 +2179,16 @@ function syncSubBars() {
 }
 
 function applySoundUI() {
-  const lbl = muted ? '소리·진동 꺼짐' : '소리·진동 켜짐';
-  const bs = $('btn-sound-label'); if (bs) bs.textContent = lbl;
+  // v1.9: the same label everywhere — 소리 켜짐 / 소리 꺼짐 (with the muted icon)
+  const lbl = muted ? '소리 꺼짐' : '소리 켜짐';
+  document.querySelectorAll('.js-sound-label, #btn-sound-label').forEach((el) => { el.textContent = lbl; });
   const use = muted ? '#i-mute' : '#i-sound';
   for (const id of ['btn-sound', 'pool-home-sound', 'bowl-home-sound', 'pool-select-sound', 'bowl-select-sound', 'pool-mute', 'bowl-mute']) {
     const el = $(id); if (!el) continue;
     const u = el.querySelector('use'); if (u) u.setAttribute('href', use);
     el.setAttribute('aria-pressed', muted ? 'false' : 'true');
+    el.setAttribute('aria-label', muted ? '소리 켜기' : '소리 끄기');
   }
-  const b = $('btn-sound'); if (b) b.setAttribute('aria-label', muted ? '소리·진동 켜기' : '소리·진동 끄기');
 }
 function toggleMute() {
   muted = !muted; app.audio.unlock(); app.audio.setMuted(muted);

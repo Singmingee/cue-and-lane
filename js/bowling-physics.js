@@ -70,6 +70,36 @@ export const LANE = {
   ],
 };
 
+/** v1.9 — oil pattern conditions (lane friction segments [zStart, zEnd, friction]).
+ *  house  = 38 ft house shot (oil → buff → dry back-end, the v1.2 default zones)
+ *  short  = short oil (oil ends at 32 ft → earlier, stronger hook through the back-end)
+ *  long   = long oil (oil ends at 45 ft → later, weaker hook) */
+export const OIL_PATTERNS = {
+  house: { key: 'house', name: '하우스', ft: 38, oilEndZ: -11.58, oilTransitionZ: -13.72, zones: [[0.12, -11.58, 0.045], [-11.58, -13.72, 0.075], [-13.72, -19.16, 0.13]] },
+  short: { key: 'short', name: '숏 오일', ft: 32, oilEndZ: -9.75, oilTransitionZ: -12.19, zones: [[0.12, -9.75, 0.045], [-9.75, -12.19, 0.078], [-12.19, -19.16, 0.132]] },
+  long: { key: 'long', name: '롱 오일', ft: 45, oilEndZ: -13.72, oilTransitionZ: -15.85, zones: [[0.12, -13.72, 0.045], [-13.72, -15.85, 0.072], [-15.85, -19.16, 0.13]] },
+};
+/** The lane object for a pattern — same shape as LANE, only the friction zones / oil lines differ. */
+export function oilLane(oil) {
+  const O = OIL_PATTERNS[oil] || OIL_PATTERNS.house;
+  return { ...LANE, zones: O.zones, oilEndZ: O.oilEndZ, oilTransitionZ: O.oilTransitionZ, oil: O.key };
+}
+
+/** v1.9 — analytic hook arc used by the aim guide. Calibrated against this physics engine (Rapier probe:
+ *  at v = 8 m/s, spin 0.3 the real ball is at x = −0.026 / −0.090 / −0.142 / −0.220 / −0.305 m after
+ *  5 / 9 / 11 / 13 / 15 m). x(d) = −0.0259·(d/5)^2.25 · (|spin|/0.3)^0.88 · (8/v)^2.85 · oilK, signed so that
+ *  +spin (the dial's left curve) curls to −x exactly like launchBall()'s +spin angular velocity. */
+export const HOOK_FIT = { c: 0.0259, dRef: 5, dPow: 2.25, sRef: 0.3, sPow: 0.88, vRef: 8, vPow: 2.85 };
+export const OIL_HOOK_K = { house: 1.0, short: 1.06, long: 0.95 };
+export function hookArcX(spin, speed, d, oil = 'house') {
+  const s = Math.abs(Number(spin) || 0);
+  if (s < 1e-4 || !(d > 0)) return 0;
+  const v = Math.max(2, Number(speed) || HOOK_FIT.vRef);
+  const k = OIL_HOOK_K[oil] || 1.0;
+  const x = HOOK_FIT.c * Math.pow(d / HOOK_FIT.dRef, HOOK_FIT.dPow) * Math.pow(s / HOOK_FIT.sRef, HOOK_FIT.sPow) * Math.pow(HOOK_FIT.vRef / v, HOOK_FIT.vPow) * k;
+  return (spin >= 0 ? -1 : 1) * x;
+}
+
 /** v1.6 — physical containment around the lane (generous gutters + thick walls + kickback + clamps).
  *  The bowl ball radius is 0.1085 m: the physical gutter channel is 0.241 m wide (lane edge 0.527 → wall 0.768)
  *  so the ball drops cleanly into the gutter and can never squeeze through the outer wall.
