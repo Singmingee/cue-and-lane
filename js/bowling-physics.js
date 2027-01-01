@@ -69,6 +69,21 @@ export const LANE = {
   ],
 };
 
+/** v1.6 — physical containment around the lane (generous gutters + thick walls + kickback + clamps).
+ *  The bowl ball radius is 0.1085 m: the physical gutter channel is 0.241 m wide (lane edge 0.527 → wall 0.768)
+ *  so the ball drops cleanly into the gutter and can never squeeze through the outer wall. */
+export const BOWL_BOUNDS = {
+  wallInnerX: 0.762,        // inner face of the outer gutter wall (identical to v1.5)
+  wallThick: 0.14,          // thick solid wall → nothing tunnels through it
+  wallTopY: 0.25,
+  pinMaxX: 0.706,           // pin centres clamped inside ±0.706 (wall 0.762 − pin radius margin)
+  pinMinZ: -19.62, pinMaxZ: -16.40,   // pit backstop … just in front of the foul-side pin escape line
+  pinMinY: -0.45,           // pit floor is -0.42 → fallen pins may rest in the pit
+  ballMaxX: 0.652,          // wallInnerX − BALL_R − 1.5 mm margin (clamp only when the ball penetrates the wall)
+  ballMinY: -0.33, ballMaxZ: 3.7, ballMinZ: -19.60,
+  maxSpeed: 26,
+};
+
 /** 10-pin starting spots (USBC 12" spacing), pin id 1..10. */
 export function pinSpots(hpz = LANE.headPinZ, sp = LANE.pinSpacing) {
   const dz = sp * Math.sin(Math.PI / 3);
@@ -136,15 +151,20 @@ export class BowlingPhysics {
       w.createCollider(R.ColliderDesc.cuboid(L.halfWidth, 0.05, 3.1).setTranslation(0, -0.05, 3.05)
         .setFriction(0.05).setFrictionCombineRule(R.CoefficientCombineRule.Min).setRestitution(0), b);
     }
-    // Gutters (bottom at y = -gutterDepth) and outer gutter walls
+    // v1.6: gutter + outer wall. The INNER faces (lane edge 0.527, gutter floor top -0.045, wall inner 0.762)
+    // are pixel-identical to v1.5 so shot physics / scoring is unchanged; the outer wall is now a thick
+    // (0.14 m) solid cuboid and the ball/pin clamp guard in step() makes tunnelling impossible.
+    const B = BOWL_BOUNDS;
     for (const sx of [-1, 1]) {
       const gx = sx * (L.halfWidth + L.gutterW / 2);
       const b = fixed();
       w.createCollider(R.ColliderDesc.cuboid(L.gutterW / 2, 0.05, 3.0 + L.length / 2 + 0.2).setTranslation(gx, -L.gutterDepth - 0.05, (3.0 - L.length) / 2 - 0.3)
         .setFriction(0.03).setFrictionCombineRule(R.CoefficientCombineRule.Min).setRestitution(0.05), b);
-      // outer wall
+      // thick outer wall — inner face stays at ±(halfWidth + gutterW) = ±0.762 exactly like v1.5
       const b2 = fixed();
-      w.createCollider(R.ColliderDesc.cuboid(0.03, 0.25, 3.0 + L.length / 2 + 0.2).setTranslation(sx * (L.halfWidth + L.gutterW + 0.03), 0.0, (3.0 - L.length) / 2 - 0.3)
+      const wallInner = L.halfWidth + L.gutterW;
+      w.createCollider(R.ColliderDesc.cuboid(B.wallThick / 2, 0.30, 3.0 + L.length / 2 + 0.2)
+        .setTranslation(sx * (wallInner + B.wallThick / 2), -0.05, (3.0 - L.length) / 2 - 0.3)
         .setFriction(0.1).setRestitution(0.1), b2);
     }
     // Pin deck is the lane's dry zone already. Pit floor (below deck level behind pitStart)
@@ -162,8 +182,7 @@ export class BowlingPhysics {
       const bw = fixed();
       w.createCollider(R.ColliderDesc.cuboid(L.halfWidth + L.gutterW + 0.1, 1.2, 0.05).setTranslation(0, 0.6, L.pitEnd - 0.05)
         .setRestitution(0.15).setFriction(0.3), bw);
-      // wide apron under the whole pin-deck / pit area: pins kicked off the deck sideways still land
-      // somewhere (they count as fallen) instead of falling out of the world
+      // wide apron under the whole pin-deck / pit area
       const apr = fixed();
       w.createCollider(R.ColliderDesc.cuboid(3.6, 0.05, 1.5).setTranslation(0, -0.51, -18.6)
         .setFriction(0.7).setRestitution(0.05), apr);
@@ -308,7 +327,40 @@ export class BowlingPhysics {
         });
       }
     }
+    this._clampBodies();
     this._updateBallState();
+  }
+
+  /** v1.6 safety net: clamp ball + pins inside the physical walls and kill NaN / runaway velocities. */
+  _clampBodies() {
+    const B = BOWL_BOUNDS;
+    if (this.ball) {
+      const b = this.ball.body;
+      const t = b.translation(), v = b.linvel();
+      let { x, y, z } = t; let vx2 = v.x, vy2 = v.y, vz2 = v.z; let changed = false;
+      if (![x, y, z].every(Number.isFinite)) { x = 0; y = BALL_R + 0.001; z = 0.5; vx2 = vy2 = vz2 = 0; changed = true; }
+      if (x > B.ballMaxX) { x = B.ballMaxX; if (vx2 > 0) vx2 = -vx2 * 0.15; changed = true; }
+      if (x < -B.ballMaxX) { x = -B.ballMaxX; if (vx2 < 0) vx2 = -vx2 * 0.15; changed = true; }
+      if (y < B.ballMinY) { y = B.ballMinY; if (vy2 < 0) vy2 = 0; changed = true; }
+      if (z > B.ballMaxZ) { z = B.ballMaxZ; if (vz2 > 0) vz2 = 0; changed = true; }
+      if (z < B.ballMinZ) { z = B.ballMinZ; if (vz2 < 0) vz2 = 0; changed = true; }
+      const sp = Math.hypot(vx2, vy2, vz2);
+      if (sp > B.maxSpeed) { const k = B.maxSpeed / sp; vx2 *= k; vy2 *= k; vz2 *= k; changed = true; }
+      if (changed) { b.setTranslation({ x, y, z }, true); b.setLinvel({ x: vx2, y: vy2, z: vz2 }, true); }
+    }
+    for (const p of this.pins) {
+      if (p.removed || !p.collider) continue;
+      const b = p.body;
+      const t = b.translation(), v = b.linvel();
+      let { x, y, z } = t; let vx2 = v.x, vy2 = v.y, vz2 = v.z; let changed = false;
+      if (![x, y, z].every(Number.isFinite)) { x = p.home.x; y = 0; z = p.home.z; vx2 = vy2 = vz2 = 0; changed = true; }
+      if (x > B.pinMaxX) { x = B.pinMaxX; if (vx2 > 0) vx2 = -vx2 * 0.2; changed = true; }
+      if (x < -B.pinMaxX) { x = -B.pinMaxX; if (vx2 < 0) vx2 = -vx2 * 0.2; changed = true; }
+      if (z < B.pinMinZ) { z = B.pinMinZ; if (vz2 < 0) vz2 = -vz2 * 0.2; changed = true; }
+      if (z > B.pinMaxZ) { z = B.pinMaxZ; if (vz2 > 0) vz2 = 0; changed = true; }
+      if (y < B.pinMinY) { y = B.pinMinY; if (vy2 < 0) vy2 = 0; changed = true; }
+      if (changed) { b.setTranslation({ x, y, z }, true); b.setLinvel({ x: vx2, y: vy2, z: vz2 }, true); }
+    }
   }
 
   _holdAsleep() {

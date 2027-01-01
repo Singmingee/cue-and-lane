@@ -10,8 +10,9 @@
  *
  * All game/coin/shop rules below are pure functions so they run in Node for the unit tests.
  */
-import { FB_BASE } from './net.js';
-import { CUE_SKINS, BALL_SKINS, findSkin, skinList } from './skins.js';
+import { FB_BASE } from './net.js?v=1.6';
+import { CUE_SKINS, BALL_SKINS, findSkin, skinList } from './skins.js?v=1.6';
+import { freshProgress, normalizeProgress, mergeProgress, claimDaily as progClaimDaily, recordMatch as progRecordMatch, claimPassLevel as progClaimPass, clearBoss as progClearBoss, equipTitle as progEquipTitle, kstDateKey } from './progression.js?v=1.6';
 
 export const USERS_ROOT = '/cue-and-lane/users';
 export const SESSION_KEY = 'cue_lane_session_v1';
@@ -116,6 +117,7 @@ export function freshProfile(nick) {
       bowl: { games: 0, wins: 0, losses: 0, high: 0, total: 0, strikes: 0, spares: 0 },
       spare: { runs: 0, cleared: 0, best: 0 },
     },
+    progress: freshProgress(),   // v1.6: daily reward · battle pass · bosses · titles
     createdAt: 0,
     updatedAt: 0,
   };
@@ -143,6 +145,7 @@ export function normalizeProfile(raw) {
   p.stats.pool = { games: num(rp.games), wins: num(rp.wins), losses: num(rp.losses), best: num(rp.best), points: num(rp.points), scoredGames: num(rp.scoredGames) };
   p.stats.bowl = { games: num(rb.games), wins: num(rb.wins), losses: num(rb.losses), high: num(rb.high), total: num(rb.total), strikes: num(rb.strikes), spares: num(rb.spares) };
   p.stats.spare = { runs: num(rsp.runs), cleared: num(rsp.cleared), best: num(rsp.best) };
+  p.progress = normalizeProgress(raw.progress);
   p.createdAt = num(raw.createdAt); p.updatedAt = num(raw.updatedAt);
   return p;
 }
@@ -162,6 +165,7 @@ export function serializeProfile(profile) {
       bowl: { ...p.stats.bowl },
       spare: { ...p.stats.spare },
     },
+    progress: normalizeProgress(p.progress),
     createdAt: p.createdAt,
     updatedAt: p.updatedAt,
   };
@@ -323,13 +327,16 @@ export function mergeGuestProfile(profile, guest) {
   const g = normalizeProfile(guest);
   const extraCue = g.owned.cue.filter((id) => !p.owned.cue.includes(id));
   const extraBall = g.owned.ball.filter((id) => !p.owned.ball.includes(id));
-  if (!g.coins && !extraCue.length && !extraBall.length) return { profile: p, merged: false };
+  const mergedProg = mergeProgress(p.progress, g.progress);
+  const progChanged = JSON.stringify(mergedProg) !== JSON.stringify(normalizeProgress(p.progress));
+  if (!g.coins && !extraCue.length && !extraBall.length && !progChanged) return { profile: p, merged: false };
   p.coins += g.coins;
   p.owned.cue = uniq([...p.owned.cue, ...g.owned.cue]);
   p.owned.ball = uniq([...p.owned.ball, ...g.owned.ball]);
   for (const kind of ['cue', 'ball']) {
     if (g.equipped[kind] && p.owned[kind].includes(g.equipped[kind])) p.equipped[kind] = g.equipped[kind];
   }
+  p.progress = mergedProg;
   return { profile: normalizeProfile(p), merged: true };
 }
 
@@ -587,6 +594,47 @@ export function createStore({ storage, api, now = () => Date.now() } = {}) {
       const r = applyBowlingGame(state.profile, info);
       state.profile = r.profile; persist(); emit();
       return r.award;
+    },
+
+    /* ---------- v1.6 solo progression (all stored in profile.progress → synced to RTDB) ---------- */
+    claimDaily() {
+      const r = progClaimDaily(state.profile.progress, kstDateKey(now()));
+      if (!r.ok) return r;
+      const p = cloneProfile(state.profile);
+      p.progress = r.progress; p.coins = Math.max(0, p.coins + r.reward);
+      state.profile = p; persist(); emit();
+      return { ...r, coins: p.coins };
+    },
+    recordMatchProgress(info) {
+      const r = progRecordMatch(state.profile.progress, info, kstDateKey(now()));
+      const p = cloneProfile(state.profile);
+      p.progress = r.progress;
+      state.profile = p; persist(); emit();
+      return r;
+    },
+    claimPassLevel(level) {
+      const r = progClaimPass(state.profile.progress, level);
+      if (!r.ok) return r;
+      const p = cloneProfile(state.profile);
+      p.progress = r.progress; p.coins = Math.max(0, p.coins + (r.reward.coins || 0));
+      state.profile = p; persist(); emit();
+      return { ...r, coins: p.coins };
+    },
+    clearBoss(sport, stage) {
+      const r = progClearBoss(state.profile.progress, sport, stage);
+      if (!r.ok) return r;
+      const p = cloneProfile(state.profile);
+      p.progress = r.progress; p.coins = Math.max(0, p.coins + (r.reward || 0));
+      state.profile = p; persist(); emit();
+      return { ...r, coins: p.coins };
+    },
+    equipTitle(id) {
+      const r = progEquipTitle(state.profile.progress, id);
+      if (!r.ok) return r;
+      const p = cloneProfile(state.profile);
+      p.progress = r.progress;
+      state.profile = p; persist(); emit();
+      return r;
     },
 
     /** v1.5: grant / deduct coins (mail rewards, redeem codes, admin adjustments). Returns the new balance. */

@@ -4,16 +4,19 @@
  */
 import * as THREE from 'three';
 import { HDRLoader } from '../vendor/jsm/loaders/HDRLoader.js';
-import { AudioManager, JINGLE_VOL } from './audio.js';
-import { CRT } from './crt.js';
-import { PoolGame } from './pool-scene.js';
-import { BowlingGame } from './bowling-scene.js';
-import { HubStage } from './hub.js';
-import { POOL_MODES } from './pool-rules.js';
-import * as Net from './net.js';
-import { store as accountStore } from './account.js';
-import { initAccountUI, refreshAccountUI } from './account-ui.js';
-import { initAdmin } from './admin.js?v=1.5';
+import { AudioManager, JINGLE_VOL } from './audio.js?v=1.6';
+import { CRT } from './crt.js?v=1.6';
+import { PoolGame } from './pool-scene.js?v=1.6';
+import { BowlingGame } from './bowling-scene.js?v=1.6';
+import { HubStage } from './hub.js?v=1.6';
+import { POOL_MODES } from './pool-rules.js?v=1.6';
+import * as Net from './net.js?v=1.6';
+import { store as accountStore } from './account.js?v=1.6';
+import { initAccountUI, refreshAccountUI } from './account-ui.js?v=1.6';
+import { initAdmin } from './admin.js?v=1.6';
+import { initProgressionUI, refreshProgressUI, maybeShowWhatsNew } from './progression-ui.js?v=1.6';
+import { Presence } from './presence.js?v=1.6';
+import { countBowlingMarks } from './account.js?v=1.6';
 
 const $ = (id) => document.getElementById(id);
 const show = (el) => el && el.classList.remove('hidden');
@@ -39,6 +42,8 @@ let bowlOpts = {
   teamNames: ['A', 'B', 'C', 'D'], memberNames: [[], [], [], []],
 };
 let lastGame = null;
+let presence = null;          // v1.6 live presence badge
+let progressionReady = false;
 let muted = false;
 let bannerTimers = { pool: 0, bowl: 0 };
 let poolHudState = {};
@@ -316,6 +321,8 @@ async function boot() {
     syncSubBars();
   } catch (_) {}
   window.__account = accountStore; // QA probes
+  // v1.6: solo progression UI (daily / pass / boss) + live presence + What's New (once per version)
+  try { initProgression(); } catch (e) { console.warn('[progress] init failed', e); }
   try { applyGfx(gfxLow, false); } catch (e) { console.warn('[gfx] apply failed', e); }
   refreshResumeUI(); refreshBestUI();
   window.addEventListener('resize', onResize);
@@ -394,7 +401,55 @@ function applyScreenVisibility() {
   else if (screen === 'bowlHome' || screen === 'bowlGame') stage = 'bowl';
   else if (screen === 'room') stage = net.roomStage || 'hub';
 }
-function showScreen(name) { screen = name; applyScreenVisibility(); }
+function showScreen(name) {
+  screen = name; applyScreenVisibility();
+  try { if (presence) presence.setPage(presencePageFor(name)); } catch (_) {}
+}
+function presencePageFor(name) {
+  if (name === 'hub') return 'hub';
+  if (name === 'bowlHome' || name === 'bowlGame') return 'bowling';
+  if (name === 'room') return net.roomStage === 'bowl' ? 'bowling' : 'pool';
+  return 'pool';
+}
+function initProgression() {
+  initProgressionUI({
+    audio: app.audio, toast,
+    startBoss: startBossGame,
+    refresh: () => { refreshAccountUI(); updatePoolHomeUI(); updateBowlHomeUI(); },
+  });
+  progressionReady = true;
+  refreshProgressUI();
+  try {
+    presence = new Presence();
+    window.__presence = presence;
+    presence.on((st) => updatePresenceBadges(st));
+    presence.start(presencePageFor(screen), Net.getNick());
+    window.addEventListener('pagehide', () => { try { presence && presence.stop(); } catch (_) {} });
+  } catch (e) { console.warn('[presence] init failed', e); }
+  try { maybeShowWhatsNew(); } catch (_) {}
+}
+function updatePresenceBadges(st) {
+  for (const id of ['presence-hub', 'presence-pool', 'presence-bowl']) {
+    const el = $(id); if (!el) continue;
+    if (st && st.online && st.count > 0) { el.classList.remove('hidden'); el.classList.add('online'); const b = el.querySelector('b'); if (b) b.textContent = `${st.count}명 접속 중`; }
+    else el.classList.add('hidden');
+  }
+}
+/** v1.6 boss battle launcher (from the boss modal). */
+function startBossGame(sport, stage, boss) {
+  if (!boss) return;
+  bossRun = { sport, stage };
+  if (sport === 'pool') {
+    const opts = { mode: boss.mode || '8ball', players: 1, ai: true, aiLevel: boss.skill };
+    startPoolLocal(opts.mode, opts);
+    if (lastGame) lastGame.boss = { sport, stage, name: boss.name };
+  } else {
+    const opts = { players: 2, ai: true, aiLevel: boss.skill, names: ['플레이어', 'AI'], games: 1 };
+    startBowlingLocal('classic', opts).then(() => { if (lastGame) lastGame.boss = { sport, stage, name: boss.name }; });
+  }
+  toast(`보스전 · ${boss.name} (${sport === 'pool' ? '당구' : '볼링'}) 시작!`, 2200);
+}
+let bossRun = null;
 function fadeSwap(fn) {
   const v = $('veil');
   v.classList.add('on');
@@ -419,6 +474,7 @@ function goHub() {
     cleanGameFx();
     pool.enterHome(); bowling.enterHome();
     showScreen('hub');
+    try { refreshProgressUI(); } catch (_) {}
   });
 }
 function goPoolHome() {
@@ -429,6 +485,7 @@ function goPoolHome() {
     showScreen('poolHome');
     setSubLayer('pool', 'lobby');
     refreshBestUI();
+    try { refreshProgressUI(); } catch (_) {}
   });
 }
 function goBowlHome() {
@@ -439,6 +496,7 @@ function goBowlHome() {
     showScreen('bowlHome');
     setSubLayer('bowl', 'lobby');
     refreshBestUI();
+    try { refreshProgressUI(); } catch (_) {}
   });
 }
 
@@ -847,14 +905,47 @@ function banner(which, msg, dur = 2) {
 
 /* ------------------------------ pool HUD ------------------------------ */
 const BALL_HEX = { 1:'#f2c518', 2:'#1f4fbf', 3:'#d4372a', 4:'#6f2c8f', 5:'#e3721d', 6:'#1f7a45', 7:'#7a2626', 8:'#18181a', 9:'#f2c518', 10:'#1f4fbf', 11:'#d4372a', 12:'#6f2c8f', 13:'#e3721d', 14:'#1f7a45', 15:'#7a2626' };
-function ballIconsHtml(ids) {
+function ballIconsHtml(ids, potted) {
   if (!ids) return '';
   const arr = ids.filter((id) => id !== 0).sort((a, b) => a - b);
   return arr.map((id) => {
     const col = BALL_HEX[id] || '#8a8f98';
     const stripe = id > 8 ? ' stripe' : '';
-    return `<span class="mb${stripe}" style="--c:${col}" title="${id}번"><b>${id}</b></span>`;
+    const sunk = potted && potted.has ? potted.has(id) : false;
+    return `<span class="mb${stripe}${sunk ? ' sunk' : ''}" style="--c:${col}" title="${id}번${sunk ? ' · 넣음' : ''}"><b>${id}</b></span>`;
   }).join('');
+}
+/** v1.6 pool scoreboard: 8-ball shows [player · solid ●●●] | ⑧ | [AI · stripe ◐◐◐] once groups are set; open table stays clean. */
+function poolPlayersHtml(s) {
+  if (s.mode !== '8ball' || !s.players || s.players.length < 2) {
+    return s.players.map((n, i) => { const sc = s.scores && s.scores[i] ? s.scores[i] : ''; return `<span class="pl${i === s.turn ? ' active' : ''}">${esc(n)}${sc ? ' ' + esc(sc) : ''}</span>`; }).join('');
+  }
+  const potted = new Set(s.potted || []);
+  const grp = (i) => (s.groups && s.groups[i]) || null;
+  const open = s.openTable || (!grp(0) && !grp(1)) || !grp(0) || !grp(1);
+  const side = (i, align) => {
+    const g = grp(i);
+    const ids = g === 'solid' ? [1, 2, 3, 4, 5, 6, 7] : g === 'stripe' ? [9, 10, 11, 12, 13, 14, 15] : [];
+    const label = g === 'solid' ? '솔리드' : g === 'stripe' ? '스트라이프' : '';
+    return `<span class="pl-side ${align}${i === s.turn ? ' active' : ''}">` +
+      `<span class="pl-name">${esc(s.players[i])}</span>` +
+      (open ? '' : `<span class="pl-role ${g}">${label}</span><span class="pl-balls">${ballIconsHtml(ids, potted)}</span>`) +
+      `</span>`;
+  };
+  return side(0, 'left') + `<span class="pl-eight${open ? ' open' : ''}">${open ? '<em>오픈 테이블</em>' : '⑧'}</span>` + side(1, 'right');
+}
+let poolTrayPrev = [];
+function renderPoolTray(s) {
+  const tray = $('pool-tray'), box = $('pool-tray-balls'); if (!tray || !box) return;
+  const track = s.mode === '8ball' || s.mode === '9ball' || s.mode === 'practice';
+  const potted = (s.potted || []).slice().sort((a, b) => a - b);
+  if (s.state === 'over') { tray.classList.add('hidden'); poolTrayPrev = potted; return; }
+  if (!track || !potted.length) { tray.classList.add('hidden'); poolTrayPrev = potted; return; }
+  tray.classList.remove('hidden');
+  const prev = poolTrayPrev || [];
+  if (prev.join(',') === potted.join(',')) return;   // no change → keep DOM & its settled animation
+  box.innerHTML = potted.map((id) => `<span class="mb tray-mb${id > 8 ? ' stripe' : ''}${prev.includes(id) ? '' : ' pop'}" style="--c:${BALL_HEX[id] || '#8a8f98'}" title="${id}번"><b>${id}</b></span>`).join('');
+  poolTrayPrev = potted;
 }
 function poolPowerUI(s) {
   const pct = Math.round((s.power ?? 0.55) * 100);
@@ -874,12 +965,7 @@ function poolHud(h) {
   if (h.mode) poolHudState = { ...poolHudState, ...h }; else Object.assign(poolHudState, h);
   const s = poolHudState;
   if (s.mode) $('pool-mode-name').textContent = (POOL_MODES[s.mode] && POOL_MODES[s.mode].name) || s.mode;
-  if (s.players) {
-    $('pool-players').innerHTML = s.players.map((n, i) => {
-      const sc = s.scores && s.scores[i] ? s.scores[i] : '';
-      return `<span class="pl${i === s.turn ? ' active' : ''}">${esc(n)}${sc ? ' ' + esc(sc) : ''}</span>`;
-    }).join('');
-  }
+  if (s.players) $('pool-players').innerHTML = poolPlayersHtml(s);
   if (s.turnName !== undefined) {
     let t = s.isAI ? 'AI 차례' : (s.myTurn === false ? '상대 차례 · ' + s.turnName : s.turnName);
     if (s.extra) t += ' · ' + s.extra;
@@ -887,7 +973,8 @@ function poolHud(h) {
   }
   if (s.power !== undefined) poolPowerUI(s);
   if (s.spin) drawSpinWidget(s.spin.side, s.spin.vert);
-  if (s.balls !== undefined) { const el = $('pool-ball-icons'); if (el) el.innerHTML = ballIconsHtml(s.balls); }
+  if (s.balls !== undefined || s.potted !== undefined) { const el = $('pool-ball-icons'); if (el) el.innerHTML = ballIconsHtml(s.allBalls || s.balls, new Set(s.potted || [])); }
+  renderPoolTray(s);
   if (s.cameraMode) $('pool-cam-mode').textContent = ({ low: '근접', high: '오버헤드', top: '탑뷰' }[s.cameraMode] || s.cameraMode);
   // v1.2 official-rule controls: 8-ball call pocket / 9-ball push out
   const onEightNow = s.mode === '8ball' && s.onEight;
@@ -1183,6 +1270,8 @@ function applyAccountProfile(profile, snap) {
   if (pool && pool.applyCueSkin) pool.applyCueSkin(profile.equipped.cue);
   if (bowling && bowling.applyBallSkin) bowling.applyBallSkin(profile.equipped.ball);
   if (snap && snap.signedIn) { Net.setNick(profile.nick); updateNickUI(); }
+  try { if (presence) presence.setName(Net.getNick()); } catch (_) {}
+  try { if (progressionReady) refreshProgressUI(); } catch (_) {}
 }
 
 /** Award coins + update stats for the game that just ended; returns the award ({coins, items}). */
@@ -1217,6 +1306,25 @@ function awardMatchCoins(info) {
   return null;
 }
 
+/** v1.6: what the battle pass / daily missions should count from the game that just ended. */
+function progressionMatchInfo(info, w) {
+  if (!lastGame) return null;
+  const kind = String(lastGame.kind);
+  if (kind === 'pool') {
+    const r = pool.rules; if (!r) return null;
+    return { sport: 'pool', winner: w, solo: !!r.solo, mode: lastGame.mode,
+      potted: (r.potCount && r.potCount[0]) || 0, bestStreak: r.bestPotStreak || 0 };
+  }
+  if (kind === 'bowling') {
+    const r = bowling.rules; if (!r) return null;
+    if (r.mode === 'spare') return { sport: 'bowl', mode: 'spare', stageCleared: Array.isArray(r.stageResults) ? r.stageResults.filter(Boolean).length : 0 };
+    let strikes = 0, spares = 0;
+    try { const mk = countBowlingMarks(r.rolls && r.rolls[0] ? r.rolls[0] : []); strikes = mk.strikes || 0; spares = mk.spares || 0; } catch (_) {}
+    return { sport: 'bowl', mode: 'classic', winner: w, solo: r.solo, isTeam: r.isTeam, strikes, spares };
+  }
+  return null;
+}
+
 /* ------------------------------ game over ------------------------------ */
 function onGameOver(info) {
   const online = !!(lastGame && String(lastGame.kind).endsWith('Online'));
@@ -1247,6 +1355,15 @@ function onGameOver(info) {
   $('ov-sub').textContent = info.message || '';
   // v1.3: coins + stats for the account (or the guest wallet) — v1.4: trophy pop + count-up
   const award = awardMatchCoins(info);
+  // v1.6: boss clear reward + battle-pass XP & daily missions (local games only)
+  let progNote = null, bossClear = null;
+  try {
+    if (!online && lastGame) {
+      if (lastGame.boss && w === 0) { const cr = accountStore.clearBoss(lastGame.boss.sport, lastGame.boss.stage); if (cr.ok && cr.boss) { bossClear = { name: cr.boss.name, reward: cr.reward || 0 }; lastGame.boss = null; } }
+      const pinfo = progressionMatchInfo(info, w);
+      if (pinfo) progNote = accountStore.recordMatchProgress(pinfo);
+    }
+  } catch (e) { console.warn('[progress] match record failed', e); }
   const coinEl = $('ov-coins');
   const trophy = $('ov-trophy');
   const won = (w === 0) || (info.isTeam && info.winnerTeam === 0) || (info.mode === 'spare' && award && award.coins >= 15);
@@ -1270,6 +1387,22 @@ function onGameOver(info) {
       requestAnimationFrame(step);
     } else coinEl.classList.add('hidden');
   }
+  try {
+    let pe = $('ov-progress');
+    if (!pe && coinEl && coinEl.parentNode) { pe = document.createElement('div'); pe.id = 'ov-progress'; pe.className = 'ov-progress hidden'; coinEl.parentNode.insertBefore(pe, coinEl.nextSibling); }
+    if (pe) {
+      const parts = [];
+      if (bossClear) parts.push(`<span class="ovp-boss"><svg class="ic"><use href="#i-crown"/></svg>보스 클리어 · ${esc(bossClear.name)} <b>+${bossClear.reward} 코인</b></span>`);
+      if (progNote) {
+        const items = (progNote.xp.items || []).map((it) => `${esc(it.label)} +${it.xp}`).join(' · ');
+        const ms = (progNote.missionBonus || []).map((m) => `일일 미션 · ${esc(m.label)} +${m.xp}`).join(' · ');
+        const lv = progNote.leveledUp ? `<b class="ovp-lv">배틀패스 Lv.${progNote.levelAfter} 달성!</b>` : `배틀패스 Lv.${progNote.levelAfter}`;
+        parts.push(`<span class="ovp-xp"><svg class="ic"><use href="#i-crown"/></svg>+${progNote.xp.total + (progNote.missionBonus || []).reduce((a, b) => a + b.xp, 0)} XP <small>${items}${ms ? ' · ' + ms : ''}</small> <em>${lv}</em></span>`);
+      }
+      if (parts.length) { pe.innerHTML = parts.join(''); pe.classList.remove('hidden'); } else pe.classList.add('hidden');
+    }
+  } catch (_) {}
+  try { if (progressionReady) refreshProgressUI(); } catch (_) {}
   const again = $('ov-again');
   again.classList.toggle('disabled', online && !net.isHost);
   again.querySelector('span').textContent = online ? (net.isHost ? 'REMATCH' : 'WAIT FOR HOST') : 'REMATCH';
@@ -1516,29 +1649,22 @@ function wireUI() {
 }
 
 function setupHubPreviews() {
+  // v1.6: the hub panels are high-resolution posters with a slow CSS zoom/pan motion (no low-res video)
   const hub = $('home-hub'); if (!hub) return;
   const hoverFine = !!(window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches);
   const touchMode = !hoverFine;
   hub.classList.toggle('touch-mode', touchMode);
   const panels = [
-    { el: $('btn-pool'), video: $('vid-pool'), play: $('btn-pool-play'), kind: 'pool' },
-    { el: $('btn-bowl'), video: $('vid-bowl'), play: $('btn-bowl-play'), kind: 'bowl' },
+    { el: $('btn-pool'), play: $('btn-pool-play'), kind: 'pool' },
+    { el: $('btn-bowl'), play: $('btn-bowl-play'), kind: 'bowl' },
   ];
-  const showPreview = (p, on) => {
-    if (!p.video) return;
-    if (on) {
-      p.el.classList.add('previewing');
-      try { if (p.video.readyState >= 1) p.video.currentTime = 0; const pr = p.video.play(); if (pr && pr.catch) pr.catch(() => {}); } catch (_) {}
-    } else {
-      p.el.classList.remove('previewing');
-      try { p.video.pause(); } catch (_) {}
-    }
-  };
+  const showPreview = (p, on) => { if (!p.el) return; p.el.classList.toggle('previewing', !!on); };
   const enter = (p) => {
     app.audio.unlock(); app.audio.play('ui_click'); showPreview(p, false);
     hubZoom(p.kind, () => (p.kind === 'pool' ? goPoolHome() : goBowlHome()));
   };
   for (const p of panels) {
+    if (!p.el) continue;
     let hoverTimer = 0;
     p.el.addEventListener('pointerenter', (e) => {
       if (touchMode || (e.pointerType && e.pointerType !== 'mouse')) return;
@@ -1547,7 +1673,6 @@ function setupHubPreviews() {
     p.el.addEventListener('pointerleave', () => { if (touchMode) return; clearTimeout(hoverTimer); showPreview(p, false); });
     p.el.addEventListener('focus', () => { if (!touchMode) showPreview(p, true); });
     p.el.addEventListener('blur', () => { if (!touchMode) showPreview(p, false); });
-    // panel body: desktop (hover) enters at once · touch: 1st tap plays the 2s preview, 2nd tap enters
     p.el.addEventListener('click', (e) => {
       if (e.target.closest('.sp-cta')) return;
       app.audio.unlock();

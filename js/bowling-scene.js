@@ -14,10 +14,12 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
-import { BowlingPhysics, LANE, BALL_R, pinLatheProfile, pinSpots, ballSpeed, BOWL_SPEED } from './bowling-physics.js';
-import { BowlingRules, SPARE_STAGES, pinX } from './bowling-rules.js';
-import { CRT_SOUNDS, JINGLE_VOL } from './audio.js';
-import { BALL_SKINS, findSkin } from './skins.js';
+import { BowlingPhysics, LANE, BALL_R, pinLatheProfile, pinSpots, ballSpeed, BOWL_SPEED } from './bowling-physics.js?v=1.6';
+import { BowlingRules, SPARE_STAGES, pinX } from './bowling-rules.js?v=1.6';
+import { CRT_SOUNDS, JINGLE_VOL } from './audio.js?v=1.6';
+import { BALL_SKINS, findSkin } from './skins.js?v=1.6';
+import { FUNNY_POOLS, pickFunnyClip, FunnyPicker } from './funny-anims.js?v=1.6';
+import { bowlingAIShot } from './bowling-ai.js?v=1.6';
 import { EffectComposer } from '../vendor/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from '../vendor/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from '../vendor/jsm/postprocessing/UnrealBloomPass.js';
@@ -45,13 +47,18 @@ const MON_FOV = 33;
 // scanlines and particles — no AI-generated artwork. setShowMedia(kind, url) swaps in any downloaded
 // GIF / image / video for a kind in one line.
 const SHOW_DEF = {
-  strike: { ko: '스트라이크!', sub: '10핀 모두 쓰러뜨림', img: 'M_Strike.png', accent: '#ffb347', dur: 1.65, media: 'assets/crt/strike.mp4' },
-  double: { ko: '더블!', sub: '2연속 스트라이크', img: 'M_Double.png', accent: '#5fe0c8', dur: 1.75, media: 'assets/crt/double.mp4' },
-  turkey: { ko: '터키!', sub: '3연속 스트라이크', img: 'M_Turkey.png', accent: '#ff7a45', dur: 2.05, media: 'assets/crt/turkey.mp4' },
-  spare: { ko: '스페어!', sub: '2구로 남은 핀 정리', img: 'M_Spare.png', accent: '#ffc46b', dur: 1.50, media: 'assets/crt/spare.mp4' },
-  gutter: { ko: '거터', sub: '아쉽게 옆으로 흘렀다', img: 'M_Gutter.png', accent: '#5aa9ff', dur: 1.35, media: 'assets/crt/gutter.mp4' },
-  split: { ko: '스플릿!', sub: '핀 사이가 갈라졌다', img: null, accent: '#ffe066', dur: 1.45, media: 'assets/crt/split.mp4' },
+  strike: { ko: '스트라이크!', sub: '10핀 모두 쓰러뜨림', img: 'M_Strike.png', accent: '#ffb347', dur: 2.8 },
+  double: { ko: '더블!', sub: '2연속 스트라이크', img: 'M_Double.png', accent: '#5fe0c8', dur: 2.8 },
+  turkey: { ko: '터키!', sub: '3연속 스트라이크', img: 'M_Turkey.png', accent: '#ff7a45', dur: 2.8 },
+  spare: { ko: '스페어!', sub: '2구로 남은 핀 정리', img: 'M_Spare.png', accent: '#ffc46b', dur: 2.8 },
+  open: { ko: '오픈!', sub: '일반 투구 · 다음 투구로 마무리', img: null, accent: '#8fd8ff', dur: 2.6 },
+  gutter: { ko: '거터', sub: '아쉽게 옆으로 흘렀다', img: 'M_Gutter.png', accent: '#5aa9ff', dur: 2.4 },
+  split: { ko: '스플릿!', sub: '핀 사이가 갈라졌다', img: null, accent: '#ffe066', dur: 2.4 },
 };
+// v1.6 — every outcome (incl. an ordinary 1–9 pin OPEN roll) plays a random funny non-AI clip from its
+// pool (js/funny-anims.js · 35 LottieFiles MP4s in assets/crt/funny/). setShowMedia(kind, url) still
+// overrides any kind with a custom clip/image for debugging.
+const FUNNY_VER = '?v=1.6';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -158,8 +165,10 @@ export class BowlingGame {
     this.homeT = 0;
     // v1.2
     this.show = null;          // { kind, t0, t, dur }
-    this.showMedia = {};       // kind → { type:'video', el, tex } | { type:'image', el }  (setShowMedia slot)
+    this.showMedia = {};       // kind → { type:'video', el, tex } | { type:'image', el }  (setShowMedia override slot)
     this.showImg = {};         // kind → M_*.png logo images
+    this.funnyPicker = new FunnyPicker();   // v1.6 — random clip per roll, avoids repeating the previous clip
+    this.funnyVideo = null; this.funnyTex = null;   // v1.6 — ONE shared hidden <video> for all 35 funny clips
     this.bannerPlane = null;   // translucent lower-third (Korean result banner) floating just in front of the monitor glass
     this.playMonMat = null;
     this.monBox = null;        // world box of the play-lane monitor screen
@@ -285,7 +294,7 @@ export class BowlingGame {
       const mat = mesh.material.clone();
       // display-style: almost all brightness comes from the emissive map so the screen stays crisp
       mat.color.set(0x0a0a0a); mat.roughness = 0.42; mat.metalness = 0.0;
-      mat.emissive = new THREE.Color(0xffffff); mat.emissiveIntensity = 1.0;
+      mat.emissive = new THREE.Color(0xffffff); mat.emissiveIntensity = 1.45;   // v1.6: brighter, readable glass
       mat.toneMapped = false; mat.side = THREE.FrontSide;
       mesh.material = mat;
       this.laneMats.push(mat);
@@ -331,6 +340,8 @@ export class BowlingGame {
   _swapMonTex(tex) {
     if (!this.playMonMat) return;
     if (this.playMonMat.map !== tex) { this.playMonMat.map = tex; this.playMonMat.emissiveMap = tex; this.playMonMat.needsUpdate = true; }
+    // v1.6: punch up the glass while a result clip / scoreboard is on it
+    this.playMonMat.emissiveIntensity = tex === this.monTex ? 1.45 : 1.75;
   }
 
   _signTex(i) {
@@ -590,13 +601,18 @@ export class BowlingGame {
     this.ballTexCache = {};
   }
 
-  /** v1.3 shop skin: restyle the 3D bowling ball (clearcoat · colour · marble pearl texture) — instant. */
+  /** v1.3 shop skin: restyle the 3D bowling ball (clearcoat · colour · marble pearl texture) — instant.
+   *  v1.6: skins with a `model` (.glb, CC BY 4.0 · radius 0.1085 m = BALL_R · origin-centred) mount the
+   *  real 3D ball as a child of the rolling ball mesh so physics / spin / aim all drive it as before. */
   applyBallSkin(skinId) {
     const skin = findSkin('ball', skinId) || BALL_SKINS[0];
     this.ballSkin = skin.id;
     if (!this.ballMesh) return;
+    if (skin.model) { this._applyBallModel(skin); return; }
+    // procedural skin → detach the real model, show the procedural marble ball again
+    if (this.ballGlbRoot) { this.ballMesh.remove(this.ballGlbRoot); this.ballGlbRoot = null; this.ballGlbId = null; }
     const L = skin.look;
-    if (L.original) { this.ballMesh.material = this.ballBaseMat; return; }
+    if (L.original) { this.ballBaseMat.visible = true; this.ballMesh.material = this.ballBaseMat; return; }
     this.ballTexCache = this.ballTexCache || {};
     let tex = this.ballTexCache[skin.id];
     if (!tex) {
@@ -616,18 +632,74 @@ export class BowlingGame {
     if (old && old !== this.ballBaseMat && old.dispose) { try { old.dispose(); } catch (_) {} }
   }
 
-  /* ------------------------- monitor gag show (logo + typography + particles) ------------------------- */
+  /** v1.6 — real .glb bowling ball skin. The GLB geometry is already normalised to BALL_R (0.1085 m) around
+   *  the origin, so we cancel the procedural mesh's own scale on the child and let the parent mesh carry it. */
+  _applyBallModel(skin) {
+    if (this.ballMesh.material) this.ballMesh.material.visible = false;
+    this.ballGlbCache = this.ballGlbCache || {};
+    this._ballGlbLoading = this._ballGlbLoading || {};
+    const attach = (root) => {
+      if (!this.ballMesh || this.ballSkin !== skin.id) return;   // skin changed while the file downloaded
+      if (this.ballGlbRoot && this.ballGlbRoot !== root) this.ballMesh.remove(this.ballGlbRoot);
+      const inv = 1 / (this.ballMesh.scale.x || 1);
+      root.scale.setScalar(inv);
+      root.position.set(0, 0, 0); root.rotation.set(0, 0, 0);
+      root.visible = true;
+      if (root.parent !== this.ballMesh) this.ballMesh.add(root);
+      this.ballGlbRoot = root; this.ballGlbId = skin.id;
+    };
+    const cached = this.ballGlbCache[skin.id];
+    if (cached) { attach(cached); return; }
+    if (this._ballGlbLoading[skin.id]) return;
+    this._ballGlbLoading[skin.id] = true;
+    const loader = new GLTFLoader();
+    loader.load(skin.model, (gltf) => {
+      const root = gltf.scene;
+      root.traverse((o) => {
+        if (!o.isMesh) return;
+        o.castShadow = true; o.receiveShadow = true; o.frustumCulled = false;
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of mats) {
+          if (!m) continue;
+          m.envMapIntensity = 1.25;
+          if (this.moodyEnv && !m.envMap) m.envMap = this.moodyEnv;
+          m.needsUpdate = true;
+        }
+      });
+      this.ballGlbCache[skin.id] = root;
+      attach(root);
+    }, undefined, (e) => { console.warn('[bowling] ball model load failed', skin.id, e); this._ballGlbLoading[skin.id] = false; });
+  }
+
+  /* ------------------------- monitor gag show (random funny clips + typography fallback) ------------------------- */
   _buildShow() {
     for (const k in SHOW_DEF) {
       const def = SHOW_DEF[k];
       if (def.img) { const im = new Image(); im.crossOrigin = 'anonymous'; im.src = 'assets/ui/' + def.img; this.showImg[k] = im; }
-      if (def.media) this.setShowMedia(k, def.media);
     }
+    this._buildFunnyVideo();
+  }
+
+  /** v1.6 — one hidden muted <video> shared by all 35 funny clips (iOS Safari only keeps a tiny number
+   *  of video decoders alive, so a single element that swaps its src is far safer than 35 videos). */
+  _buildFunnyVideo() {
+    if (this.funnyVideo) return;
+    try {
+      const v = document.createElement('video');
+      v.muted = true; v.defaultMuted = true; v.setAttribute('muted', ''); v.setAttribute('playsinline', ''); v.setAttribute('webkit-playsinline', '');
+      v.playsInline = true; v.loop = false; v.preload = 'auto'; v.crossOrigin = 'anonymous';
+      v.style.cssText = 'position:fixed;left:-4px;top:-4px;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:-1';
+      document.body.appendChild(v);
+      const tex = new THREE.VideoTexture(v);
+      tex.colorSpace = THREE.SRGBColorSpace; tex.generateMipmaps = false;
+      tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter; tex.flipY = false;   // MonitorScreen UV: v top→bottom
+      this.funnyVideo = v; this.funnyTex = tex;
+    } catch (e) { console.warn('[bowling] funny clip video unavailable', e); }
   }
 
   /**
-   * v1.2 slot: swap any show kind to a downloaded GIF / image / video in one line —
-   *   __app.bowling.setShowMedia('strike', 'assets/crt/my_strike.mp4')  (or a .gif / .png / losing null restores the built-in show)
+   * v1.2 slot (kept for compatibility): swap any show kind to one specific downloaded GIF / image / video —
+   *   __app.bowling.setShowMedia('strike', 'assets/crt/my_strike.mp4')  (null restores the random funny pool)
    */
   setShowMedia(kind, url) {
     if (!SHOW_DEF[kind]) return false;
@@ -655,10 +727,67 @@ export class BowlingGame {
     const def = SHOW_DEF[kind]; if (!def) return;
     this._stopShow();
     const e = this.showMedia[kind];
+    if (e) { this._startOverrideShow(kind, def, e); return; }
+    // v1.6: random clip from the outcome's funny pool (never the clip that played on the previous roll)
+    const clip = pickFunnyClip(kind, this.funnyPicker.lastId);
+    if (clip) {
+      this.funnyPicker.lastId = clip.id; this.funnyPicker.history.push(clip.id);
+      if (this.funnyPicker.history.length > 64) this.funnyPicker.history.shift();
+      this._startFunnyClip(kind, clip);
+      return;
+    }
+    // no pool / no video element → built-in typography show
+    this.show = { kind, t0: performance.now(), t: 0, dur: def.dur, usingVideo: false };
+    this._drawShowFrame(kind, 0);
+  }
+
+  /** v1.6 — play one funny MP4 on the monitor glass. The typography show is painted immediately while the
+   *  tiny clip buffers (no black flash); as soon as the video reports 'playing' it takes over the glass. */
+  _startFunnyClip(kind, clip) {
+    const def = SHOW_DEF[kind];
+    const dur = Math.min(2.4, Math.max(1.8, (clip.dur || def.dur)));   // v1.6 tempo: compact 1.8–2.4 s gag clip
+    const t0 = performance.now();
+    this.show = { kind, clipId: clip.id, clip, t0, t: 0, dur, usingVideo: false };
+    this._drawShowFrame(kind, 0);
+    this._buildFunnyVideo();
+    const v = this.funnyVideo, tex = this.funnyTex;
+    if (!v || !tex) return;
+    const url = clip.file + FUNNY_VER;
+    try { v.pause(); } catch (_) {}
+    try {
+      if (v.getAttribute('data-clip') !== url) {
+        v.setAttribute('data-clip', url);
+        v.src = url;
+        try { v.load(); } catch (_) {}
+      } else {
+        try { v.currentTime = 0; } catch (_) {}
+      }
+    } catch (_) {}
+    v.onplaying = () => {
+      const st = this.show;
+      if (!st || st.clipId !== clip.id || st.usingVideo) return;
+      if (performance.now() - t0 > 2800) return;   // started too late → let the typography show finish
+      st.usingVideo = true;
+      st.t0 = performance.now(); st.t = 0;
+      // fit the clip to the monitor glass (1.756:1). The v1.6 clips are authored at 576×328 (1.756:1) so this
+      // is 1:1 — the repeat/offset guard only handles other aspect ratios without stretching the picture.
+      const va = (v.videoWidth && v.videoHeight) ? v.videoWidth / v.videoHeight : (clip.w / clip.h);
+      const na = this.monRect ? (this.monRect.w / this.monRect.h) : 1.756;
+      if (va < na) { const r = va / na; tex.repeat.set(1, r); tex.offset.set(0, (1 - r) / 2); }
+      else if (va > na) { const r = na / va; tex.repeat.set(r, 1); tex.offset.set((1 - r) / 2, 0); }
+      else { tex.repeat.set(1, 1); tex.offset.set(0, 0); }
+      this._swapMonTex(tex);
+      this.bannerPlane.visible = true;
+      this._drawBanner(kind, 0);
+    };
+    try { const p = v.play(); if (p && p.catch) p.catch(() => {}); } catch (_) {}
+  }
+
+  /** setShowMedia() override path (v1.2 API) — one fixed clip / image for a kind. */
+  _startOverrideShow(kind, def, e) {
     let usingVideo = false, dur = def.dur;
-    if (e && e.type === 'video' && e.tex) {
+    if (e.type === 'video' && e.tex) {
       const v = e.el;
-      // cover-crop the 1.568:1 clip onto the 1.756:1 monitor glass (crop top/bottom, keep centre)
       const va = (v.videoWidth && v.videoHeight) ? v.videoWidth / v.videoHeight : 1.568;
       const na = this.monRect.w / this.monRect.h;
       if (va < na) { const r = va / na; e.tex.repeat.set(1, r); e.tex.offset.set(0, (1 - r) / 2); }
@@ -666,7 +795,7 @@ export class BowlingGame {
       try { v.currentTime = 0; } catch (_) {}
       try { const p = v.play(); if (p && p.catch) p.catch(() => {}); } catch (_) {}
       usingVideo = true;
-      dur = Math.min(4.7, Math.max(2.7, (isFinite(v.duration) && v.duration > 0 ? v.duration : 3.8) + 0.15));
+      dur = Math.min(2.4, Math.max(1.8, (isFinite(v.duration) && v.duration > 0 ? v.duration : 2.2)));
       this._swapMonTex(e.tex);
       this.bannerPlane.visible = true;
       this._drawBanner(kind, 0);
@@ -686,6 +815,7 @@ export class BowlingGame {
     if (!this.show) return;
     const med = this.showMedia[this.show.kind];
     if (med && med.type === 'video') { try { med.el.pause(); } catch (_) {} }
+    if (this.funnyVideo && this.show.clipId) { try { this.funnyVideo.onplaying = null; this.funnyVideo.pause(); } catch (_) {} }
     this.show = null;
     if (this.bannerPlane) this.bannerPlane.visible = false;
     this._swapMonTex(this.monTex);
@@ -937,7 +1067,7 @@ export class BowlingGame {
     this.state = 'aim'; this.aimTime = 0;
     this.camState = 'aim';
     this._updateHud();
-    if (this.rules.isAI()) { this.aiPending = true; this.aiTimer = 0.9 + Math.random() * 0.5; }
+    if (this.rules.isAI()) { this.aiPending = true; this.aiTimer = 0.7 + Math.random() * 0.3; }   // v1.6 tempo: 0.7–1.0 s
   }
 
   _updateHud() {
@@ -1017,6 +1147,7 @@ export class BowlingGame {
   attachInput(el) {
     if (this.bound) return; this.bound = true;
     el.addEventListener('pointerdown', (e) => {
+      if (this.show) { this.skipShow(); return; }   // v1.6: tap on the lane skips the monitor gag clip
       el.setPointerCapture && el.setPointerCapture(e.pointerId);
       const now = performance.now();
       this.pointers.set(e.pointerId, { sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY, t0: now, moved: 0, mode: null, samples: [{ x: e.clientX, y: e.clientY, t: now }] });
@@ -1063,9 +1194,12 @@ export class BowlingGame {
   }
 
   uiSetAim(delta) { if (!this._myTurn()) return; Object.assign(this.aim, delta); this._updateHud(); }
-  uiThrow() { if (!this._canThrow()) return; this._doThrow({ x: this.aim.x, z: this.aim.z, speed: ballSpeed(this.aim.power), angleDeg: 0, spin: this.aim.spin }); }
+  /** v1.6 tempo: tap / throw during the gag clip skips it immediately and returns to the scoreboard. */
+  skipShow() { if (!this.show) return false; try { this._stopShow(); } catch (_) {} this._drawMonitor(); if (this.zoom && this.zoom.phase === 'hold') { this.zoom.t = Math.max(this.zoom.t, 0); } return true; }
+  uiThrow() { if (this.show) { this.skipShow(); return; } if (!this._canThrow()) return; this._doThrow({ x: this.aim.x, z: this.aim.z, speed: ballSpeed(this.aim.power), angleDeg: 0, spin: this.aim.spin }); }
   /** Timing-gauge throw: power/spin locked by the player's taps (no sliders). */
   uiThrowGauge(power, spin) {
+    if (this.show) { this.skipShow(); return; }
     if (!this._canThrow()) return;
     const p = clamp(power, 0.05, 1);
     this.aim.power = p; this.aim.spin = clamp(spin, -0.9, 0.9); this.aim.angle = 0;
@@ -1113,28 +1247,10 @@ export class BowlingGame {
 
   _scheduleAI() {
     const r = this.rules;
-    const level = r.aiLevel;
-    const noise = level === 'easy' ? 1 : level === 'medium' ? 0.45 : 0.16;
     const standing = r.standingPins();
-    const n = standing.length;
-    let shot;
-    if (n === 10 || (this.mode === 'classic' && this.rules.ballInFrame === 0 && n === 10)) {
-      // strike ball: stance 0.22 m right, 0.12 hook → the ball enters the 1-3 pocket at ≈ +0.057 m (2.25 in)
-      // from the head pin with a 4–6° entry angle (calibrated by simulation for the 30 rad/s side spin)
-      const base = { x: 0.22, speed: 8.40, angleDeg: 0, spin: 0.12 };
-      shot = {
-        x: clamp(base.x + (Math.random() * 2 - 1) * 0.030 * noise, -0.36, 0.36),
-        speed: base.speed + (Math.random() * 2 - 1) * 0.20 * noise,
-        angleDeg: base.angleDeg + (Math.random() * 2 - 1) * 0.35 * noise,
-        spin: clamp(base.spin + (Math.random() * 2 - 1) * 0.08 * noise, -0.9, 0.9),
-      };
-    } else {
-      const cx = standing.reduce((s, id) => s + pinX(id), 0) / Math.max(1, n);
-      const zToPins = 18.288;
-      const x0 = clamp(cx + (Math.random() * 2 - 1) * 0.04 * noise, -0.36, 0.36);
-      const ang = Math.atan2(cx - x0, zToPins) * 180 / Math.PI + (Math.random() * 2 - 1) * 0.35 * noise;
-      shot = { x: x0, speed: 7.9 + (Math.random() * 2 - 1) * 0.2 * noise, angleDeg: ang, spin: 0 };
-    }
+    // v1.6: realistic per-level dispersion + wild-release chance (see js/bowling-ai.js — unit-tested over
+    // 30 simulated games per level: easy ≈ 90–115, medium ≈ 130–160, hard ≈ 175–215)
+    const shot = bowlingAIShot({ level: r.aiLevel, standing, mode: r.mode });
     shot.z = 0.06;
     this.aim.x = shot.x; this.aim.angle = shot.angleDeg; this.aim.power = clamp((shot.speed - BOWL_SPEED.base) / BOWL_SPEED.span, 0.05, 1); this.aim.spin = shot.spin;
     this._updateHud();
@@ -1255,8 +1371,8 @@ export class BowlingGame {
       try { settled = this.physics.isSettled(); } catch (_) { settled = true; }
       const calm = settled || this._stillT > 0.7;
       if (this.rollTime > 1.1 && calm && (bs.inPit || bs.inGutter || bs.z < LANE.headPinZ + 0.2 || bs.speed < 0.4)) this.settleT += dt; else this.settleT = 0;
-      if (this.settleT > 0.7) this._finishRoll();
-      else if (this.deckTime > 4.2 || this.rollTime > 8.0) this._finishRoll(true);
+      if (this.settleT > 0.30) this._finishRoll();   // v1.6 tempo: pins calm → move on promptly
+      else if (this.deckTime > 3.3 || this.rollTime > 6.8) this._finishRoll(true);
     }
     if (!this.pinsetter) this._syncPinsFromPhysics();
     if (this.state === 'aim' && !this.ballReturn && this.ballGroup.visible) {
@@ -1414,12 +1530,14 @@ export class BowlingGame {
 
   _pickShowKind(out, pinsDown, standingAfter) {
     let kind = null;
+    if (out.foul) return null;                 // foul: pins re-spotted, no gag show (same as v1.5)
     if (out.strike) {
       const streak = this.rules.strikeStreak(this.rules.turn);
       kind = streak >= 3 ? 'turkey' : streak === 2 ? 'double' : 'strike';
     } else if (out.spare) kind = 'spare';
     else if (out.gutter) kind = 'gutter';
     else if (out.split || (this.rules.mode === 'classic' && pinsDown > 0 && standingAfter.length > 0 && BowlingRules.isSplit(standingAfter))) kind = 'split';
+    else kind = 'open';                        // v1.6: every ordinary 1–9 pin roll gets an OPEN clip too
     return kind;
   }
 
@@ -1446,6 +1564,10 @@ export class BowlingGame {
         else a.play(n, { volume: 0.6 });
         if (n === 'jingle_strike' || n === 'jingle_turkey' || n === 'jingle_double') a.play('bowl_strike', { volume: 0.6 });
       }, i * 300));
+      if (!list.length && out.pins > 0) {   // v1.6: OPEN roll — no jingle, keep the v1.5 pin-hit feedback
+        if (!this._soundCount) a.play('bowl_pin_hit', { volume: 0.75 });
+        a.play('pool_clack_med', { volume: 0.35 });
+      }
     } else if (out.pins > 0) {
       if (!this._soundCount) a.play('bowl_pin_hit', { volume: 0.75 });
       a.play('pool_clack_med', { volume: 0.35 });
@@ -1470,7 +1592,7 @@ export class BowlingGame {
     // v1.3: no sweep whirr and no motor drone during the pinsetter cycle — only one soft landing tick
     // when the next rack touches the deck (see _updatePinsetter).
     // camera flies to the 3D monitor for the score + CGI show, then eases back
-    this._startMonitorZoom(kind ? Math.max(1.60, showDur + 0.35) : 1.30);
+    this._startMonitorZoom(kind ? Math.min(2.6, Math.max(1.55, showDur + 0.25)) : 1.20);
     this._updateHud();
   }
 
@@ -1622,14 +1744,16 @@ export class BowlingGame {
 
   /* ------------------------- camera (v1.2 broadcast rig) ------------------------- */
   _monitorCamPose() {
+    // v1.6: dead-frontal, edge-to-edge framing — the result clip / scoreboard fills the screen (98%)
     const r = this.monRect || { x: 0, y: 1.248, z: -17.624, w: 0.97, h: 0.555 };
     const aspect = this.camera.aspect || 4 / 3;
     const tf = Math.tan((MON_FOV * Math.PI / 180) / 2);
-    const dW = (r.w / 0.92) / (2 * tf * aspect);
-    const dH = (r.h / 0.92) / (2 * tf);
+    const fill = 0.985;
+    const dW = (r.w / fill) / (2 * tf * aspect);
+    const dH = (r.h / fill) / (2 * tf);
     const d = Math.max(dW, dH);
     return {
-      pos: new THREE.Vector3(r.x + 0.015, r.y + 0.02, r.z + d),
+      pos: new THREE.Vector3(r.x, r.y, r.z + d),
       tgt: new THREE.Vector3(r.x, r.y, r.z),
       fov: MON_FOV,
     };
@@ -1678,6 +1802,11 @@ export class BowlingGame {
     }
     // ---- 3D monitor zoom: 0.70 s in (easeInOutCubic) → hold → 0.65 s out (easeOutCubic) ----
     const z = this.zoom;
+    // v1.6: fade the HUD rails while the monitor zoom is on screen so nothing covers the result clip
+    try {
+      const scr = typeof document !== 'undefined' && document.getElementById && document.getElementById('screen-bowling');
+      if (scr) scr.classList.toggle('mon-zoom', !!z && (z.phase === 'hold' || (z.phase === 'in' && z.t > 0.45)));
+    } catch (_) {}
     if (z) {
       z.t += dt;
       const inDur = 0.70, outDur = 0.65;
@@ -1947,7 +2076,9 @@ export class BowlingGame {
       const w = this.app.width || innerWidth, h = this.app.height || innerHeight;
       const composer = new EffectComposer(renderer);
       composer.addPass(new RenderPass(this.scene, this.camera));
-      const bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.20, 0.28, 1.95);
+      // v1.6: very restrained bloom — high threshold & much lower strength so white pins keep their red stripes
+      // and wood grain instead of blowing out to white; only true highlights / neon tips glow faintly.
+      const bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.055, 0.16, 2.75);
       composer.addPass(bloom);
       composer.addPass(new OutputPass());
       this.composer = composer; this.bloomPass = bloom;
@@ -1976,12 +2107,13 @@ export class BowlingGame {
     const dotGeo = new THREE.CircleGeometry(0.030, 16);
     const glowGeo = new THREE.CircleGeometry(0.066, 16);
     this._guideDots = [];
-    const N = 28;
+    const N = 16;   // v1.6: short ~5 m guide (was 28 dots over 12 m)
     for (let i = 0; i < N; i++) {
-      const mat = new THREE.MeshBasicMaterial({ color: 0xfff4d8, transparent: true, opacity: 0.95, depthWrite: false, toneMapped: false });
+      // v1.6: no more blown-out white/glare — translucent amber-gold dots (wood grain shows through), faint halo
+      const mat = new THREE.MeshBasicMaterial({ color: 0xd9a03c, transparent: true, opacity: 0.58, depthWrite: false, toneMapped: true });
       const d = new THREE.Mesh(dotGeo, mat); d.rotation.x = -Math.PI / 2; d.renderOrder = 7; d.frustumCulled = false;
       g.add(d);
-      const gm = new THREE.MeshBasicMaterial({ color: 0xffbf52, transparent: true, opacity: 0.32, depthWrite: false, toneMapped: false, blending: THREE.AdditiveBlending });
+      const gm = new THREE.MeshBasicMaterial({ color: 0xb97a22, transparent: true, opacity: 0.12, depthWrite: false, toneMapped: true, blending: THREE.NormalBlending });
       const gl = new THREE.Mesh(glowGeo, gm); gl.rotation.x = -Math.PI / 2; gl.renderOrder = 6; gl.frustumCulled = false;
       g.add(gl);
       this._guideDots.push({ d, gl, mat, gm });
@@ -2000,7 +2132,8 @@ export class BowlingGame {
     const spin = this.aim.spin || 0;
     const K = 0.95;   // v1.5: stronger visible bend for the same spin dial value
     const a = -spin * K;
-    const zEnd = Math.max(z0 - 12.0, -12.2);
+    const GUIDE_LEN = 5.0;   // v1.6: only the front ~4.5–5.5 m of the hook curve is shown
+    const zEnd = Math.max(z0 - GUIDE_LEN, -GUIDE_LEN - 1.0);
     const n = this._guideDots.length;
     for (let i = 0; i < n; i++) {
       const k = (i + 1) / n;
@@ -2010,10 +2143,10 @@ export class BowlingGame {
       const fade = Math.pow(1 - k, 0.5);
       const o = this._guideDots[i];
       o.d.position.set(x, 0.016, z); o.gl.position.set(x, 0.015, z);
-      const sc = 0.60 + 0.60 * fade;
+      const sc = 0.66 + 0.56 * fade;
       o.d.scale.setScalar(sc); o.gl.scale.setScalar(sc);
-      o.mat.opacity = 0.52 + 0.44 * fade;
-      o.gm.opacity = 0.20 + 0.26 * fade;
+      o.mat.opacity = 0.34 + 0.30 * fade;
+      o.gm.opacity = 0.06 + 0.12 * fade;
     }
   }
 

@@ -2,8 +2,8 @@
  * CUE & LANE v1.3 — account (ID/PW login · sign-up · my account) + skin shop UI.
  * Pure DOM: reads/writes the account store (account.js) and asks main to refresh the 3D skins.
  */
-import { store, profileAverages, freshProfile } from './account.js';
-import { skinList, findSkin } from './skins.js';
+import { store, profileAverages, freshProfile } from './account.js?v=1.6';
+import { skinList, findSkin } from './skins.js?v=1.6';
 
 const $ = (id) => document.getElementById(id);
 const show = (el) => el && el.classList.remove('hidden');
@@ -239,7 +239,7 @@ function renderAccount() {
     <div class="acct-row"><span class="acct-k">당구</span><span class="acct-v"><b>${st.pool.wins}승 ${st.pool.losses}패</b> · 최고점 <b>${best}</b> · 평균 <b>${pavg}</b></span></div>
     <div class="acct-row"><span class="acct-k">볼링</span><span class="acct-v"><b>${st.bowl.games}게임</b> · 최고점 <b>${st.bowl.high || '—'}</b> · 평균 <b>${bavg}</b> · 스트라이크 <b>${st.bowl.strikes}</b> · 스페어 <b>${st.bowl.spares}</b></span></div>
     <div class="acct-row"><span class="acct-k">스페어 챌린지</span><span class="acct-v">도전 <b>${st.spare.runs}회</b> · 클리어 <b>${st.spare.cleared}</b> · 최고 <b>${st.spare.best}/5</b></span></div>
-    <div class="acct-row"><span class="acct-k">보유 스킨</span><span class="acct-v">큐대 <b>${p.owned.cue.length}/6</b> · 볼링공 <b>${p.owned.ball.length}/6</b></span></div>`;
+    <div class="acct-row"><span class="acct-k">보유 스킨</span><span class="acct-v">큐대 <b>${p.owned.cue.length}/${skinList('cue').length}</b> · 볼링공 <b>${p.owned.ball.length}/${skinList('ball').length}</b></span></div>`;
   const inp = $('acct-nick-input');
   if (document.activeElement !== inp) inp.value = p.nick;
 }
@@ -274,8 +274,13 @@ function renderShop() {
   grid.innerHTML = list.map((skin) => {
     const owned = p.owned[shopKind].includes(skin.id);
     const eq = p.equipped[shopKind] === skin.id;
-    return `<div class="skin-card${eq ? ' equipped' : ''}${owned ? ' owned' : ''}" data-id="${skin.id}">
-      <div class="skin-stage"><canvas class="skin-prev" width="300" height="150" data-prev="${skin.id}"></canvas></div>
+    // v1.6: real 3D skins show their pre-rendered WebP thumbnail (img — zero canvas/WebGL work);
+    // the v1.3 procedural skins keep their lightweight 2D canvas preview.
+    const media = skin.thumb
+      ? `<img class="skin-thumb" src="${skin.thumb}?v=1.6" alt="${esc(skin.name)}" loading="lazy" decoding="async" draggable="false"${skin.author ? ` title="${esc(skin.name)} — ${esc(skin.author)} (${esc(skin.license || 'CC BY 4.0')})"` : ''}/>`
+      : `<canvas class="skin-prev" width="300" height="225" data-prev="${skin.id}"></canvas>`;
+    return `<div class="skin-card${eq ? ' equipped' : ''}${owned ? ' owned' : ''}${skin.model ? ' real3d' : ''}" data-id="${skin.id}">
+      <div class="skin-stage">${media}</div>
       <div class="skin-top"><b class="skin-name">${esc(skin.name)}</b><span class="skin-tier">${esc(skin.tier)}</span></div>
       <p class="skin-desc">${esc(skin.desc)}</p>
       ${skinButton(skin, owned, eq, p.coins)}
@@ -291,6 +296,7 @@ function renderShop() {
     note.textContent = s.signedIn
       ? '구매한 스킨과 코인은 계정에 저장돼 다른 기기에서도 그대로 이어집니다.'
       : '게스트로 모은 코인은 이 기기에만 저장돼요 · 로그인하면 다른 기기와 이어집니다.';
+    note.textContent += ' 실사 3D 스킨은 Sketchfab CC BY 4.0 모델입니다 (저작자 크레딧: assets/CREDITS.md).';
   }
 }
 

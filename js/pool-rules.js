@@ -11,7 +11,7 @@
  *   · 4-Ball   (KBF): both reds hit +1, opponent cue first / miss = -1, target score (100 / 150 / 200).
  * Rules only see the PoolPhysics state and its event stream, so they run in Node for tests.
  */
-import { PoolPhysics } from './pool-physics.js';
+import { PoolPhysics } from './pool-physics.js?v=1.6';
 
 export const POOL_MODES = {
   '8ball': { name: '8볼', sub: '8-Ball', kind: 'pocket' },
@@ -73,6 +73,9 @@ export class PoolRules {
     this.maxInnings = this.mode === '3cushion' ? (opts.maxInnings || this.target) : 0;
     this.innings = [0, 0];
     this.foulStreak = [0, 0];          // 9-ball: consecutive fouls per player (3 = loss)
+    this.potCount = [0, 0];            // v1.6: object balls potted (pool) / scoring shots (carom) per player
+    this.potStreak = [0, 0];           // v1.6: consecutive scoring shots per player
+    this.bestPotStreak = 0;            // v1.6: best consecutive scoring streak in this game
     this.calledPocket = null;          // 8-ball: pocket index called for the 8
     this.shotCall = null;              // the call that was live when the current shot was taken
     this.pushOutAvailable = false;     // 9-ball: the player at the table may call a push out
@@ -99,6 +102,7 @@ export class PoolRules {
       breakDone: this.breakDone, shots: this.shots, state: this.state,
       target: this.target, maxInnings: this.maxInnings,
       innings: [this.innings[0], this.innings[1]], foulStreak: [this.foulStreak[0], this.foulStreak[1]],
+      potCount: [this.potCount[0], this.potCount[1]], potStreak: [this.potStreak[0], this.potStreak[1]], bestPotStreak: this.bestPotStreak,
       pushOutAvailable: this.pushOutAvailable, pushOutPending: this.pushOutPending,
       calledPocket: this.calledPocket,
     };
@@ -122,6 +126,9 @@ export class PoolRules {
     if (s.maxInnings) this.maxInnings = s.maxInnings;
     this.innings = s.innings ? [s.innings[0] | 0, s.innings[1] | 0] : this.innings;
     this.foulStreak = s.foulStreak ? [s.foulStreak[0] | 0, s.foulStreak[1] | 0] : this.foulStreak;
+    if (s.potCount) this.potCount = [s.potCount[0] | 0, s.potCount[1] | 0];
+    if (s.potStreak) this.potStreak = [s.potStreak[0] | 0, s.potStreak[1] | 0];
+    if (s.bestPotStreak !== undefined) this.bestPotStreak = s.bestPotStreak | 0;
     this.pushOutAvailable = !!s.pushOutAvailable;
     this.pushOutPending = !!s.pushOutPending;
     this.calledPocket = s.calledPocket ?? null;
@@ -226,10 +233,21 @@ export class PoolRules {
    */
   endShot(physics, table) {
     const tr = this.tracker || { firstHit: null, potted: [], cushionCount: 0, cueHitObjects: [], cushionsAfterFirst: 0, cushionBalls: {}, lowest: null };
+    const shooter = this.turn;
     let r;
     if (this.mode === '8ball' || this.mode === '9ball') r = this._endPocketGame(physics, table, tr);
     else if (this.mode === 'practice') r = this._endPractice(physics, table, tr);
     else r = this._endCarom(physics, table, tr);
+    // v1.6 battle-pass stats: object balls potted (or carom points) + consecutive scoring streak
+    let gained = 0;
+    if (this.mode === '8ball' || this.mode === '9ball' || this.mode === 'practice') {
+      const ids = (r.potted || tr.potted || []).map((q) => q.id).filter((id) => id !== 0);
+      gained = new Set(ids.filter((id) => id !== 8 || (this.mode !== 'practice'))).size;
+      if (this.mode === 'practice') gained = new Set(ids).size;
+    } else if (r.score > 0) gained = r.score;
+    if (gained > 0) { this.potCount[shooter] += gained; this.potStreak[shooter]++; if (this.potStreak[shooter] > this.bestPotStreak) this.bestPotStreak = this.potStreak[shooter]; }
+    else this.potStreak[shooter] = 0;
+    r.gained = gained;
     this.shotCall = null;   // the call is consumed once the shot has been judged
     this.shotPushOut = false;
     return r;
@@ -591,10 +609,13 @@ function runSim(table, snapshot, shot, opts = {}) {
 }
 
 /** Choose a shot for the AI (or hint). Returns {angle, power, side, vert, callPocket?}. */
+/** v1.6 — per-level aim error (radians added to the shot angle). master / grandmaster are boss-only. */
+export const POOL_AI_NOISE = { easy: 0.050, medium: 0.022, hard: 0.0075, master: 0.0035, grandmaster: 0.0018 };
+export const POOL_AI_LEVELS = Object.keys(POOL_AI_NOISE);
 export function chooseAIShot(rules, physics, table) {
   const snap = physics.snapshot();
   const level = rules.aiLevel;
-  const noise = level === 'easy' ? 0.045 : level === 'hard' ? 0.006 : 0.02;
+  const noise = POOL_AI_NOISE[level] !== undefined ? POOL_AI_NOISE[level] : POOL_AI_NOISE.medium;
   const mode = rules.mode;
   if (mode === '3cushion' || mode === '4ball') return chooseCaromShot(rules, physics, table, snap, noise);
   return choosePocketShot(rules, physics, table, snap, noise, level);
@@ -636,14 +657,17 @@ function choosePocketShot(rules, physics, table, snap, noise, level) {
     }
   }
   cands.sort((a, b) => b.score - a.score);
-  const pool = level === 'easy' ? cands.slice(0, Math.min(4, cands.length)) : cands.slice(0, Math.min(2, cands.length));
+  const elite = level === 'master' || level === 'grandmaster';
+  const pool = level === 'easy' ? cands.slice(0, Math.min(4, cands.length))
+    : elite ? cands.slice(0, 1) : cands.slice(0, Math.min(2, cands.length));
   let pick = null;
   if (pool.length) {
     pick = pool[Math.floor(Math.random() * pool.length)];
-    // refine against the real physics sim
+    // refine against the real physics sim (easy never refines → real misses; elite searches the tightest window)
     if (level !== 'easy') {
+      const daList = elite ? [0, 0.003, -0.003, 0.007, -0.007, 0.014, -0.014, 0.024, -0.024, 0.04, -0.04] : [0, 0.008, -0.008, 0.018, -0.018, 0.03, -0.03];
       let best = null;
-      for (const da of [0, 0.008, -0.008, 0.018, -0.018, 0.03, -0.03]) {
+      for (const da of daList) {
         const shot = { angle: pick.angle + da, power: pick.power, side: 0, vert: 0.42 };
         const res = runSim(table, snap, shot, { maxT: 4.5 });
         if (res && res.potted.includes(pick.target) && (res.potted.includes(0) === false)) { best = shot; break; }
@@ -698,5 +722,6 @@ function chooseCaromShot(rules, physics, table, snap, noise) {
   }
   const shot = best ? { ...best.shot } : { cueId, angle: 0, power: 2.5, side: 0, vert: 0.4 };
   shot.angle += (Math.random() * 2 - 1) * noise * 6;
+  shot.power = Math.max(1.2, shot.power + (Math.random() * 2 - 1) * noise * 14);   // v1.6: power wobble scales with skill
   return shot;
 }

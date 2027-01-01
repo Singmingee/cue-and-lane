@@ -1,0 +1,99 @@
+/*
+ * CUE & LANE v1.6 — live "N명 접속 중" presence over Firebase RTDB (REST).
+ *
+ *   /cue-and-lane/presence/{sessionId} = { ts: Date.now(), page: 'hub'|'pool'|'bowling', name }
+ *
+ *  · registers when the tab opens, refreshes `ts` every 22 s while visible
+ *  · removes its own entry on pagehide / beforeunload
+ *  · a session whose `ts` is older than 60 s is ignored when counting → zero ghost users
+ *  · any network failure is silent: the badge simply hides (no errors, game unaffected)
+ *
+ * The pure helpers (countActivePresence / parsePresence) have no DOM or network so unit tests
+ * can check the stale-session rule directly.
+ */
+import { FB_BASE } from './net.js?v=1.6';
+
+export const PRESENCE_ROOT = '/cue-and-lane/presence';
+export const PRESENCE_MAX_AGE_MS = 60000;
+export const HEARTBEAT_MS = 22000;
+
+/** Count fresh sessions (ts within maxAge of now). Accepts the raw RTDB object. */
+export function countActivePresence(obj, now = Date.now(), maxAge = PRESENCE_MAX_AGE_MS) {
+  if (!obj || typeof obj !== 'object') return 0;
+  let n = 0;
+  for (const k of Object.keys(obj)) {
+    const s = obj[k];
+    if (!s || typeof s !== 'object') continue;
+    const ts = Number(s.ts) || 0;
+    if (ts > 0 && now - ts <= maxAge && ts <= now + 5000) n++;
+  }
+  return n;
+}
+
+function newSessionId() {
+  try { if (globalThis.crypto && crypto.randomUUID) return crypto.randomUUID().replace(/-/g, '').slice(0, 20); } catch (_) {}
+  return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+}
+
+export class Presence {
+  constructor({ base = FB_BASE, root = PRESENCE_ROOT, fetchImpl = null } = {}) {
+    this.url = String(base).replace(/\/+$/, '') + root;
+    this.fetchImpl = fetchImpl || ((...a) => fetch(...a));
+    this.sid = newSessionId();
+    this.page = 'hub';
+    this.name = '';
+    this.running = false;
+    this.timer = 0;
+    this.state = { online: false, count: 0, error: '' };
+    this._onHide = null;
+    this._onVis = null;
+    this._listeners = new Set();
+  }
+  on(fn) { this._listeners.add(fn); }
+  _emit() { for (const fn of this._listeners) { try { fn({ ...this.state }); } catch (_) {} } }
+
+  async _put() {
+    try {
+      const res = await this.fetchImpl(`${this.url}/${this.sid}.json?print=silent`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
+        body: JSON.stringify({ ts: Date.now(), page: this.page, name: this.name || '' }),
+      });
+      return !!res && res.ok;
+    } catch (_) { return false; }
+  }
+  async _delKeepalive() {
+    try { await this.fetchImpl(`${this.url}/${this.sid}.json`, { method: 'DELETE', keepalive: true, cache: 'no-store' }); } catch (_) {}
+  }
+  async refreshCount() {
+    try {
+      const res = await this.fetchImpl(`${this.url}.json?t=${Date.now()}`, { method: 'GET', cache: 'no-store' });
+      if (!res || !res.ok) throw new Error('http_' + (res ? res.status : 0));
+      const text = await res.text();
+      const obj = text ? JSON.parse(text) : null;
+      const count = countActivePresence(obj, Date.now());
+      this.state = { online: true, count: Math.max(1, count), error: '' };
+    } catch (e) {
+      this.state = { online: false, count: 0, error: (e && e.message) || 'offline' };
+    }
+    this._emit();
+    return this.state;
+  }
+  async heartbeat() {
+    if (!this.running) return;
+    await this._put();
+    await this.refreshCount();
+  }
+  async start(page = 'hub', name = '') {
+    if (this.running) return;
+    this.running = true; this.page = page; this.name = name;
+    this._onHide = () => { if (this.running) { this.running = false; clearInterval(this.timer); this._delKeepalive(); } };
+    this._onVis = () => { if (document.visibilityState === 'visible' && this.running) this.heartbeat(); };
+    try { window.addEventListener('pagehide', this._onHide); window.addEventListener('beforeunload', this._onHide); document.addEventListener('visibilitychange', this._onVis); } catch (_) {}
+    await this._put();
+    this.timer = setInterval(() => { if (document.visibilityState !== 'hidden') this.heartbeat(); else this.refreshCount(); }, HEARTBEAT_MS);
+    this.refreshCount();
+  }
+  async setPage(page) { this.page = page; if (this.running) await this._put(); }
+  async setName(name) { this.name = name || ''; if (this.running) await this._put(); }
+  stop() { if (this.running) this._onHide && this._onHide(); }
+}

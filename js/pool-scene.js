@@ -4,9 +4,9 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
-import { PoolPhysics, makePocketTable, makeCaromTable, powerToSpeed, speedToPower } from './pool-physics.js';
-import { PoolRules, chooseAIShot, POOL_MODES, POCKET_LABELS as POCKET_NAMES, isSolid, isStripe } from './pool-rules.js';
-import { CUE_SKINS, findSkin } from './skins.js';
+import { PoolPhysics, makePocketTable, makeCaromTable, powerToSpeed, speedToPower } from './pool-physics.js?v=1.6';
+import { PoolRules, chooseAIShot, POOL_MODES, POCKET_LABELS as POCKET_NAMES, isSolid, isStripe } from './pool-rules.js?v=1.6';
+import { CUE_SKINS, findSkin } from './skins.js?v=1.6';
 
 export const FELT_Y = 0.7614; // measured felt surface height of pool_table.glb (metres)
 // v1.2 cue power curve lives in pool-physics.js (powerToSpeed / speedToPower) so Node tests can import it
@@ -15,10 +15,15 @@ export const R_POOL = 0.028575;
 export const R_CAROM = 0.03075;
 
 // Pocket table geometry measured from pool_table.glb (cushion nose rectangle ±0.584 × ±1.144)
+// v1.6 — pocket jaw geometry measured 1:1 from pool_table.glb: the green corner cushions taper to
+// (0.584, 1.039) / (0.479, 1.144) → corner mouth half-gap 0.105; the capture circle is centred on the
+// table corner (out 0) with R 0.0742 (= 0.105/√2, tangent to the mouth line) so its inner edge sits exactly on the mouth line (ball is only
+// pocketed once it is IN the opening, never while still over the cushion). Side pockets: capture edge
+// on the rail line (out 0.048 = R).
 export const POCKET_TABLE = makePocketTable({
   hx: 0.584, hz: 1.144, r: R_POOL,
-  cornerGapLong: 0.085, cornerGapShort: 0.085, sideGap: 0.063, jawR: 0.008,
-  cornerPocketOut: 0.02, cornerPocketR: 0.095, sidePocketOut: 0.022, sidePocketR: 0.048,
+  cornerGapLong: 0.105, cornerGapShort: 0.105, sideGap: 0.063, jawR: 0.008,
+  cornerPocketOut: 0.0, cornerPocketR: 0.0742, sidePocketOut: 0.048, sidePocketR: 0.048,
 });
 export const CAROM_TABLE = makeCaromTable({ hx: 0.71, hz: 1.42, r: R_CAROM, jawR: 0.025 });
 
@@ -126,6 +131,7 @@ export class PoolGame {
     this.pointers = new Map();
     this.guideGroup = new THREE.Group();
     this.sinking = [];
+    this.pulseT = 9; this.targetPulse = null; this._pulseRings = []; this._slowT = 0;   // v1.6 UX: target pulse / fast settle
     this.aiTimer = 0; this.aiPending = false;
     this.powerHeld = false; this.powerHoldT = 0;
     this.cueAnim = null;
@@ -258,6 +264,7 @@ export class PoolGame {
     // ---- guides
     this._buildGuides();
     this.scene.add(this.guideGroup);
+    this._buildTargetPulse();   // v1.6: gold pulse ring on the legal target ball(s) at turn start
     this.scene.add(this.remoteLine, this.remoteDot);
     // ---- v1.4 UE5 realism: felt cloth overlay + bump + cushion AO + pocket metal rings + ball contact AO + FX
     this._buildPoolUE5();
@@ -349,14 +356,19 @@ export class PoolGame {
     return g;
   }
 
-  /** v1.3 shop skin: restyle the 3D cue stick (colour · material · inlay pattern) — instant, no reload. */
+  /** v1.3 shop skin: restyle the 3D cue stick (colour · material · inlay pattern) — instant, no reload.
+   *  v1.6: skins with a `model` (.glb, CC BY 4.0) swap the whole procedural stick for the real 3D cue. */
   applyCueSkin(skinId) {
     const skin = findSkin('cue', skinId) || CUE_SKINS[0];
     if (!this.cue) return;
-    const P = this.cue.userData.parts; if (!P) return;
-    const L = skin.look;
     this.cueSkin = skin.id;
     this.cue.userData.skin = skin.id;
+    const P = this.cue.userData.parts; if (!P) return;
+    if (skin.model) { this._applyCueModel(skin); return; }
+    // procedural v1.3 skin → hide any real model, show the built-in sections again
+    if (this.cueGlbRoot) { this.cue.remove(this.cueGlbRoot); this.cueGlbRoot = null; this.cueGlbId = null; }
+    for (const k in P) P[k].mesh.visible = true;
+    const L = skin.look;
     const tex = this._cueTexFor(skin);
     const set = (name, cfg) => {
       const p = P[name]; if (!p) return;
@@ -379,6 +391,45 @@ export class PoolGame {
     set('wrap', { color: L.wrap, rough: L.wrapRough ?? 0.75, metal: L.wrapMetal ?? 0.0, clear: 0.05 });
     set('butt', { color: '#ffffff', map: tex.butt, rough: L.buttRough ?? 0.34, metal: L.buttMetal ?? 0.04 });
     set('cap', { color: L.ring, rough: L.ringRough ?? 0.28, metal: L.ringMetal ?? 0.9, clear: 0.3 });
+  }
+
+  /**
+   * v1.6 — real .glb cue skin (Sketchfab, CC BY 4.0).
+   * The prepared GLB frame is already the engine frame: tip at origin, butt toward −Z, length 1.47 m.
+   * We scale it by `modelScale` (1.2422 → the 1.826 m procedural cue length) and, for the naturally thick
+   * Riccardo Berti cue, slim X/Y only (`slimXY` 0.55) so it sits in the hand like a real shaft.
+   */
+  _applyCueModel(skin) {
+    const P = this.cue.userData.parts;
+    if (P) for (const k in P) P[k].mesh.visible = false;
+    this.cueGlbCache = this.cueGlbCache || {};
+    this._cueGlbLoading = this._cueGlbLoading || {};
+    const attach = (root) => {
+      if (!this.cue || this.cue.userData.skin !== skin.id) return;   // skin changed while the download ran
+      if (this.cueGlbRoot && this.cueGlbRoot !== root) this.cue.remove(this.cueGlbRoot);
+      const sc = skin.modelScale || 1.2422, slim = skin.slimXY || 1;
+      root.scale.set(sc * slim, sc * slim, sc);
+      root.position.set(0, 0, 0); root.rotation.set(0, 0, 0);
+      root.visible = true;
+      if (root.parent !== this.cue) this.cue.add(root);
+      this.cueGlbRoot = root; this.cueGlbId = skin.id;
+    };
+    const cached = this.cueGlbCache[skin.id];
+    if (cached) { attach(cached); return; }
+    if (this._cueGlbLoading[skin.id]) return;
+    this._cueGlbLoading[skin.id] = true;
+    const loader = new GLTFLoader();
+    loader.load(skin.model, (gltf) => {
+      const root = gltf.scene;
+      root.traverse((o) => {
+        if (!o.isMesh) return;
+        o.castShadow = true; o.receiveShadow = false; o.frustumCulled = false;
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of mats) { if (!m) continue; m.envMapIntensity = 1.2; m.needsUpdate = true; }
+      });
+      this.cueGlbCache[skin.id] = root;
+      attach(root);
+    }, undefined, (e) => { console.warn('[pool] cue model load failed', skin.id, e); this._cueGlbLoading[skin.id] = false; });
   }
 
   /** Canvas textures for the cue parts of one skin (wood grain · carbon weave · brushed metal · inlay pattern). */
@@ -645,6 +696,7 @@ export class PoolGame {
     this.shake = 0; this.slowmoT = 0;
     this.audioAmbience && this.audioAmbience();
     this._resetCameraBehindCue(true);
+    this._pulseTargets();
     this._syncHud();
     this.app.audio.chalk && this.app.audio.chalk();
     if (this.rules.isAI()) this._scheduleAI();
@@ -792,7 +844,7 @@ export class PoolGame {
         const odx = o.vx, odz = o.vz; const ol = Math.hypot(odx, odz) || 1;
         const dxn = odx / ol, dzn = odz / ol;
         const bx = this.table.hx - this.r - 0.004, bz = this.table.hz - this.r - 0.004;
-        let Lmax = 0.50;
+        let Lmax = 0.34;   // v1.6: short, refined object-ball line
         if (dxn > 1e-6) Lmax = Math.min(Lmax, (bx - o.x) / dxn); else if (dxn < -1e-6) Lmax = Math.min(Lmax, (-bx - o.x) / dxn);
         if (dzn > 1e-6) Lmax = Math.min(Lmax, (bz - o.z) / dzn); else if (dzn < -1e-6) Lmax = Math.min(Lmax, (-bz - o.z) / dzn);
         // stop at any other active ball on the ray (excluding the cue and the object ball)
@@ -812,8 +864,8 @@ export class PoolGame {
         cushionInfo = { nx: ev.cushions[0].nx, nz: ev.cushions[0].nz, x: c.x, z: c.z };
       }
       if (stages >= 1) {
-        // after first event: collect up to 0.45 s of cue deflection path then stop
-        if (t - lastT > 0.45 && lastT > 0) break;
+        // after first event: collect a short cue deflection stub (v1.6: 0.20 s → tidy, short guide)
+        if (t - lastT > 0.20 && lastT > 0) break;
         if (lastT < 0) lastT = t;
       }
       if (!sim.moving()) break;
@@ -846,6 +898,18 @@ export class PoolGame {
       cueAfter.length = Math.min(cueAfter.length, cut);
       if (cueAfter.length > 2) cueAfter.splice(2, cueAfter.length - 2, clipRect(cueAfter[cueAfter.length - 1]));
     }
+    // v1.6: cap the dashed aim lines to a tidy length (cue line ≤ 0.70 m, after-contact stub ≤ 0.28 m)
+    const capLine = (arr, maxL) => {
+      if (!arr || arr.length < 2) return;
+      let acc = 0;
+      for (let i = 1; i < arr.length; i++) {
+        const dx = arr[i][0] - arr[i - 1][0], dz = arr[i][1] - arr[i - 1][1]; const seg = Math.hypot(dx, dz);
+        if (acc + seg > maxL && seg > 1e-6) { const k = Math.max(0, (maxL - acc) / seg); arr[i] = [arr[i - 1][0] + dx * k, arr[i - 1][1] + dz * k]; arr.length = i + 1; return; }
+        acc += seg;
+      }
+    };
+    capLine(pts, 0.70);
+    capLine(cueAfter, 0.28);
     this.guide = { pts, cueAfter, objInfo, objLine, cushionInfo };
   }
 
@@ -923,6 +987,13 @@ export class PoolGame {
       foulStreak: this.rules.foulStreak ? this.rules.foulStreak[this.rules.turn] : 0,
       pushOutCalled: this.rules.shotPushOut,
       balls: this.physics ? this.physics.balls.filter((b) => b.active && b.id !== 0).map((b) => b.id) : [],
+      // v1.6 pool UX: potted tray + dim-in-place icons + 8-ball solid/stripe grouping
+      potted: this.physics ? this.physics.balls.filter((b) => b.pocketed && b.id !== 0).map((b) => b.id) : [],
+      allBalls: (this.mode === '9ball' ? [1, 2, 3, 4, 5, 6, 7, 8, 9] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]),
+      groups: (this.mode === '8ball' && this.rules.groups) ? this.rules.groups.slice() : null,
+      openTable: this.mode === '8ball' ? !!this.rules.openTable : false,
+      phase: this.rules.phase || '',
+      bestStreak: this.rules.bestPotStreak || 0,
     });
   }
 
@@ -974,7 +1045,7 @@ export class PoolGame {
 
   _scheduleAI() {
     this.aiPending = true;
-    this.aiTimer = 0.75 + Math.random() * 0.5;
+    this.aiTimer = 0.60 + Math.random() * 0.30;   // v1.6: snappier AI turn (0.6–0.9 s)
     this.app.onHud && this.app.onBanner('AI 생각 중...', 0.9);
   }
 
@@ -1140,16 +1211,34 @@ export class PoolGame {
       this.physics.step(pdt, ev);
       this.rules.ingest(ev);
       this._playPoolSounds(ev);
-      if (!this.physics.moving()) this._finishShot();
+      // v1.6 tempo: once every ball is crawling (< 0.09 m/s) for 0.15 s, stop them & end the shot now
+      let vmax = 0;
+      for (const pb of this.physics.balls) { if (!pb.active) continue; const sp = Math.hypot(pb.vx, pb.vz); if (sp > vmax) vmax = sp; }
+      if (vmax < 0.09) this._slowT += dt; else this._slowT = 0;
+      if (vmax < 0.09 && this._slowT > 0.15) {
+        for (const pb of this.physics.balls) { if (pb.active && Math.hypot(pb.vx, pb.vz) < 0.12) { pb.vx = 0; pb.vz = 0; pb.wx = 0; pb.wz = 0; pb.wy = 0; } }
+        this._slowT = 0; this._finishShot();
+      } else if (!this.physics.moving()) this._finishShot();
     }
-    // sinking animations
+    // v1.6 pocket drop: ① quickly guide the ball to the pocket mouth centre (inside the opening, never
+    // across the green cushion) → ② straight vertical plunge while the ball darkens & shrinks into the hole
     for (let i = this.sinking.length - 1; i >= 0; i--) {
       const s = this.sinking[i]; s.t += dt;
-      s.mesh.position.y -= dt * 0.9;
-      s.mesh.position.x += (s.tx - s.mesh.position.x) * Math.min(1, dt * 6);
-      s.mesh.position.z += (s.tz - s.mesh.position.z) * Math.min(1, dt * 6);
-      s.mesh.rotation.x += dt * 4;
-      if (s.t > 0.55) { s.mesh.visible = false; this.sinking.splice(i, 1); }
+      const SLIDE = 0.10, DROP = 0.34, TOTAL = SLIDE + DROP + 0.06;
+      if (s.t < SLIDE) {
+        const k = s.t / SLIDE, e = 1 - Math.pow(1 - k, 3);
+        s.mesh.position.x = s.sx + (s.tx - s.sx) * e;
+        s.mesh.position.z = s.sz + (s.tz - s.sz) * e;
+        s.mesh.position.y = s.sy - 0.004 * e;
+      } else {
+        const kd = Math.min(1, (s.t - SLIDE) / DROP), ed = kd * kd;   // accelerate down like a real drop
+        s.mesh.position.x = s.tx; s.mesh.position.z = s.tz;
+        s.mesh.position.y = s.sy - 0.004 - 0.20 * ed;
+        s.mesh.scale.setScalar(Math.max(0.45, 1 - 0.5 * ed));
+        if (s.mat) s.mat.color.copy(s.baseCol).multiplyScalar(Math.max(0.04, 1 - 0.96 * kd));
+      }
+      s.mesh.rotation.x += dt * 3;
+      if (s.t > TOTAL) { s.mesh.visible = false; this.sinking.splice(i, 1); }
     }
     // v1.4: spark / glow bursts
     this._updateFx(dt);
@@ -1162,7 +1251,10 @@ export class PoolGame {
         if (!bm.sunk) {
           bm.sunk = true;
           const pk = this.table.pockets[b.pocketIndex];
-          if (pk) { this.sinking.push({ mesh: m, t: 0, tx: pk.x, tz: pk.z }); }
+          if (pk) {
+            try { if (!bm.sinkMat) { bm.sinkMat = m.material.clone(); bm.sinkBase = m.material.color.clone(); } else { bm.sinkMat.color.copy(bm.sinkBase); } m.material = bm.sinkMat; } catch (_) {}
+            this.sinking.push({ mesh: m, t: 0, sx: m.position.x, sy: m.position.y, sz: m.position.z, tx: pk.x, tz: pk.z, mat: bm.sinkMat || null, baseCol: bm.sinkBase || null });
+          }
           else m.visible = false;
           const ao = this.ballAO && this.ballAO[bm.id]; if (ao) ao.visible = false;
         }
@@ -1185,6 +1277,7 @@ export class PoolGame {
       this._computeGuide();
     }
     this._updateGuideMeshes();
+    this._updateTargetPulse(dt);
     this._updateCallRing();
     this._updateRemoteAim();
     this._updateCueMesh(dt);
@@ -1287,10 +1380,11 @@ export class PoolGame {
         this.app.onBanner('큐볼을 놓을 위치를 탭하세요', 2.0);
       }
     }
-    if (out.message) this.app.onBanner(out.message, out.gameOver ? 0 : 2.2);
+    if (out.message) this.app.onBanner(out.message, out.gameOver ? 0 : (out.turnChanged ? 1.0 : 1.3));
     this.state = 'aim';
     this.cueAnim = null;
     this.aimDirty = true;
+    this._pulseTargets();
     this._resetCameraBehindCue(false);
     this._freezeShotCam();
     this._syncHud();
@@ -1366,7 +1460,8 @@ export class PoolGame {
     this._syncHud();
     if (!opts.silent) {
       if (this.ballInHand && this.state === 'aim' && this.myTurn()) this.app.onBanner('큐볼을 놓을 위치를 탭하세요', 2.0);
-      if (out.message) this.app.onBanner(out.message, out.gameOver ? 0 : 2.2);
+      if (out.message) this.app.onBanner(out.message, out.gameOver ? 0 : 1.0);
+      this._pulseTargets();
     }
     if (out.gameOver) {
       this.app.onGameOver && this.app.onGameOver({ winner: out.winner ?? this.rules.winner, message: out.message || '', mode: this.mode, names: this.multi ? this.multi.names : null });
@@ -1442,6 +1537,57 @@ export class PoolGame {
     }
     this.physics.place(cueId, 0, z0);
     this.rules.ballInHandKitchen = false;
+  }
+
+  /* -------------------- v1.6 target-ball pulse (gold ring at the start of my turn) -------------------- */
+  _buildTargetPulse() {
+    const g = new THREE.Group(); g.visible = false;
+    const geo = new THREE.RingGeometry(0.70, 1.0, 40);
+    this._pulseRings = [];
+    for (let i = 0; i < 16; i++) {
+      const mat = new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0, depthWrite: false, depthTest: false, side: THREE.DoubleSide, toneMapped: false, blending: THREE.AdditiveBlending });
+      const m = new THREE.Mesh(geo, mat); m.rotation.x = -Math.PI / 2; m.renderOrder = 8; m.visible = false; g.add(m);
+      this._pulseRings.push(m);
+    }
+    this.targetPulse = g; this.scene.add(g);
+  }
+  _legalTargetIds() {
+    if (!this.rules || !this.physics) return [];
+    const r = this.rules, m = this.mode;
+    const active = this.physics.balls.filter((b) => b.active && b.id > 0).map((b) => b.id);
+    if (m === '8ball') {
+      if (r.phase === 'onEight') return active.filter((id) => id === 8);
+      const g = r.groups ? r.groups[r.turn] : null;
+      if (!r.openTable && g) return active.filter((id) => (g === 'solid' ? id < 8 : id > 8));
+      return active.filter((id) => id !== 8);
+    }
+    if (m === '9ball') { const lo = active.length ? Math.min(...active) : null; return lo != null ? [lo] : []; }
+    if (m === '3cushion' || m === '4ball') { const cueId = r.activeCueId(); return active.filter((id) => id !== cueId); }
+    return [];
+  }
+  _pulseTargets() { this.pulseT = 0; }
+  _updateTargetPulse(dt) {
+    const g = this.targetPulse; if (!g) return;
+    const DUR = 1.8;
+    const show = this.state === 'aim' && this.myTurn() && !this.rules.isAI() && !this.ballInHand && this.pulseT <= DUR;
+    g.visible = !!show;
+    if (!show) { if (this.pulseT <= DUR) this.pulseT += dt; return; }
+    this.pulseT += dt;
+    const t = this.pulseT;
+    const ids = this._legalTargetIds();
+    const env = Math.min(1, t * 8), fade = Math.max(0, 1 - t / DUR);
+    const wave = 0.5 + 0.5 * Math.sin(t * 2 * Math.PI * 2.4 - Math.PI / 2);
+    for (let i = 0; i < this._pulseRings.length; i++) {
+      const ring = this._pulseRings[i];
+      if (i >= ids.length) { ring.visible = false; continue; }
+      const b = this.physics.getBall(ids[i]);
+      if (!b || !b.active) { ring.visible = false; continue; }
+      ring.visible = true;
+      const R = this.r * (1.45 + 0.90 * wave);
+      ring.position.set(b.x, FELT_Y + 0.006, b.z);
+      ring.scale.setScalar(R);
+      ring.material.opacity = env * (0.70 + 0.30 * wave) * (0.25 + 0.75 * fade);
+    }
   }
 
   _updateCueMesh(dt) {
@@ -1589,7 +1735,7 @@ export class PoolGame {
       } else if (sc.phase === 'hold') {
         sc.holdT += dt;
         sc.pos.copy(sc.holdPos); sc.tgt.copy(sc.holdTgt); sc.fov = sc.holdFov;
-        if (sc.holdT >= 0.45) {
+        if (sc.holdT >= 0.22) {   // v1.6: quicker return to aim
           // snapshot the current aim pose as the destination for the return leg
           const cue = this.physics.getBall(this.rules.activeCueId());
           const dist = (this.kind === 'carom' ? 1.02 : 0.92) * (portrait ? 1.22 : 1);
@@ -1602,7 +1748,7 @@ export class PoolGame {
         }
       } else {
         sc.retT += dt;
-        const s = Math.max(0, Math.min(1, sc.retT / 0.60));
+        const s = Math.max(0, Math.min(1, sc.retT / 0.38));
         const e = s * s * (3 - 2 * s);
         sc.pos.copy(sc.holdPos).lerp(sc.retPos, e);
         sc.tgt.copy(sc.holdTgt).lerp(sc.retTgt, e);

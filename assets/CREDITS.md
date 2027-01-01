@@ -83,3 +83,77 @@
 - `assets/img/poster_pool.jpg` · `poster_bowl.jpg` · `tile_pool_3cushion.jpg` · `tile_pool_4ball.jpg` — 자체 three.js 0.188 씬의 실제 게임 오브젝트(공·테이블·핀·레인)를 Playwright(SwiftShader)로 재렌더. 외부 이미지·AI 생성 0건. (poster_bowl은 렌더 후 얕은 심도 블러·비네트만 후처리)
 - `assets/video/preview_pool_break.mp4` · `preview_bowl_strike.mp4` — 같은 자체 3D 씬(+Rapier 물리)의 실제 게임플레이 프레임을 640×720·20fps·2초·무음 H.264로 직접 녹화. AI 영상 생성 0건.
 - 추가된 외부 사운드/이미지 에셋 없음. 기존 CC0 SFX 레이어 그대로 사용(마스터 SFX 게인만 하향).
+
+
+## v1.6 실사 3D 스킨 (Sketchfab · CC BY 4.0) — `assets/models/skins/*.glb` · `assets/img/skins/*.webp`
+사용자가 직접 업로드한 Sketchfab CC BY 4.0 모델 8개(볼링공 9종 = 5색 팩 1개 포함, 당구 큐대 3종)로 만든 `assets/models/skins/*.glb` 12종과 실제 3D 렌더 썸네일 `assets/img/skins/*.webp` 12장입니다. 원본 모델의 디자인·텍스처 아트워크는 변경하지 않았고, 지오메트리 최적화(감면·정점 용접), 0.1085 m / 1.47 m 정규화, 텍스처 1024 px 이하 WebP 재인코딩, 구면 노멀 재계산(royal_sapphire), 5색 팩 개별 분리(copper_stone 외 4종)만 수행했습니다. **CC BY 4.0 — 아래 저작자 8인의 표기가 필요합니다.**
+
+| 스킨 (id) | 크레딧 문구 | 원본 |
+|---|---|---|
+| 블랙 골드 마블 (`black_gold_marble`) | "Bowling Ball" by Criistinaa — CC BY 4.0 | https://sketchfab.com/3d-models/bowling-ball-664993ff7089406ba26ced51ce4cbe1b |
+| 로열 사파이어 (`royal_sapphire`) | "BOWLING_BALL" by Mwkm_XR — CC BY 4.0 | https://sketchfab.com/3d-models/bowling-ball-5310d88d62fd4a51b22d9f2096a1dcfc |
+| 루비 체리 펄 (`ruby_cherry_pearl`) | "Bowling Ball" by local.yany — CC BY 4.0 | https://sketchfab.com/3d-models/bowling-ball-e66623ee44054224ace88b09ba640c28 |
+| 코퍼 스톤 (`copper_stone`) | "Bowling Balls" by Anthony Yanez (Yanez Designs) — CC BY 4.0 | https://sketchfab.com/3d-models/bowling-balls-a804776436c24d80823429bc5602d201 |
+| 티얼 네뷸라 (`teal_nebula`) | "Bowling Balls" by Anthony Yanez (Yanez Designs) — CC BY 4.0 | https://sketchfab.com/3d-models/bowling-balls-a804776436c24d80823429bc5602d201 |
+| 오로라 그라디언트 (`aurora_gradient`) | "Bowling Balls" by Anthony Yanez (Yanez Designs) — CC BY 4.0 | https://sketchfab.com/3d-models/bowling-balls-a804776436c24d80823429bc5602d201 |
+| 로즈 스월 (`rose_swirl`) | "Bowling Balls" by Anthony Yanez (Yanez Designs) — CC BY 4.0 | https://sketchfab.com/3d-models/bowling-balls-a804776436c24d80823429bc5602d201 |
+| 네온 그린 (`neon_green`) | "Bowling Balls" by Anthony Yanez (Yanez Designs) — CC BY 4.0 | https://sketchfab.com/3d-models/bowling-balls-a804776436c24d80823429bc5602d201 |
+| 아이스 블루 (`ice_blue`) | "Bowling ball" by Pwinstone — CC BY 4.0 | https://sketchfab.com/3d-models/bowling-ball-43b9952b39d14295bfcc357786092c51 |
+| 클래식 메이플 우드 (`maple_classic`) | "CC0 - Cue Stick" by plaggy — CC BY 4.0 (제목은 CC0이지만 Sketchfab 라이선스 필드는 CC BY 4.0) | https://sketchfab.com/3d-models/cc0-cue-stick-311d2a1ac8d64037b6b9f8561d6d13ed |
+| 골드 샤프트 에보니 (`gold_shaft_ebony`) | "Billiard Cue – Realistic Prop Asset" by Riccardo Berti — CC BY 4.0 | https://sketchfab.com/3d-models/billiard-cue-realistic-prop-asset-a487ec9ac3d0468a88fd6a64a2c39f51 |
+| 아이보리 골드 인레이 (`ivory_gold_inlay`) | "Cue" by pooltool (ekiefl) — CC BY 4.0 | https://sketchfab.com/3d-models/cue-3664838f0b324d089b998bb278091251 |
+
+**저작자 8인 요약**: Criistinaa · Mwkm_XR · local.yany · Anthony Yanez (Yanez Designs) · Pwinstone · plaggy · Riccardo Berti · pooltool (ekiefl) — 전부 CC BY 4.0.
+
+
+## v1.6 전광판 웃긴 애니메이션 35종 (LottieFiles · Lottie Simple License FL 9.13.21) — `assets/crt/funny/*.mp4`
+AI 생성물 0건. LottieFiles에서 내려받은 GIF 35종을 결과별 랜덤 풀(승리·일반 투구 포함 매 투구)로 쓰도록 ffmpeg로 576×328 · 15 fps · 전광판 유리 1.756:1 비율 · 무음 H.264(`+faststart`)로 변환했습니다(정사각 원본은 `contain` 배치 + 어두운 블러 배경으로 캐릭터 잘림 0). Lottie Simple License는 무료·상업적 사용 가능(저작자·출처 표기). 
+
+### STRIKE
+- `strike_wumpus_cheers.mp4` — "Wumpus series - wumpus cheers" by **Mutasim Ifaz** — https://lottiefiles.com/free-animation/wumpus-series-wumpus-cheers-oGx208uGFz
+- `strike_cartoon_explosion.mp4` — "Cartoon explosion" by **Ivan Kuznetsov** — https://lottiefiles.com/free-animation/cartoon-explosion-sYPNbqTOdd
+- `strike_big_bada_boom.mp4` — "Big Bada Boom" by **Alexander Askoldovich** — https://lottiefiles.com/free-animation/big-bada-boom-LAdJ3SfQAB
+- `strike_bowl_strike.mp4` — "Strike" by **Ana Cossio** — https://lottiefiles.com/free-animation/strike-sa9fRYYsuL
+- `strike_star_emoji.mp4` — "Star Strike Emoji" by **jk kim** — https://lottiefiles.com/free-animation/star-strike-emoji-1eTjCWVFPo
+- `strike_lmao.mp4` — "LMAO" by **TheSub** — https://lottiefiles.com/free-animation/lmao-1qkQEF63u3
+
+### DOUBLE
+- `double_wumpus_laugh.mp4` — "Wumpus series - wumpus laugh" by **Mutasim Ifaz** — https://lottiefiles.com/free-animation/wumpus-series-wumpus-laugh-1n6dtxp8L0
+- `double_dance_cat.mp4` — "Dance cat" by **Alice** — https://lottiefiles.com/free-animation/dance-cat-5wfbtgfSi0
+- `double_bear_dancing.mp4` — "Cute bear dancing" by **Abdul Latif** — https://lottiefiles.com/free-animation/cute-bear-dancing-AfMGeP3e3h
+- `double_fiery_lolo.mp4` — "Fiery Lolo" by **LottieFiles** — https://lottiefiles.com/free-animation/fiery-lolo-vWfZlG39i2
+
+### TURKEY
+- `turkey_power_walk.mp4` — "Turkey Power Walk" by **Brian Karungani** — https://lottiefiles.com/free-animation/turkey-power-walk-IvCkt0nJVL
+- `turkey_jerry_walk.mp4` — "Jerry the Speed Walking Turkey" by **Brian Karungani** — https://lottiefiles.com/free-animation/jerry-the-speed-walking-turkey-lvwx9ANnTD
+- `turkey_cool_turkey.mp4` — "Cool Turkey" by **Friends in Motion** — https://lottiefiles.com/free-animation/cool-turkey-G19SDeAykv
+- `turkey_walking_turkey.mp4` — "Walking Turkey" by **Bashir Ahmad** — https://lottiefiles.com/free-animation/walking-turkey-zAoUqmFAvr
+
+### SPARE
+- `spare_wumpus_thumbs_up.mp4` — "Wumpus series - wumpus thumbs up" by **Mutasim Ifaz** — https://lottiefiles.com/free-animation/wumpus-series-wumpus-thumbs-up-eTsYLt1NOz
+- `spare_koala_wink.mp4` — "Koala wink" by **Muammar Faiq** — https://lottiefiles.com/free-animation/koala-wink-EOCrIrxbV9
+- `spare_thumbs_up.mp4` — "Thumbs Up" by **Brian Karungani** — https://lottiefiles.com/free-animation/thumbs-up-XPyIdTyCtt
+- `spare_wink_tongue.mp4` — "Wink tongue out emoji animation" by **Abdul Latif** — https://lottiefiles.com/free-animation/wink-tongue-out-emoji-animation-9ZSNzH6Ggt
+- `spare_yesss_lolo.mp4` — "Yesss Lolo" by **LottieFiles** — https://lottiefiles.com/free-animation/yesss-lolo-Kk4hL2G1M7
+
+### OPEN (일반 투구 1~9핀)
+- `open_ooo_ahh.mp4` — "Ooo Ahh" by **Eric Kidwell** — https://lottiefiles.com/free-animation/ooo-ahh-JrIqPTSnan
+- `open_wumpus_thinking.mp4` — "Wumpus series - wumpus thinking" by **Mutasim Ifaz** — https://lottiefiles.com/free-animation/wumpus-series-wumpus-thinking-a4ZgGabbxE
+- `open_wumpus_nervous.mp4` — "Wumpus series - wumpus nervous" by **Mutasim Ifaz** — https://lottiefiles.com/free-animation/wumpus-series-wumpus-nervous-hgKKNldJG3
+- `open_sweat_grin.mp4` — "Sweat grinning emoji animation" by **Abdul Latif** — https://lottiefiles.com/free-animation/sweat-grinning-emoji-animation-NNytm2SyF3
+- `open_shrug.mp4` — "Shrug" by **James Maloney** — https://lottiefiles.com/free-animation/shrug-DBamR2z6Rc
+- `open_im_fine_lolo.mp4` — "I am fine!! Lolo" by **LottieFiles** — https://lottiefiles.com/free-animation/i-am-fine-lolo-mWUc56QyFZ
+
+### GUTTER
+- `gutter_wumpus_frustrated.mp4` — "Wumpus series - wumpus frustrated" by **Mutasim Ifaz** — https://lottiefiles.com/free-animation/wumpus-series-wumpus-frustrated-GCKjGd4t8C
+- `gutter_crying_lolo.mp4` — "Crying Lolo" by **LottieFiles** — https://lottiefiles.com/free-animation/crying-lolo-jND8gYDxZr
+- `gutter_kitten_crying.mp4` — "Kitten_Crying" by **Nastinator** — https://lottiefiles.com/free-animation/kitten-crying-EaUFlQutH9
+- `gutter_screaming_cat.mp4` — "screaming cat" by **vVah** — https://lottiefiles.com/free-animation/screaming-cat-9pn8ObE7IF
+- `gutter_facepalm.mp4` — "Facepalm" by **jem jem** — https://lottiefiles.com/free-animation/facepalm-xECvuEj6Pi
+
+### SPLIT
+- `split_wumpus_surprised.mp4` — "Wumpus series - wumpus surprised" by **Mutasim Ifaz** — https://lottiefiles.com/free-animation/wumpus-series-wumpus-surprised-MqxmveOAAX
+- `split_spits_coffee.mp4` — "Spits Coffee" by **jem jem** — https://lottiefiles.com/free-animation/spits-coffee-d4Er6UzaHu
+- `split_what.mp4` — "What?" by **Orenji Studio** — https://lottiefiles.com/free-animation/what-nQLR8Zpg8j
+- `split_dizzy_emoji.mp4` — "Dizzy 3D Emoji" by **Permadi Creative** — https://lottiefiles.com/free-animation/dizzy-3d-emoji-uRSzIWqsYJ
+- `split_shocked_lolo.mp4` — "Shocked Lolo" by **LottieFiles** — https://lottiefiles.com/free-animation/shocked-lolo-9wTai5YwBk
