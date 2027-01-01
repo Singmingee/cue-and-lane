@@ -77,3 +77,9 @@
 - `assets/sfx/bowl_roll_loop.wav` — 기존 CC0 루프를 650 Hz 로우패스·저음량으로 재가공.
 - `assets/img/poster_pool.jpg` · `poster_bowl.jpg` · `tile_*.jpg` — 자체 Three.js 0.188 씬을 Playwright로 렌더(외부 이미지/AI 생성 0건).
 - `vendor/jsm/postprocessing/*` · `vendor/jsm/shaders/*` — three.js 0.188.0 examples (MIT) 중 EffectComposer · RenderPass · UnrealBloomPass · OutputPass · ShaderPass · MaskPass · Pass · CopyShader · LuminosityHighPassShader · OutputShader.
+
+
+## v1.5 재렌더 · 프리뷰 영상 (전부 자체 3D 씬)
+- `assets/img/poster_pool.jpg` · `poster_bowl.jpg` · `tile_pool_3cushion.jpg` · `tile_pool_4ball.jpg` — 자체 three.js 0.188 씬의 실제 게임 오브젝트(공·테이블·핀·레인)를 Playwright(SwiftShader)로 재렌더. 외부 이미지·AI 생성 0건. (poster_bowl은 렌더 후 얕은 심도 블러·비네트만 후처리)
+- `assets/video/preview_pool_break.mp4` · `preview_bowl_strike.mp4` — 같은 자체 3D 씬(+Rapier 물리)의 실제 게임플레이 프레임을 640×720·20fps·2초·무음 H.264로 직접 녹화. AI 영상 생성 0건.
+- 추가된 외부 사운드/이미지 에셋 없음. 기존 CC0 SFX 레이어 그대로 사용(마스터 SFX 게인만 하향).

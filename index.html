@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
   <meta name="theme-color" content="#0c0e11" />
   <title>CUE &amp; LANE — 3D 당구 · 볼링</title>
-  <link rel="stylesheet" href="css/style.css?v=1.4" />
+  <link rel="stylesheet" href="css/style.css?v=1.5" />
   <script type="importmap">
   { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/jsm/" } }
   </script>
@@ -33,198 +33,304 @@
     <symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><circle cx="12" cy="12" r="4.6"/><path d="M12 4.4v2.2M12 17.4v2.2"/></symbol>
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5.5" y="10.5" width="13" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 017 0v2.5"/></symbol>
     <symbol id="i-ball" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="9.4" cy="9.4" r="2.6"/><path d="M12.5 10.5h.01M9 13.4h.01"/></symbol>
+    <symbol id="i-brand" viewBox="0 0 64 64">
+      <path d="M4.6 59.4 L33.8 9.6" stroke="currentColor" stroke-width="3.4" stroke-linecap="round" fill="none"/>
+      <path d="M4.6 59.4 L12.4 50.2" stroke="currentColor" stroke-width="5.6" stroke-linecap="round" fill="none"/>
+      <circle cx="17.6" cy="42.6" r="4.6" fill="currentColor"/>
+      <path d="M43.6 8.2c-5 0-8.2 3.5-8.2 7.8 0 3 1.6 5.3 2.8 8.1 1.2 2.9-2 6.9-3.9 12-1.9 5.4-1.6 11.9 1.5 17.2l.6.9h14.4l.6-.9c3.1-5.3 3.4-11.8 1.5-17.2-1.9-5.1-5.1-9.1-3.9-12 1.2-2.8 2.8-5.1 2.8-8.1 0-4.3-3.2-7.8-8.2-7.8z" fill="currentColor"/>
+      <path d="M36.6 24.4h14M35.3 28.6h16.6" stroke="var(--brand-cut, #0c0e11)" stroke-width="1.8" stroke-linecap="round" fill="none"/>
+    </symbol>
+    <symbol id="i-gfx" viewBox="0 0 24 24"><path d="M4 6h16v12H4z"/><path d="M4 10h16M9 10v8"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><path d="M3 6h18v12H3z"/><path d="M3 7l9 6 9-6"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M9 12l2.2 2.2L15.5 10"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7.5 5.2l11.4 6.8-11.4 6.8z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-resume" viewBox="0 0 24 24"><path d="M4.5 12a7.8 7.8 0 107.8-7.8"/><path d="M4.2 4.2v4.6h4.6"/><path d="M10.4 9.1l5.2 2.9-5.2 2.9z" fill="currentColor" stroke="none"/></symbol>
   </svg>
 
   <canvas id="stage-canvas"></canvas>
   <div id="veil"></div>
 
-  <!-- ============ v1.4 MAIN HUB — A안: 50:50 풀하이트 시네마틱 스플릿 포스터 ============ -->
-  <section id="home-hub" class="screen home-screen hub-v14">
-    <div class="split-hub">
-      <button class="split-panel sp-pool" id="btn-pool" aria-label="당구 플레이">
+  <!-- ============ v1.5 MAIN HUB — 50:50 스플릿 포스터 + 대형 로고 / 호버·첫 탭 2초 프리뷰 / 줌인 전환 / 이어하기 ============ -->
+  <section id="home-hub" class="screen home-screen hub-v15">
+    <div class="split-hub" id="split-hub">
+      <div class="split-panel sp-pool" id="btn-pool" role="button" tabindex="0" aria-label="당구 플레이">
         <img class="split-img" src="assets/img/poster_pool.jpg" alt="" draggable="false" />
+        <video class="sp-video" id="vid-pool" muted loop playsinline preload="auto" disablepictureinpicture>
+          <source src="assets/video/preview_pool_break.mp4?v=1.5" type="video/mp4" />
+        </video>
         <span class="sp-veil"></span>
         <span class="sp-frame"></span>
         <span class="sp-body">
-          <span class="sp-no">01 — POOL</span>
           <span class="sp-name">당구</span>
           <span class="sp-sub">8볼 · 9볼 · 3쿠션 · 4구 · 프리 연습</span>
-          <span class="sp-cta">플레이<svg class="ic"><use href="#i-arrow-right"/></svg></span>
+          <button class="sp-cta" id="btn-pool-play" type="button">플레이<svg class="ic"><use href="#i-arrow-right"/></svg></button>
+          <span class="sp-tap-hint">한 번 더 탭하면 입장</span>
         </span>
-      </button>
-      <button class="split-panel sp-bowl" id="btn-bowl" aria-label="볼링 플레이">
+      </div>
+      <div class="split-panel sp-bowl" id="btn-bowl" role="button" tabindex="0" aria-label="볼링 플레이">
         <img class="split-img" src="assets/img/poster_bowl.jpg" alt="" draggable="false" />
+        <video class="sp-video" id="vid-bowl" muted loop playsinline preload="auto" disablepictureinpicture>
+          <source src="assets/video/preview_bowl_strike.mp4?v=1.5" type="video/mp4" />
+        </video>
         <span class="sp-veil"></span>
         <span class="sp-frame"></span>
         <span class="sp-body">
-          <span class="sp-no">02 — BOWLING</span>
           <span class="sp-name">볼링</span>
           <span class="sp-sub">10프레임 · 스페어 챌린지 · 팀전 리그</span>
-          <span class="sp-cta">플레이<svg class="ic"><use href="#i-arrow-right"/></svg></span>
+          <button class="sp-cta" id="btn-bowl-play" type="button">플레이<svg class="ic"><use href="#i-arrow-right"/></svg></button>
+          <span class="sp-tap-hint">한 번 더 탭하면 입장</span>
         </span>
-      </button>
+      </div>
     </div>
-    <header class="h14-top">
-      <div class="brand"><span class="brand-rule"></span><span class="brand-name">CUE &amp; LANE</span></div>
+    <header class="h15-top">
+      <div class="h15-brand" aria-label="CUE &amp; LANE">
+        <svg class="brand-sym" viewBox="0 0 64 64" aria-hidden="true"><use href="#i-brand"/></svg>
+        <span class="brand-word">CUE <em>&amp;</em> LANE</span>
+      </div>
       <div class="h14-top-right">
+        <button class="line-btn h14-tool js-gfx" id="btn-gfx" aria-label="그래픽 품질 전환"><svg class="ic"><use href="#i-gfx"/></svg><span class="js-gfx-label">그래픽 높음</span></button>
         <button class="coin-chip" id="coin-chip" aria-label="코인 잔액 · 스킨 상점"><svg class="ic"><use href="#i-coin"/></svg><span id="coin-val">0</span></button>
         <button class="line-btn h14-tool" id="btn-sound"><svg class="ic"><use href="#i-sound"/></svg><span id="btn-sound-label">소리 켜짐</span></button>
         <button class="line-btn h14-tool" id="btn-help"><svg class="ic"><use href="#i-info"/></svg><span>도움말</span></button>
       </div>
     </header>
-    <footer class="h14-bot">
+    <footer class="h14-bot h15-bot">
+      <button class="h14-foot-btn h15-resume hidden" id="btn-resume"><svg class="ic"><use href="#i-resume"/></svg><span>이어하기</span><small id="btn-resume-label"></small></button>
+      <button class="h14-foot-btn hidden" id="btn-mail"><svg class="ic"><use href="#i-mail"/></svg><span>우편함</span><b class="mail-badge hidden" id="mail-count">0</b></button>
+      <button class="h14-foot-btn h15-admin hidden" id="btn-admin"><svg class="ic"><use href="#i-shield"/></svg><span>관리자</span></button>
       <button class="h14-foot-btn" id="btn-account"><svg class="ic"><use href="#i-user"/></svg><span id="btn-account-label">로그인</span></button>
       <button class="h14-foot-btn" id="btn-shop"><svg class="ic"><use href="#i-bag"/></svg><span>스킨 상점</span></button>
       <button class="h14-foot-btn" id="btn-join"><svg class="ic"><use href="#i-link"/></svg><span>방 참가</span><small>코드 입력</small></button>
-      <span class="h14-ver">v1.4 — 다크 무디 · 스킨 상점</span>
     </footer>
   </section>
 
-  <!-- ============ v1.4 당구 서브 홈 — B안: 2단 가로 타일 캐러셀 ============ -->
-  <section id="home-pool" class="screen home-screen sub-v14 hidden">
-    <div class="sub-bg"><img src="assets/img/poster_pool.jpg" alt="" aria-hidden="true" /><span class="sub-bg-shade"></span></div>
-    <header class="sub-bar">
-      <button class="icon-btn" id="pool-home-back" aria-label="뒤로"><svg class="ic"><use href="#i-arrow-left"/></svg></button>
-      <div class="sub-title"><b>당구</b><small>8볼 · 9볼 · 3쿠션 · 4구 · 프리 연습</small></div>
-      <div class="sub-bar-right">
-        <span class="coin-inline"><svg class="ic"><use href="#i-coin"/></svg><b id="pool-coin-val">0</b></span>
-        <button class="line-btn" id="pool-home-skin"><svg class="ic"><use href="#i-bag"/></svg><span>스킨</span></button>
-        <button class="line-btn" id="pool-home-account"><svg class="ic"><use href="#i-user"/></svg><span id="pool-account-label">계정</span></button>
-        <button class="line-btn" id="pool-home-sound"><svg class="ic"><use href="#i-sound"/></svg><span>소리</span></button>
-      </div>
-    </header>
-    <main class="carousel-wrap">
-      <div class="carousel" id="pool-carousel" role="listbox" aria-label="당구 종목">
-        <button class="tile selected" data-mode="8ball" style="--tile-img:url('../assets/img/tile_pool_8ball.jpg')" role="option">
-          <span class="tile-img"></span><span class="tile-grad"></span>
-          <span class="tile-body"><i>01</i><b>8볼</b><small>콜포켓 · 그룹</small></span>
-        </button>
-        <button class="tile" data-mode="9ball" style="--tile-img:url('../assets/img/tile_pool_9ball.jpg')" role="option">
-          <span class="tile-img"></span><span class="tile-grad"></span>
-          <span class="tile-body"><i>02</i><b>9볼</b><small>최저 번호 · 푸시 아웃</small></span>
-        </button>
-        <button class="tile" data-mode="3cushion" style="--tile-img:url('../assets/img/tile_pool_3cushion.jpg')" role="option">
-          <span class="tile-img"></span><span class="tile-grad"></span>
-          <span class="tile-body"><i>03</i><b>3쿠션</b><small>목표 점수제</small></span>
-        </button>
-        <button class="tile" data-mode="4ball" style="--tile-img:url('../assets/img/tile_pool_4ball.jpg')" role="option">
-          <span class="tile-img"></span><span class="tile-grad"></span>
-          <span class="tile-body"><i>04</i><b>4구</b><small>두 빨간 공</small></span>
-        </button>
-        <button class="tile" data-mode="practice" style="--tile-img:url('../assets/img/tile_pool_practice.jpg')" role="option">
-          <span class="tile-img"></span><span class="tile-grad"></span>
-          <span class="tile-body"><i>05</i><b>프리 연습</b><small>자유 연습</small></span>
-        </button>
-      </div>
-    </main>
-    <section class="drawer" id="pool-drawer">
-      <div class="drawer-row">
-        <span class="drawer-label">대전 방식</span>
-        <div class="seg drawer-seg" id="pool-opponents">
-          <button class="seg-btn" data-opp="solo">혼자</button>
-          <button class="seg-btn" data-opp="ai-easy">AI 쉬움</button>
-          <button class="seg-btn selected" data-opp="ai-medium">AI 보통</button>
-          <button class="seg-btn" data-opp="ai-hard">AI 어려움</button>
-          <button class="seg-btn" data-opp="2p">2인 대결</button>
-          <button class="seg-btn" data-opp="online">친구 멀티</button>
+  <!-- ============ v1.5 당구 서브 홈 — 1단계 로비(큼지막한 메인 버튼) → 2단계 모드 선택(중앙 대형 카드) ============ -->
+  <section id="home-pool" class="screen home-screen sub-v15 hidden">
+    <div class="lobby-layer" id="pool-lobby-layer">
+      <div class="lobby-bg"><img src="assets/img/poster_pool.jpg" alt="" aria-hidden="true" /><span class="lobby-veil"></span></div>
+      <header class="lobby-top">
+        <div class="lobby-top-right">
+          <button class="line-btn lobby-tool js-gfx" id="pool-gfx"><svg class="ic"><use href="#i-gfx"/></svg><span class="js-gfx-label">그래픽 높음</span></button>
+          <button class="line-btn lobby-tool" id="pool-home-sound"><svg class="ic"><use href="#i-sound"/></svg><span>소리</span></button>
+          <button class="line-btn lobby-tool" id="pool-home-back"><svg class="ic"><use href="#i-arrow-left"/></svg><span>메인</span></button>
         </div>
-      </div>
-      <div class="drawer-row hidden" id="pool-target-field">
-        <span class="drawer-label">목표 점수</span>
-        <div class="seg drawer-seg" id="pool-target"></div>
-      </div>
-      <div class="drawer-row drawer-final">
-        <span class="drawer-label">에임 가이드</span>
-        <div class="seg drawer-seg" id="pool-guide-seg">
-          <button class="seg-btn selected" data-guide="on">가이드 켜짐</button>
-          <button class="seg-btn" data-guide="hard">하드 모드</button>
+      </header>
+      <div class="lobby-main">
+        <div class="lobby-head">
+          <h1 class="lobby-title">당구</h1>
+          <p class="lobby-sub">8볼 · 9볼 · 3쿠션 · 4구 · 프리 연습</p>
+          <div class="lobby-meta">
+            <span class="coin-inline"><svg class="ic"><use href="#i-coin"/></svg><b id="pool-coin-val">0</b></span>
+            <span class="lobby-best"><small>내 최고 기록</small><b id="pool-lobby-best">아직 기록 없음</b></span>
+          </div>
         </div>
-        <span class="cta-note" id="pool-cta-note"></span>
-        <div class="drawer-cta">
-          <button class="cta cta-start" id="pool-menu-start"><span id="pool-cta-label">경기 시작</span><svg class="ic"><use href="#i-arrow-right"/></svg></button>
-          <button class="cta ghost hidden" id="pool-join-code"><svg class="ic"><use href="#i-link"/></svg><span>코드로 참가</span></button>
-        </div>
+        <nav class="lobby-menu" aria-label="당구 메뉴">
+          <button class="lobby-big primary" id="pool-play-btn"><svg class="ic"><use href="#i-play"/></svg><span>플레이</span><small>종목을 고르고 바로 시작</small></button>
+          <button class="lobby-big" id="pool-home-skin"><svg class="ic"><use href="#i-bag"/></svg><span>스킨 상점</span><small>큐대 스킨</small></button>
+          <button class="lobby-big" id="pool-lobby-multi"><svg class="ic"><use href="#i-users"/></svg><span>친구 멀티</span><small>방 만들기 · 코드로 참가</small></button>
+          <button class="lobby-big" id="pool-home-account"><svg class="ic"><use href="#i-user"/></svg><span id="pool-account-label">내 계정</span><small>로그인 · 전적</small></button>
+        </nav>
       </div>
-    </section>
+    </div>
+
+    <div class="select-layer" id="pool-select-layer">
+      <div class="sub-bg">
+        <img class="sub-bg-img" id="pool-bg-a" src="assets/img/tile_pool_8ball.jpg" alt="" aria-hidden="true" />
+        <img class="sub-bg-img" id="pool-bg-b" src="assets/img/tile_pool_8ball.jpg" alt="" aria-hidden="true" />
+        <span class="sub-bg-shade"></span>
+      </div>
+      <header class="select-bar">
+        <button class="line-btn select-back" id="pool-select-back"><svg class="ic"><use href="#i-arrow-left"/></svg><span>메뉴</span></button>
+        <div class="select-title"><b>당구</b><small>종목을 고르세요</small></div>
+        <div class="select-bar-right">
+          <span class="coin-inline"><svg class="ic"><use href="#i-coin"/></svg><b id="pool-coin-val-sel">0</b></span>
+          <button class="line-btn lobby-tool" id="pool-select-sound"><svg class="ic"><use href="#i-sound"/></svg><span>소리</span></button>
+        </div>
+      </header>
+      <main class="carousel-wrap">
+        <div class="carousel" id="pool-carousel" role="listbox" aria-label="당구 종목">
+          <button class="tile selected" data-mode="8ball" style="--tile-img:url('../assets/img/tile_pool_8ball.jpg')" role="option">
+            <span class="tile-img"></span><span class="tile-grad"></span>
+            <span class="tile-body"><b>8볼</b><small>콜포켓 · 그룹</small></span>
+          </button>
+          <button class="tile" data-mode="9ball" style="--tile-img:url('../assets/img/tile_pool_9ball.jpg')" role="option">
+            <span class="tile-img"></span><span class="tile-grad"></span>
+            <span class="tile-body"><b>9볼</b><small>최저 번호 · 푸시 아웃</small></span>
+          </button>
+          <button class="tile" data-mode="3cushion" style="--tile-img:url('../assets/img/tile_pool_3cushion.jpg')" role="option">
+            <span class="tile-img"></span><span class="tile-grad"></span>
+            <span class="tile-body"><b>3쿠션</b><small>목표 점수제</small></span>
+          </button>
+          <button class="tile" data-mode="4ball" style="--tile-img:url('../assets/img/tile_pool_4ball.jpg')" role="option">
+            <span class="tile-img"></span><span class="tile-grad"></span>
+            <span class="tile-body"><b>4구</b><small>두 빨간 공</small></span>
+          </button>
+          <button class="tile" data-mode="practice" style="--tile-img:url('../assets/img/tile_pool_practice.jpg')" role="option">
+            <span class="tile-img"></span><span class="tile-grad"></span>
+            <span class="tile-body"><b>프리 연습</b><small>자유 연습</small></span>
+          </button>
+        </div>
+      </main>
+      <section class="mode-info" id="pool-info" aria-live="polite">
+        <div class="mi-left">
+          <b id="pool-info-name">8볼</b>
+          <p id="pool-info-desc">콜포켓 8볼! 내 그룹 공을 먼저 다 넣고, 마지막에 8번 공을 지정한 포켓에 넣으면 승리.</p>
+        </div>
+        <div class="mi-best"><small>내 최고 기록</small><b id="pool-info-best">아직 기록 없음</b></div>
+      </section>
+      <section class="drawer" id="pool-drawer">
+        <div class="drawer-row">
+          <span class="drawer-label">대전 방식</span>
+          <div class="seg drawer-seg" id="pool-opponents">
+            <button class="seg-btn" data-opp="solo">혼자</button>
+            <button class="seg-btn" data-opp="ai-easy">AI 쉬움</button>
+            <button class="seg-btn selected" data-opp="ai-medium">AI 보통</button>
+            <button class="seg-btn" data-opp="ai-hard">AI 어려움</button>
+            <button class="seg-btn" data-opp="2p">2인 대결</button>
+            <button class="seg-btn" data-opp="online">친구 멀티</button>
+          </div>
+        </div>
+        <div class="drawer-row hidden" id="pool-target-field">
+          <span class="drawer-label">목표 점수</span>
+          <div class="seg drawer-seg" id="pool-target"></div>
+        </div>
+        <div class="drawer-row drawer-final">
+          <span class="drawer-label">에임 가이드</span>
+          <div class="seg drawer-seg" id="pool-guide-seg">
+            <button class="seg-btn selected" data-guide="on">가이드 켜짐</button>
+            <button class="seg-btn" data-guide="hard">하드 모드</button>
+          </div>
+          <span class="cta-note" id="pool-cta-note"></span>
+          <div class="drawer-cta">
+            <button class="cta cta-start" id="pool-menu-start"><span id="pool-cta-label">경기 시작</span><svg class="ic"><use href="#i-arrow-right"/></svg></button>
+            <button class="cta ghost hidden" id="pool-join-code"><svg class="ic"><use href="#i-link"/></svg><span>코드로 참가</span></button>
+          </div>
+        </div>
+      </section>
+    </div>
   </section>
 
-  <!-- ============ v1.4 볼링 서브 홈 — B안: 2단 가로 타일 캐러셀 ============ -->
-  <section id="home-bowl" class="screen home-screen sub-v14 hidden">
-    <div class="sub-bg"><img src="assets/img/poster_bowl.jpg" alt="" aria-hidden="true" /><span class="sub-bg-shade"></span></div>
-    <header class="sub-bar">
-      <button class="icon-btn" id="bowl-home-back" aria-label="뒤로"><svg class="ic"><use href="#i-arrow-left"/></svg></button>
-      <div class="sub-title"><b>볼링</b><small>10프레임 · 스페어 챌린지 · 팀전 리그</small></div>
-      <div class="sub-bar-right">
-        <span class="coin-inline"><svg class="ic"><use href="#i-coin"/></svg><b id="bowl-coin-val">0</b></span>
-        <button class="line-btn" id="bowl-home-skin"><svg class="ic"><use href="#i-bag"/></svg><span>스킨</span></button>
-        <button class="line-btn" id="bowl-home-account"><svg class="ic"><use href="#i-user"/></svg><span id="bowl-account-label">계정</span></button>
-        <button class="line-btn" id="bowl-home-sound"><svg class="ic"><use href="#i-sound"/></svg><span>소리</span></button>
+  <!-- ============ v1.5 볼링 서브 홈 — 1단계 로비 → 2단계 모드 선택(게임 수는 아래 옵션 줄로) ============ -->
+  <section id="home-bowl" class="screen home-screen sub-v15 hidden">
+    <div class="lobby-layer" id="bowl-lobby-layer">
+      <div class="lobby-bg"><img src="assets/img/poster_bowl.jpg" alt="" aria-hidden="true" /><span class="lobby-veil"></span></div>
+      <header class="lobby-top">
+        <div class="lobby-top-right">
+          <button class="line-btn lobby-tool js-gfx" id="bowl-gfx"><svg class="ic"><use href="#i-gfx"/></svg><span class="js-gfx-label">그래픽 높음</span></button>
+          <button class="line-btn lobby-tool" id="bowl-home-sound"><svg class="ic"><use href="#i-sound"/></svg><span>소리</span></button>
+          <button class="line-btn lobby-tool" id="bowl-home-back"><svg class="ic"><use href="#i-arrow-left"/></svg><span>메인</span></button>
+        </div>
+      </header>
+      <div class="lobby-main">
+        <div class="lobby-head">
+          <h1 class="lobby-title">볼링</h1>
+          <p class="lobby-sub">10프레임 · 스페어 챌린지 · 팀전 리그</p>
+          <div class="lobby-meta">
+            <span class="coin-inline"><svg class="ic"><use href="#i-coin"/></svg><b id="bowl-coin-val">0</b></span>
+            <span class="lobby-best"><small>내 최고 기록</small><b id="bowl-lobby-best">아직 기록 없음</b></span>
+          </div>
+        </div>
+        <nav class="lobby-menu" aria-label="볼링 메뉴">
+          <button class="lobby-big primary" id="bowl-play-btn"><svg class="ic"><use href="#i-play"/></svg><span>플레이</span><small>모드를 고르고 바로 시작</small></button>
+          <button class="lobby-big" id="bowl-home-skin"><svg class="ic"><use href="#i-bag"/></svg><span>스킨 상점</span><small>볼링공 스킨</small></button>
+          <button class="lobby-big" id="bowl-lobby-multi"><svg class="ic"><use href="#i-users"/></svg><span>친구 멀티</span><small>방 만들기 · 코드로 참가</small></button>
+          <button class="lobby-big" id="bowl-home-account"><svg class="ic"><use href="#i-user"/></svg><span id="bowl-account-label">내 계정</span><small>로그인 · 전적</small></button>
+        </nav>
       </div>
-    </header>
-    <main class="carousel-wrap">
-      <div class="carousel carousel-3" id="bowl-carousel" role="listbox" aria-label="볼링 모드">
-        <button class="tile selected" data-bmode="classic" style="--tile-img:url('../assets/img/tile_bowl_10frame.jpg')" role="option">
-          <span class="tile-img"></span><span class="tile-grad"></span>
-          <span class="tile-body"><i>01</i><b>10프레임</b><small>클래식 경기</small></span>
-          <span class="tile-chips" id="bowl-tile-games">
-            <em class="tchip selected" data-games="1">1게임</em><em class="tchip" data-games="2">2게임</em><em class="tchip" data-games="3">3게임</em><em class="tchip" data-games="5">5게임</em>
-          </span>
-        </button>
-        <button class="tile" data-bmode="spare" style="--tile-img:url('../assets/img/tile_bowl_spare.jpg')" role="option">
-          <span class="tile-img"></span><span class="tile-grad"></span>
-          <span class="tile-body"><i>02</i><b>스페어 챌린지</b><small>5단계 스플릿</small></span>
-        </button>
-        <button class="tile" data-bmode="team" style="--tile-img:url('../assets/img/tile_bowl_team.jpg')" role="option">
-          <span class="tile-img"></span><span class="tile-grad"></span>
-          <span class="tile-body"><i>03</i><b>팀전 리그</b><small>2~4팀 × 1~4명</small></span>
-        </button>
+    </div>
+
+    <div class="select-layer" id="bowl-select-layer">
+      <div class="sub-bg">
+        <img class="sub-bg-img" id="bowl-bg-a" src="assets/img/tile_bowl_10frame.jpg" alt="" aria-hidden="true" />
+        <img class="sub-bg-img" id="bowl-bg-b" src="assets/img/tile_bowl_10frame.jpg" alt="" aria-hidden="true" />
+        <span class="sub-bg-shade"></span>
       </div>
-    </main>
-    <section class="drawer" id="bowl-drawer">
-      <div class="drawer-row" id="bowl-opp-field">
-        <span class="drawer-label">대전 방식</span>
-        <div class="seg drawer-seg" id="bowl-opponents">
-          <button class="seg-btn" data-opp="solo">혼자</button>
-          <button class="seg-btn" data-opp="ai-easy">AI 쉬움</button>
-          <button class="seg-btn selected" data-opp="ai-medium">AI 보통</button>
-          <button class="seg-btn" data-opp="ai-hard">AI 어려움</button>
-          <button class="seg-btn" data-opp="2p">2인 대결</button>
-          <button class="seg-btn" data-opp="online">친구 멀티</button>
+      <header class="select-bar">
+        <button class="line-btn select-back" id="bowl-select-back"><svg class="ic"><use href="#i-arrow-left"/></svg><span>메뉴</span></button>
+        <div class="select-title"><b>볼링</b><small>모드를 고르세요</small></div>
+        <div class="select-bar-right">
+          <span class="coin-inline"><svg class="ic"><use href="#i-coin"/></svg><b id="bowl-coin-val-sel">0</b></span>
+          <button class="line-btn lobby-tool" id="bowl-select-sound"><svg class="ic"><use href="#i-sound"/></svg><span>소리</span></button>
         </div>
-      </div>
-      <div class="drawer-row hidden" id="bowl-team-field">
-        <span class="drawer-label">팀 수 · 팀당 인원</span>
-        <div class="seg drawer-seg" id="bowl-teams">
-          <button class="seg-btn" data-teams="2">2팀</button>
-          <button class="seg-btn selected" data-teams="3">3팀</button>
-          <button class="seg-btn" data-teams="4">4팀</button>
+      </header>
+      <main class="carousel-wrap">
+        <div class="carousel carousel-3" id="bowl-carousel" role="listbox" aria-label="볼링 모드">
+          <button class="tile selected" data-bmode="classic" style="--tile-img:url('../assets/img/tile_bowl_10frame.jpg')" role="option">
+            <span class="tile-img"></span><span class="tile-grad"></span>
+            <span class="tile-body"><b>10프레임</b><small>클래식 경기</small></span>
+          </button>
+          <button class="tile" data-bmode="spare" style="--tile-img:url('../assets/img/tile_bowl_spare.jpg')" role="option">
+            <span class="tile-img"></span><span class="tile-grad"></span>
+            <span class="tile-body"><b>스페어 챌린지</b><small>5단계 스플릿</small></span>
+          </button>
+          <button class="tile" data-bmode="team" style="--tile-img:url('../assets/img/tile_bowl_team.jpg')" role="option">
+            <span class="tile-img"></span><span class="tile-grad"></span>
+            <span class="tile-body"><b>팀전 리그</b><small>2~4팀 × 1~4명</small></span>
+          </button>
         </div>
-        <div class="seg drawer-seg team-size-seg" id="bowl-members">
-          <button class="seg-btn" data-members="1">1명</button>
-          <button class="seg-btn" data-members="2">2명</button>
-          <button class="seg-btn selected" data-members="3">3명</button>
-          <button class="seg-btn" data-members="4">4명</button>
+      </main>
+      <section class="mode-info" id="bowl-info" aria-live="polite">
+        <div class="mi-left">
+          <b id="bowl-info-name">10프레임</b>
+          <p id="bowl-info-desc">10프레임 열 번의 투구로 최고 점수를 노려요. 스트라이크·스페어 보너스까지 USBC 룰 그대로.</p>
         </div>
-        <div class="team-inputs" id="bowl-team-inputs"></div>
-        <span class="drawer-label">경기 방식</span>
-        <div class="seg drawer-seg" id="bowl-team-net">
-          <button class="seg-btn selected" data-net="local">한 기기에서 번갈아</button>
-          <button class="seg-btn" data-net="online">온라인 멀티</button>
+        <div class="mi-best"><small>내 최고 기록</small><b id="bowl-info-best">아직 기록 없음</b></div>
+      </section>
+      <section class="drawer" id="bowl-drawer">
+        <div class="drawer-row" id="bowl-games-field">
+          <span class="drawer-label">게임 수</span>
+          <div class="seg drawer-seg" id="bowl-games-seg">
+            <button class="seg-btn selected" data-games="1">1게임</button>
+            <button class="seg-btn" data-games="2">2게임</button>
+            <button class="seg-btn" data-games="3">3게임</button>
+            <button class="seg-btn" data-games="5">5게임</button>
+          </div>
         </div>
-      </div>
-      <div class="drawer-row drawer-final">
-        <span class="drawer-label">훅 가이드</span>
-        <div class="seg drawer-seg" id="bowl-guide-seg">
-          <button class="seg-btn selected" data-guide="on">가이드 켜짐</button>
-          <button class="seg-btn" data-guide="hard">하드 모드</button>
+        <div class="drawer-row" id="bowl-opp-field">
+          <span class="drawer-label">대전 방식</span>
+          <div class="seg drawer-seg" id="bowl-opponents">
+            <button class="seg-btn" data-opp="solo">혼자</button>
+            <button class="seg-btn" data-opp="ai-easy">AI 쉬움</button>
+            <button class="seg-btn selected" data-opp="ai-medium">AI 보통</button>
+            <button class="seg-btn" data-opp="ai-hard">AI 어려움</button>
+            <button class="seg-btn" data-opp="2p">2인 대결</button>
+            <button class="seg-btn" data-opp="online">친구 멀티</button>
+          </div>
         </div>
-        <span class="cta-note" id="bowl-cta-note"></span>
-        <div class="drawer-cta">
-          <button class="cta cta-start" id="bowl-menu-start"><span id="bowl-cta-label">경기 시작</span><svg class="ic"><use href="#i-arrow-right"/></svg></button>
-          <button class="cta ghost hidden" id="bowl-join-code"><svg class="ic"><use href="#i-link"/></svg><span>코드로 참가</span></button>
+        <div class="drawer-row hidden" id="bowl-team-field">
+          <span class="drawer-label">팀 수 · 팀당 인원</span>
+          <div class="seg drawer-seg" id="bowl-teams">
+            <button class="seg-btn" data-teams="2">2팀</button>
+            <button class="seg-btn selected" data-teams="3">3팀</button>
+            <button class="seg-btn" data-teams="4">4팀</button>
+          </div>
+          <div class="seg drawer-seg team-size-seg" id="bowl-members">
+            <button class="seg-btn" data-members="1">1명</button>
+            <button class="seg-btn" data-members="2">2명</button>
+            <button class="seg-btn selected" data-members="3">3명</button>
+            <button class="seg-btn" data-members="4">4명</button>
+          </div>
+          <div class="team-inputs" id="bowl-team-inputs"></div>
+          <span class="drawer-label">경기 방식</span>
+          <div class="seg drawer-seg" id="bowl-team-net">
+            <button class="seg-btn selected" data-net="local">한 기기에서 번갈아</button>
+            <button class="seg-btn" data-net="online">온라인 멀티</button>
+          </div>
         </div>
-      </div>
-    </section>
+        <div class="drawer-row drawer-final">
+          <span class="drawer-label">훅 가이드</span>
+          <div class="seg drawer-seg" id="bowl-guide-seg">
+            <button class="seg-btn selected" data-guide="on">가이드 켜짐</button>
+            <button class="seg-btn" data-guide="hard">하드 모드</button>
+          </div>
+          <span class="cta-note" id="bowl-cta-note"></span>
+          <div class="drawer-cta">
+            <button class="cta cta-start" id="bowl-menu-start"><span id="bowl-cta-label">경기 시작</span><svg class="ic"><use href="#i-arrow-right"/></svg></button>
+            <button class="cta ghost hidden" id="bowl-join-code"><svg class="ic"><use href="#i-link"/></svg><span>코드로 참가</span></button>
+          </div>
+        </div>
+      </section>
+    </div>
   </section>
 
   <!-- ============ ROOM LOBBY ============ -->
@@ -268,6 +374,7 @@
         <div class="p14-balls-row"><span class="p14-balls-label">남은 공</span><span class="p14-balls" id="pool-ball-icons"></span></div>
       </div>
       <div class="p14-side p14-right">
+        <button class="line-btn js-gfx hud-gfx" id="pool-hud-gfx"><svg class="ic"><use href="#i-gfx"/></svg><span class="js-gfx-label">높음</span></button>
         <button class="line-btn hidden" id="pool-pushout" title="푸시 아웃"><svg class="ic"><use href="#i-flag"/></svg><span>푸시 아웃</span></button>
         <button class="icon-btn p14-ico sel" id="pool-guide-btn" title="가이드"><svg class="ic"><use href="#i-target"/></svg><small id="pool-guide-label">가이드</small></button>
         <button class="icon-btn cam-btn" id="pool-cam" title="카메라"><svg class="ic"><use href="#i-camera"/></svg><small id="pool-cam-mode">근접</small></button>
@@ -329,6 +436,7 @@
         <span class="hud-turn" id="bowl-turn"></span>
       </div>
       <div class="hud-actions">
+        <button class="line-btn js-gfx hud-gfx" id="bowl-hud-gfx"><svg class="ic"><use href="#i-gfx"/></svg><span class="js-gfx-label">높음</span></button>
         <button class="icon-btn" id="bowl-mute" aria-label="사운드"><svg class="ic"><use href="#i-sound"/></svg></button>
       </div>
     </div>
@@ -474,6 +582,10 @@
           <li><b>코인</b> — 당구 승리·목표 달성, 볼링 게임 완료·스트라이크/스페어·스페어 챌린지 클리어에서 획득. 결과 창에 <b>+코인</b> 카운트업이 표시됩니다.</li>
           <li><b>스킨 상점</b> — <b>큐대 6종 · 볼링공 6종</b>을 코인으로 구매하고 바로 3D에 장착합니다.</li>
         </ul>
+        <h3>그래픽 품질</h3>
+        <ul>
+          <li><b>그래픽 높음/낮음</b> — 상단 <b>그래픽</b> 버튼으로 바로 전환됩니다(설정은 이 기기에 저장). 높음: 선명한 해상도·블룸·그림자 2048. 낮음: DPR 1·블룸 끔·그림자 1024로 발열과 배터리를 아끼면서 색감은 그대로 유지합니다.</li>
+        </ul>
         <h3>에셋 크레딧 (CC BY 4.0 · 저작자 표기)</h3>
         <p class="credit-line">3D 모델 (Sketchfab, CC BY 4.0): "Pool Table Traditional" by <b>fizyman</b> · "Billiard Balls" by <b>György Pejović</b> · "Pool table light" by <b>Iristhepie</b> · "Bowling Club" by <b>tiunov.se</b> (4레인 · 최적화/수정) · "Bowling Ball" by <b>MSerdar Tekin</b></p>
         <p class="credit-line">폰트: <b>Pretendard</b> (SIL Open Font License 1.1) · 엔진: three.js 0.188.0 (MIT, EffectComposer·UnrealBloomPass 포함) · @dimforge/rapier3d-compat 0.21.0 (Apache-2.0)</p>
@@ -527,6 +639,7 @@
       </div>
       <div class="overlay-actions">
         <button class="cta" id="acct-shop"><svg class="ic"><use href="#i-bag"/></svg><span>스킨 상점</span></button>
+        <button class="cta ghost hidden" id="acct-admin"><svg class="ic"><use href="#i-shield"/></svg><span>관리자 패널</span></button>
         <button class="cta ghost" id="acct-logout"><span>로그아웃</span></button>
         <button class="cta ghost" id="acct-close"><span>닫기</span></button>
       </div>
@@ -550,9 +663,31 @@
     </div>
   </div>
 
+  <!-- ============ v1.5 사이트 공지 배너 / 점검 모드 ============ -->
+  <div id="site-notice" class="site-notice hidden"><svg class="ic"><use href="#i-info"/></svg><span id="site-notice-text"></span><button class="icon-btn site-notice-x" id="site-notice-close" aria-label="공지 닫기"><svg class="ic"><use href="#i-close"/></svg></button></div>
+  <div id="maint-overlay" class="overlay hidden"><div class="overlay-card narrow"><p class="kicker">점검 안내</p><h2>잠시 점검 중</h2><div class="hairline center"></div><p id="maint-text" class="lede center-txt"></p></div></div>
+
+  <!-- ============ 우편함 · 리딤 코드 · 버그 제보 (일반 유저) ============ -->
+  <div id="utility-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="우편함">
+    <div class="overlay-card adm-card">
+      <div class="adm-head"><div><p class="kicker">내 소식</p><h2>우편함 · 코드 · 제보</h2></div><button class="icon-btn" id="util-close" aria-label="닫기"><svg class="ic"><use href="#i-close"/></svg></button></div>
+      <div class="adm-tabs" id="util-tabs"></div>
+      <div class="adm-body" id="util-body"></div>
+    </div>
+  </div>
+
+  <!-- ============ Singmingee 전용 관리자 패널 (일반 계정에는 버튼·패널 100% 숨김) ============ -->
+  <div id="admin-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="관리자 패널">
+    <div class="overlay-card adm-card">
+      <div class="adm-head"><div><p class="kicker">관리자</p><h2>관리자 패널</h2></div><button class="icon-btn" id="admin-close" aria-label="닫기"><svg class="ic"><use href="#i-close"/></svg></button></div>
+      <div class="adm-tabs" id="admin-tabs"></div>
+      <div class="adm-body" id="admin-body"></div>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
   <div id="loading" class="loading"><div class="loading-box"><div class="spinner"></div><span id="loading-text">불러오는 중</span></div></div>
 
-  <script type="module" src="js/main.js?v=1.4"></script>
+  <script type="module" src="js/main.js?v=1.5"></script>
 </body>
 </html>

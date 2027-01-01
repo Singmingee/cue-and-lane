@@ -83,6 +83,12 @@ export const JINGLE_VOL = 0.5;
 /* v1.3: continuous loops that are permitted at all (rolling ball on the lane only). */
 export const LOOP_ALLOW = { bowl_roll_loop: true };
 
+/** v1.5 — the user said the SFX felt too loud. Master SFX gain is scaled to 0.5× of the v1.4 level
+ *  (0.9 → 0.45): every one-shot, jingle and the lane roll loop pass through this master gain, then the
+ *  compressor + brick-wall limiter stay in place, so nothing can spike and nothing startles. */
+export const SFX_MASTER = 0.5;
+export const SFX_BASE_VOLUME = 0.9;
+
 
 export class AudioManager {
   constructor() {
@@ -98,7 +104,7 @@ export class AudioManager {
     this.loopWanted = {};  // name -> opts (starts as soon as its buffer is decoded)
     this.pendingPlays = []; // { name, opts, at } waiting on decode
     this.unlocked = false;
-    this.volume = 0.9;
+    this.volume = SFX_BASE_VOLUME * SFX_MASTER;   // v1.5: 0.9 → 0.45 (≈0.5× softer master SFX gain)
     this.stats = { played: 0, byName: {}, decoded: 0, failed: 0, loopsStarted: 0 };
     this._bindResume();
   }

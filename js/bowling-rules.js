@@ -81,6 +81,9 @@ export class BowlingRules {
       this.players = opts.players ?? (Array.isArray(opts.names) ? opts.names.length : 1);
       if (Array.isArray(opts.names)) this.names = opts.names.slice();
     }
+    // v1.5 FIX ("AI 난이도 선택해도 혼자 함"): the vs-AI flag is explicit. main.js passes ai:true with 2 roll rows
+    // (player + AI); legacy callers with players:1 & no solo/multi/team still mean "vs AI".
+    this.ai = opts.ai !== undefined ? !!opts.ai : (this.players === 1 && !this.solo && !this.multi && !this.isTeam);
     this.turn = 0;
     this.frame = 0; // 0..9
     this.ballInFrame = 0;
@@ -102,7 +105,7 @@ export class BowlingRules {
     this.stagePinsLeft = SPARE_STAGES[0].pins.slice();
   }
 
-  isAI(player = this.turn) { return !this.solo && !this.multi && this.mode === 'classic' && this.players === 1 && player === 1; }
+  isAI(player = this.turn) { return !this.solo && !this.multi && this.mode === 'classic' && !this.isTeam && !!this.ai && player === 1; }
 
   playerName(p = this.turn) {
     if (this.mode === 'spare') return '스페어 챌린지';

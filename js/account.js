@@ -589,6 +589,15 @@ export function createStore({ storage, api, now = () => Date.now() } = {}) {
       return r.award;
     },
 
+    /** v1.5: grant / deduct coins (mail rewards, redeem codes, admin adjustments). Returns the new balance. */
+    addCoins(delta) {
+      const p = cloneProfile(state.profile);
+      p.coins = Math.max(0, Math.floor((Number(p.coins) || 0) + (Number(delta) || 0)));
+      state.profile = p; persist(); emit();
+      return p.coins;
+    },
+    adjustCoins(delta) { return this.addCoins(delta); },
+
     /** Force an immediate cloud write (used by QA and on page hide). */
     async flush() { clearPush(); return pushNow(); },
   };

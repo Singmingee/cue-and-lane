@@ -39,6 +39,7 @@ const CLUB_SX = LANE.width / CLUB.laneWidthL2;          // 1.11973 → visual la
 const CLUB_OFFX = -CLUB.laneCX * CLUB_SX;               // shift so lane L2's centre lands on x = 0
 const CLUB_DECK_K = 1.5035;                             // pin deck/back wall stretch behind the head pin
 const DECK = { rackZ: LANE.headPinZ - 0.35, sweepInZ: LANE.headPinZ + 0.145, sweepOutZ: LANE.pitStart - 0.42, setY: 0.46, upY: 1.42 };
+const PS_PINSETTER_RATE = 0.62;   // v1.5: 1/1.6 speed → full pinsetter cycle ≈ 3.42 s (set rack ≈ 1.0 s)
 const MON_FOV = 33;
 // Monitor gag show: OpenGameArt "Bowling Game GUI Elements" logos (CC BY 3.0) + Korean typography,
 // scanlines and particles — no AI-generated artwork. setShowMedia(kind, url) swaps in any downloaded
@@ -57,8 +58,23 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const easeInOut = (t) => t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
 const easeInOutCubic = (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+// v1.5 — module-scope scratch vectors (no per-frame allocations in the camera loops)
+const _UP_Y = new THREE.Vector3(0, 1, 0);
+const _bA = new THREE.Vector3(), _bB = new THREE.Vector3(), _bPos = new THREE.Vector3(), _bTgt = new THREE.Vector3();
+const _bC = new THREE.Vector3(), _bD = new THREE.Vector3(), _bE = new THREE.Vector3();
 const PIN_ROLL_AXIS = new THREE.Vector3(1, 0, 0);   // v1.3: fallen pins roll/tumble around the lane's x axis
 const PIT_HIDE_Y = -0.33;                           // v1.3: a pin is hidden only after dropping below this line into the pit
+
+/* ---------------- v1.5 ball-return stands: smaller + slid outward off the play lane ----------------
+ * The three house-ball return stands are baked into the merged club meshes in model space at
+ * x = -1.7113 / -0.0023 / +1.7082, z 0.029..1.715, height 0.5885. In v1.4 the two stands flanking the play
+ * lane (world x ≈ −0.98 / +0.94) stood tall and wide right in front of the throw camera. They are now shrunk
+ * to ~62% width / 70% height and slid outward (world x ≈ −1.20 / +1.17 / +3.02) so the throwing view is clear. */
+const BR_OLD = [-1.7113, -0.0023, 1.7082];
+const BR_NEW = [-1.915, 0.205, 1.860];
+const BR_SX = 0.62, BR_SY = 0.70, BR_SZ = 0.74, BR_ZC = 0.87;
+const BR_BOX = { hx: 0.30, z0: -0.02, z1: 1.78, y1: 0.66 };
+const BR_WORLD_X = BR_NEW.map((x) => x * CLUB_SX + CLUB_OFFX);
 const hexA = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`; };
 
 function canvasTex(w, h, draw) {
@@ -178,6 +194,7 @@ export class BowlingGame {
     this._buildShow();
     this._buildMoody();        // v1.4: UE5-style dark moody alley (lights · amber lanes · metal gutters · AO · bloom)
     this._buildGuide();        // v1.4: predicted hook-curve dotted guide on the lane
+    this._mobile = !!this.app.isMobile;
     this.ready = true;
   }
 
@@ -212,6 +229,31 @@ export class BowlingGame {
     for (const n of CLUB.staticPins) { const o = root.getObjectByName(n); if (o) o.visible = false; }
     // v1.4: open the three side lanes — hide their pin-deck shutters so live pins stand there too
     for (const n of CLUB.shutters) { const o = root.getObjectByName(n); if (o) o.visible = false; }
+    // v1.5: shrink the 3 ball-return stands and slide them outward (vertices are baked in model space)
+    {
+      const seen2 = new Set();
+      root.traverse((o) => {
+        if (!o.isMesh) return;
+        const g = o.geometry; if (!g || seen2.has(g)) return; seen2.add(g);
+        // decorative house balls are separate nodes and get re-placed in _buildSideDressing
+        if (/^Bowling_ball/.test(o.name || '') || (o.parent && /^Bowling_ball/.test(o.parent.name || ''))) return;
+        const pos = g.attributes.position; if (!pos) return;
+        let touched = false;
+        for (let i = 0; i < pos.count; i++) {
+          const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+          if (y > BR_BOX.y1 || z < BR_BOX.z0 || z > BR_BOX.z1) continue;
+          for (let k = 0; k < 3; k++) {
+            if (Math.abs(x - BR_OLD[k]) <= BR_BOX.hx) {
+              pos.setX(i, BR_NEW[k] + (x - BR_OLD[k]) * BR_SX);
+              pos.setY(i, y * BR_SY);
+              pos.setZ(i, BR_ZC + (z - BR_ZC) * BR_SZ);
+              touched = true; break;
+            }
+          }
+        }
+        if (touched) { pos.needsUpdate = true; g.computeBoundingBox(); g.computeBoundingSphere(); }
+      });
+    }
     root.updateMatrixWorld(true);
     this.clubRoot = root;
   }
@@ -333,7 +375,7 @@ export class BowlingGame {
     this.scene.add(new THREE.HemisphereLight(0x33445e, 0x160f0a, 0.22));
     const add = (x, y, z, c, i, d = 10) => { const l = new THREE.PointLight(c, i, d, 1.9); l.position.set(x, y, z); this.scene.add(l); return l; };
     // warm pools down the centre lane line (ceiling lamp bases)
-    add(0, 2.12, -2.2, 0xffc98a, 7.0, 9.5); add(0, 2.12, -6.6, 0xffc98a, 8.0, 10); add(0, 2.12, -11.2, 0xffd39c, 7.2, 10); add(0, 2.12, -15.4, 0xffcf95, 6.4, 9.5);
+    add(0, 2.12, -2.2, 0xffc98a, 4.6, 9.5); add(0, 2.12, -6.6, 0xffc98a, 5.0, 10); add(0, 2.12, -11.2, 0xffd39c, 4.8, 10); add(0, 2.12, -15.4, 0xffcf95, 4.6, 9.5);
     // cyan / cool accents on the side walls + gutter LED wash
     add(-2.7, 1.95, -5.2, 0x37c8ff, 2.4, 7.5); add(2.7, 1.95, -5.2, 0x37c8ff, 2.4, 7.5);
     add(-2.7, 1.9, -12.0, 0x4fb6ff, 2.2, 7.5); add(2.7, 1.9, -12.0, 0x4fb6ff, 2.2, 7.5);
@@ -342,7 +384,7 @@ export class BowlingGame {
     // key light from above: real PCF-soft contact shadows under the ball and the pins
     this.keyDir = new THREE.DirectionalLight(0xffe0b8, 1.05);
     this.keyDir.position.set(1.5, 5.6, 1.8); this.keyDir.target.position.set(0, 0, -8.0);
-    this.keyDir.castShadow = true; this.keyDir.shadow.mapSize.set(2048, 2048);
+    this.keyDir.castShadow = true; { const ksz = this.app.gfxLow ? 1024 : (this.app.isMobile ? 1024 : 2048); this.keyDir.shadow.mapSize.set(ksz, ksz); }
     const sc = this.keyDir.shadow.camera; sc.left = -2.6; sc.right = 2.6; sc.top = 12; sc.bottom = -11; sc.near = 0.5; sc.far = 26;
     this.keyDir.shadow.bias = -0.0005; this.keyDir.shadow.normalBias = 0.02; this.keyDir.shadow.radius = 3;
     this.scene.add(this.keyDir, this.keyDir.target);
@@ -372,8 +414,7 @@ export class BowlingGame {
     lane.position.set(0, -0.02, -laneLen / 2); lane.receiveShadow = true; g.add(lane);
     const decalTex = canvasTex(512, 2048, (ctx, W, H) => {
       ctx.clearRect(0, 0, W, H);
-      const zToY = (z) => (z / -6.2) * H;
-      ctx.fillStyle = '#b8321f'; ctx.fillRect(0, zToY(-0.02) - 5, W, 10);
+      const zToY = (z) => ((z + 6.2) / 6.2) * H;   // v1.5: un-mirrored (same fix as the moody lane decal); red foul line removed
       const xToU = (x) => ((x + laneW / 2) / laneW) * W;
       ctx.fillStyle = 'rgba(60,30,10,0.85)';
       for (const x of [-0.38, -0.25, -0.13, 0, 0.13, 0.25, 0.38]) { ctx.beginPath(); ctx.arc(xToU(x), zToY(-1.85), 7, 0, Math.PI * 2); ctx.fill(); }
@@ -812,12 +853,12 @@ export class BowlingGame {
     if (Math.abs(cam.fov - fov) > 0.05) { cam.fov = fov; cam.updateProjectionMatrix(); }
     const sway = Math.sin(t * 0.11);
     const breathe = Math.sin(t * 0.07);
-    const pos = new THREE.Vector3(sway * (portrait ? 0.26 : 0.42), 1.42 + Math.sin(t * 0.09) * 0.06, 3.9 + breathe * 0.30);
-    const subj = new THREE.Vector3(sway * 0.3, 0.72, -14.0);
-    const dir = subj.clone().sub(pos).normalize();
-    const right = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 1, 0)).normalize();
+    const pos = _bA.set(sway * (portrait ? 0.26 : 0.42), 1.42 + Math.sin(t * 0.09) * 0.06, 3.9 + breathe * 0.30);
+    const subj = _bB.set(sway * 0.3, 0.72, -14.0);
+    const dir = _bC.copy(subj).sub(pos).normalize();
+    const right = _bD.crossVectors(dir, _UP_Y).normalize();
     const shift = portrait ? 0 : 0.70;
-    const tgt = subj.clone().addScaledVector(right, -shift);
+    const tgt = _bE.copy(subj).addScaledVector(right, -shift);
     cam.position.copy(pos); cam.lookAt(tgt);
   }
 
@@ -919,6 +960,9 @@ export class BowlingGame {
       standing: r.standingPins(),
       rolls10: this.mode === 'classic' ? JSON.parse(JSON.stringify(r.rolls[0] || [])) : null,
       scores10: this.mode === 'classic' ? BowlingRules.frameScores(r.rolls[0] || []) : null,
+      // v1.5: every player's roll sheet for the 2-row scoreboard (player + AI / 2P opponent)
+      allRolls: this.mode === 'classic' ? JSON.parse(JSON.stringify(r.rolls || [])) : null,
+      allScores: this.mode === 'classic' ? (r.rolls || []).map((rr) => BowlingRules.frameScores(rr)) : null,
     };
     this.hudState = hud;
     this.app.onHud && this.app.onHud(hud);
@@ -1466,7 +1510,9 @@ export class BowlingGame {
 
   /* ------------------------- pinsetter animation ------------------------- */
   _updatePinsetter(dt) {
-    const ps = this.pinsetter; const prevT = ps.t; ps.t += dt; const t = ps.t;
+    // v1.5: pinsetter cycle slowed to ~1.6× ("핀 가져가는 속도가 너무 빨라") — full cycle 2.12 s → 3.42 s
+    // (deck down → pickup → rake drop/sweep/lift → rack down → rise), rhythmic and heavy like the real machine.
+    const ps = this.pinsetter; const prevT = ps.t; ps.t += dt * PS_PINSETTER_RATE; const t = ps.t;
     const sw = this.sweep, rk = this.rackPlate;
     const setPins = (ids, y) => { for (const id of ids) { const pm = this.pinMeshes[id]; if (!pm) continue; pm.wrap.userData.pitGone = false; pm.wrap.visible = true; pm.wrap.position.set(this.pinHome[id].x, Math.max(0, y), this.pinHome[id].z); pm.wrap.quaternion.identity(); } };
     if (ps.kind === 'set') {
@@ -1566,8 +1612,8 @@ export class BowlingGame {
   _updateBallReturn(dt) {
     const br = this.ballReturn; br.t += dt; const k = clamp(br.t / br.dur, 0, 1);
     const e = easeInOut(k);
-    // v1.2: the ball comes off the ball-return rack on the bowler's right (BallReturn_2 sits at x≈+0.94)
-    const sx = lerp(0.86, this.aim.x, e), sz = lerp(0.58, this.aim.z, e), sy = BALL_R + 0.001 + Math.sin(k * Math.PI) * 0.06 + (1 - e) * 0.30;
+    // v1.5: the ball comes off the ball-return rack (now slid outward to world x ≈ +1.17)
+    const sx = lerp(1.05, this.aim.x, e), sz = lerp(0.66, this.aim.z, e), sy = BALL_R + 0.001 + Math.sin(k * Math.PI) * 0.06 + (1 - e) * 0.30;
     this.ballGroup.visible = true;
     this.ballMesh.position.set(sx, sy, sz);
     this.ballMesh.quaternion.setFromEuler(new THREE.Euler(-k * Math.PI * 2, 0, 0));
@@ -1594,40 +1640,40 @@ export class BowlingGame {
     const portrait = (this.app.height || innerHeight) > (this.app.width || innerWidth);
     const aimFov = portrait ? 34 : 30;
     const bs = this.physics ? this.physics.ballState : { x: 0, z: 0 };
-    let goalPos, goalTgt, goalFov, k, kf;
+    let goalPos = _bA, goalTgt = _bB, goalFov, k, kf;
     if (this.camState === 'follow') {
       const hasBall = !!this.physics.ball;
       const z = hasBall ? bs.z : 0; const bx = hasBall ? bs.x : 0;
       const s = clamp((-z - 3) / 14.5, 0, 1);
       const D = lerp(3.20, 1.35, s), H = lerp(0.95, 0.48, s);
-      goalPos = new THREE.Vector3(bx * 0.55, H, z + D);
-      goalTgt = new THREE.Vector3(bx * 0.70, 0.10, z - 6.0);
+      goalPos.set(bx * 0.55, H, z + D);
+      goalTgt.set(bx * 0.70, 0.10, z - 6.0);
       goalFov = lerp(30, 24, s);
       k = 1 - Math.exp(-dt * 9.0); kf = 1 - Math.exp(-dt * 8.0);
     } else if (this.camState === 'impact') {
       this.impactT += dt;
       const punch = clamp(this.impactT / 0.5, 0, 1);
-      goalPos = new THREE.Vector3(0.95, 0.62, LANE.headPinZ + 1.85);
-      goalTgt = new THREE.Vector3(0, 0.20, LANE.headPinZ - 0.30);
+      goalPos.set(0.95, 0.62, LANE.headPinZ + 1.85);
+      goalTgt.set(0, 0.20, LANE.headPinZ - 0.30);
       goalFov = lerp(30, 26, punch);
       k = 1 - Math.exp(-dt * 6.5); kf = 1 - Math.exp(-dt * 6.5);
     } else {
       // APPROACH v1.2 (FOV 30/34, eye height 1.62): pulled back to z=4.40 so the ball on the approach
       // (z=0.06) stays in frame at the bottom edge while the 18 m lane compresses behind it
       // v1.4: pitched a touch lower so the ball on the approach stays visible above the slim bottom bar
-      goalPos = new THREE.Vector3(this.aim.x * 0.60, 1.60, 4.42);
-      goalTgt = new THREE.Vector3(this.aim.x * 1.0, -0.72, -8.0);
+      goalPos.set(this.aim.x * 0.60, 1.60, 4.42);
+      goalTgt.set(this.aim.x * 1.0, -0.72, -8.0);
       goalFov = aimFov;
       k = 1 - Math.exp(-dt * 5.0); kf = 1 - Math.exp(-dt * 6.0);
     }
     this.camView.pos.lerp(goalPos, k); this.camView.tgt.lerp(goalTgt, k);
     this.camFov = lerp(this.camFov, goalFov, kf);
-    let pos = this.camView.pos.clone(), tgt = this.camView.tgt.clone(), fov = this.camFov;
+    const pos = _bPos.copy(this.camView.pos), tgt = _bTgt.copy(this.camView.tgt); let fov = this.camFov;
     // 0.30 s crossfade into the impact pose
     if (this.impactBlend) {
       const b = this.impactBlend; b.t += dt;
       const e = easeInOut(clamp(b.t / b.dur, 0, 1));
-      pos = b.fromPos.clone().lerp(pos, e); tgt = b.fromTgt.clone().lerp(tgt, e); fov = lerp(b.fromFov, fov, e);
+      pos.copy(b.fromPos).lerp(this.camView.pos, e); tgt.copy(b.fromTgt).lerp(this.camView.tgt, e); fov = lerp(b.fromFov, fov, e);
       if (b.t >= b.dur) this.impactBlend = null;
     }
     // ---- 3D monitor zoom: 0.70 s in (easeInOutCubic) → hold → 0.65 s out (easeOutCubic) ----
@@ -1638,14 +1684,14 @@ export class BowlingGame {
       const m = this._monitorCamPose();
       if (z.phase === 'in') {
         const e = easeInOutCubic(clamp(z.t / inDur, 0, 1));
-        pos = z.fromPos.clone().lerp(m.pos, e); tgt = z.fromTgt.clone().lerp(m.tgt, e); fov = lerp(z.fromFov, m.fov, e);
+        pos.copy(z.fromPos).lerp(m.pos, e); tgt.copy(z.fromTgt).lerp(m.tgt, e); fov = lerp(z.fromFov, m.fov, e);
         if (z.t >= inDur) { z.phase = 'hold'; z.t = 0; }
       } else if (z.phase === 'hold') {
-        pos = m.pos.clone(); tgt = m.tgt.clone(); fov = m.fov;
+        pos.copy(m.pos); tgt.copy(m.tgt); fov = m.fov;
         if (z.t >= z.hold) { z.phase = 'out'; z.t = 0; }
       } else {
         const e = easeOutCubic(clamp(z.t / outDur, 0, 1));
-        pos = m.pos.clone().lerp(this.camView.pos, e); tgt = m.tgt.clone().lerp(this.camView.tgt, e); fov = lerp(m.fov, this.camFov, e);
+        pos.copy(m.pos).lerp(this.camView.pos, e); tgt.copy(m.tgt).lerp(this.camView.tgt, e); fov = lerp(m.fov, this.camFov, e);
         if (z.t >= outDur) this.zoom = null;
       }
     }
@@ -1675,12 +1721,12 @@ export class BowlingGame {
           const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(hex).multiplyScalar(k), side: THREE.DoubleSide }));
           m.position.set(pos[0], pos[1], pos[2]); if (rot) m.rotation.set(rot[0], rot[1], rot[2]); es.add(m);
         };
-        panel(0xffd9a6, 2.4, 1.3, 18, [0, 3.0, -8], [Math.PI / 2, 0, 0]);
-        panel(0xffcf94, 1.4, 0.45, 16, [-1.5, 2.9, -8], [Math.PI / 2, 0, 0]);
-        panel(0xffcf94, 1.4, 0.45, 16, [1.5, 2.9, -8], [Math.PI / 2, 0, 0]);
-        panel(0x36d6ff, 1.5, 0.2, 16, [-2.5, 1.2, -8], [0, Math.PI / 2, 0]);
-        panel(0x36d6ff, 1.5, 0.2, 16, [2.5, 1.2, -8], [0, -Math.PI / 2, 0]);
-        panel(0xffa860, 1.2, 2.4, 0.5, [0, 2.7, 1.8], [Math.PI / 2, 0, 0]);
+        panel(0xffd9a6, 1.15, 1.3, 18, [0, 3.0, -8], [Math.PI / 2, 0, 0]);
+        panel(0xffcf94, 0.75, 0.45, 16, [-1.5, 2.9, -8], [Math.PI / 2, 0, 0]);
+        panel(0xffcf94, 0.75, 0.45, 16, [1.5, 2.9, -8], [Math.PI / 2, 0, 0]);
+        panel(0x36d6ff, 0.9, 0.2, 16, [-2.5, 1.2, -8], [0, Math.PI / 2, 0]);
+        panel(0x36d6ff, 0.9, 0.2, 16, [2.5, 1.2, -8], [0, -Math.PI / 2, 0]);
+        panel(0xffa860, 0.7, 2.4, 0.5, [0, 2.7, 1.8], [Math.PI / 2, 0, 0]);
         const rt = pmrem.fromScene(es, 0.035);
         this.moodyEnv = rt.texture;
         this.scene.environment = this.moodyEnv; this.scene.environmentIntensity = 0.55;
@@ -1736,8 +1782,8 @@ export class BowlingGame {
         strip2.position.set(sx * 3.47, 1.02, -2.2); strip2.rotation.y = strip.rotation.y;
         this.scene.add(strip2);
       }
-      // tidy the decorative balls on each return into ONE clean row (no overlap, no blocking the lane view)
-      const rets = [-0.977, 0.937, 2.852];
+      // tidy the decorative balls on each return into ONE clean row (v1.5: follows the shrunk / outward stands)
+      const rets = BR_WORLD_X.slice();
       const buckets = [[], [], []];
       for (let i = 0; i <= 29; i++) {
         const o = this.club.getObjectByName(i === 0 ? 'Bowling_ball' : 'Bowling_ball' + String(i).padStart(3, '0'));
@@ -1749,8 +1795,9 @@ export class BowlingGame {
       buckets.forEach((arr, bi) => {
         arr.sort((a, b) => a.position.z - b.position.z);
         arr.forEach((o, i) => {
-          o.position.set(rets[bi], 0.292, 0.13 + i * 0.163);
-          o.scale.setScalar(0.86);
+          const z0 = 0.13 + i * 0.163;
+          o.position.set(rets[bi], 0.292 * BR_SY, BR_ZC + (z0 - BR_ZC) * BR_SZ);
+          o.scale.setScalar(0.86 * BR_SX);
         });
       });
     } catch (e) { console.warn('[bowling] side dressing skipped', e); }
@@ -1794,7 +1841,7 @@ export class BowlingGame {
     })();
     const laneMat = new THREE.MeshPhysicalMaterial({
       map: woodTex, roughnessMap: roughTex, roughness: 1.0, metalness: 0.0,
-      clearcoat: 1.0, clearcoatRoughness: 0.08, envMap: this.moodyEnv || null, envMapIntensity: 0.85,
+      clearcoat: 0.45, clearcoatRoughness: 0.42, envMap: this.moodyEnv || null, envMapIntensity: 0.22,
       color: 0xffffff,
     });
     this.laneOverlayMat = laneMat;
@@ -1807,12 +1854,15 @@ export class BowlingGame {
       m.rotation.x = -Math.PI / 2; m.position.set(cx, 0.0035, ZC); m.receiveShadow = true; m.renderOrder = 1;
       this.scene.add(m); this.amberLanes.push(m);
     }
-    // v1.4: regulation range markings — red foul line, approach dots (1.85 m), 7 targeting arrows (4.6 m)
+    // v1.4: regulation range markings — approach dots (1.85 m), 7 targeting arrows (4.6 m)
+    // v1.5 FIX: the canvas row→z map was mirrored (zToY = (z / -6.2) * H), so the red foul line drawn for
+    // z = -0.03 landed on the far EDGE of the decal at z ≈ -6.2 m — the red line across the middle of every lane.
+    // The row map is now y = ((z + 6.2) / 6.2) * H (canvas bottom = foul line, top = 6.2 m down the lane) and the
+    // red foul line is removed from the lane decal altogether.
     const decalTex = canvasTex(512, 2048, (ctx, W, H) => {
       ctx.clearRect(0, 0, W, H);
-      const zToY = (z) => (z / -6.2) * H;
+      const zToY = (z) => ((z + 6.2) / 6.2) * H;
       const xToU = (x) => ((x + LANE.width / 2) / LANE.width) * W;
-      ctx.fillStyle = '#c9341f'; ctx.fillRect(0, zToY(-0.03) - 7, W, 14);
       ctx.fillStyle = 'rgba(32,15,5,0.92)';
       for (const x of [-0.38, -0.25, -0.13, 0, 0.13, 0.25, 0.38]) { ctx.beginPath(); ctx.arc(xToU(x), zToY(-1.85), 8, 0, Math.PI * 2); ctx.fill(); }
       for (const x of [-0.46, -0.31, -0.155, 0, 0.155, 0.31, 0.46]) {
@@ -1831,7 +1881,7 @@ export class BowlingGame {
     // warm amber approach floor (foul line → ball return) so the bowler stands on oiled maple too
     try {
       const appMap = woodTex.clone(); appMap.needsUpdate = true; appMap.wrapS = appMap.wrapT = THREE.RepeatWrapping; appMap.repeat.set(14, 1.4);
-      const appMat = new THREE.MeshPhysicalMaterial({ map: appMap, color: 0xd8b98c, roughness: 0.22, metalness: 0.0, clearcoat: 0.6, clearcoatRoughness: 0.14, envMap: this.moodyEnv || null, envMapIntensity: 0.65 });
+      const appMat = new THREE.MeshPhysicalMaterial({ map: appMap, color: 0xd8b98c, roughness: 0.52, metalness: 0.0, clearcoat: 0.2, clearcoatRoughness: 0.4, envMap: this.moodyEnv || null, envMapIntensity: 0.2 });
       const ap = new THREE.Mesh(new THREE.PlaneGeometry(7.75, 1.88), appMat);
       ap.rotation.x = -Math.PI / 2; ap.position.set(0.94, 0.0032, 0.95); ap.receiveShadow = true; ap.renderOrder = 1;
       this.scene.add(ap);
@@ -1882,10 +1932,10 @@ export class BowlingGame {
       const h = this.pinHome[id]; s.position.set(h.x, 0.008, h.z); s.visible = false;
       this.scene.add(s); this.pinShadows[id] = s;
     }
-    // ball-return base AO (3 returns at x ≈ -0.98 / 0.94 / 2.85, z 0.03..1.71)
-    for (const rx of [-0.977, 0.937, 2.852]) {
-      const s = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 2.15), aoMat(0.8));
-      s.rotation.x = -Math.PI / 2; s.position.set(rx, 0.009, 0.87); s.renderOrder = 2;
+    // ball-return base AO (3 returns, v1.5 follows the shrunk / outward stands)
+    for (const rx of BR_WORLD_X) {
+      const s = new THREE.Mesh(new THREE.PlaneGeometry(0.95 * BR_SX, 2.15 * BR_SZ), aoMat(0.8));
+      s.rotation.x = -Math.PI / 2; s.position.set(rx, 0.009, BR_ZC); s.renderOrder = 2;
       this.scene.add(s);
     }
   }
@@ -1910,26 +1960,29 @@ export class BowlingGame {
 
   /** Render the bowling stage through the bloom composer (falls back to a plain render on any error). */
   render(renderer) {
-    if (this.composer && !this.bloomBroken) {
+    // v1.5: '그래픽 낮음' turns the bloom pass OFF instantly — the plain renderer keeps ACESFilmic tone mapping
+    // and the same exposure / colour balance, so only the glow is dropped (no colour shift).
+    if (this.composer && this.gfxHigh !== false && !this.bloomBroken) {
       try { this.composer.render(); return; }
       catch (e) { console.warn('[bowling] composer render failed — fallback', e); this.bloomBroken = true; }
     }
     renderer.render(this.scene, this.camera);
   }
 
-  /** v1.4 — dotted brass/ivory predicted hook-curve guide on the lane (0 → ~10 m ahead). */
+  /** v1.4 — dotted brass/ivory predicted hook-curve guide on the lane (0 → ~10 m ahead).
+   *  v1.5: bigger, brighter dots with a gold additive halo + stronger curvature so the bend is obvious at a glance. */
   _buildGuide() {
     const g = new THREE.Group(); g.visible = false;
-    const dotGeo = new THREE.CircleGeometry(0.019, 12);
-    const glowGeo = new THREE.CircleGeometry(0.04, 12);
+    const dotGeo = new THREE.CircleGeometry(0.030, 16);
+    const glowGeo = new THREE.CircleGeometry(0.066, 16);
     this._guideDots = [];
-    const N = 30;
+    const N = 28;
     for (let i = 0; i < N; i++) {
-      const mat = new THREE.MeshBasicMaterial({ color: 0xffe9c4, transparent: true, opacity: 0.7, depthWrite: false, toneMapped: false });
-      const d = new THREE.Mesh(dotGeo, mat); d.rotation.x = -Math.PI / 2; d.renderOrder = 5;
+      const mat = new THREE.MeshBasicMaterial({ color: 0xfff4d8, transparent: true, opacity: 0.95, depthWrite: false, toneMapped: false });
+      const d = new THREE.Mesh(dotGeo, mat); d.rotation.x = -Math.PI / 2; d.renderOrder = 7; d.frustumCulled = false;
       g.add(d);
-      const gm = new THREE.MeshBasicMaterial({ color: 0xd4a259, transparent: true, opacity: 0.16, depthWrite: false, toneMapped: false });
-      const gl = new THREE.Mesh(glowGeo, gm); gl.rotation.x = -Math.PI / 2; gl.renderOrder = 4;
+      const gm = new THREE.MeshBasicMaterial({ color: 0xffbf52, transparent: true, opacity: 0.32, depthWrite: false, toneMapped: false, blending: THREE.AdditiveBlending });
+      const gl = new THREE.Mesh(glowGeo, gm); gl.rotation.x = -Math.PI / 2; gl.renderOrder = 6; gl.frustumCulled = false;
       g.add(gl);
       this._guideDots.push({ d, gl, mat, gm });
     }
@@ -1943,30 +1996,52 @@ export class BowlingGame {
     g.visible = visible;
     if (!visible) return;
     // path: x(z) = x0 + ½·a·t², t = (z0 − z)/v, lateral accel a = −spin·K (matches the physics hook direction: +spin curls left)
-    const x0 = this.aim.x, z0 = this.aim.z - 0.12, v = Math.max(2, ballSpeed(this.aim.power));
+    const x0 = this.aim.x, z0 = this.aim.z - 0.14, v = Math.max(2, ballSpeed(this.aim.power));
     const spin = this.aim.spin || 0;
-    const K = 0.60;
+    const K = 0.95;   // v1.5: stronger visible bend for the same spin dial value
     const a = -spin * K;
-    const zEnd = Math.max(z0 - 10.5, -10.6);
+    const zEnd = Math.max(z0 - 12.0, -12.2);
     const n = this._guideDots.length;
     for (let i = 0; i < n; i++) {
       const k = (i + 1) / n;
       const z = z0 + (zEnd - z0) * k;
       const t = (z0 - z) / v;
       const x = clamp(x0 + 0.5 * a * t * t, -LANE.halfWidth + 0.05, LANE.halfWidth - 0.05);
-      const fade = Math.pow(1 - k, 0.55);
+      const fade = Math.pow(1 - k, 0.5);
       const o = this._guideDots[i];
-      o.d.position.set(x, 0.012, z); o.gl.position.set(x, 0.011, z);
-      const sc = 0.72 + 0.5 * fade;
+      o.d.position.set(x, 0.016, z); o.gl.position.set(x, 0.015, z);
+      const sc = 0.60 + 0.60 * fade;
       o.d.scale.setScalar(sc); o.gl.scale.setScalar(sc);
-      o.mat.opacity = 0.30 + 0.5 * fade;
-      o.gm.opacity = 0.10 + 0.16 * fade;
+      o.mat.opacity = 0.52 + 0.44 * fade;
+      o.gm.opacity = 0.20 + 0.26 * fade;
     }
   }
 
   /** v1.4 — gold light flash on the pin deck for strike / spare (plus coin floating badge handled in main). */
   triggerDeckFlash(strength = 1) {
     this.deckFlash = Math.min(1.4, strength);
+  }
+
+  /** v1.5 graphics quality (높음/낮음) — instant, no reload. */
+  setGfxQuality(high) {
+    this.gfxHigh = !!high;
+    if (this.bloomPass) this.bloomPass.enabled = this.gfxHigh;
+    const sz = this.gfxHigh ? (this.app.isMobile ? 1024 : 2048) : 1024;
+    if (this.keyDir && this.keyDir.shadow && this.keyDir.shadow.mapSize.x !== sz) {
+      this.keyDir.shadow.mapSize.set(sz, sz);
+      if (this.keyDir.shadow.map) { try { this.keyDir.shadow.map.dispose(); } catch (_) {} this.keyDir.shadow.map = null; }
+      this.keyDir.shadow.needsUpdate = true;
+    }
+    const aniso = this.gfxHigh ? Math.min(8, this.app.maxAniso || 8) : 2;
+    try {
+      this.scene.traverse((o) => {
+        if (!o.isMesh || !o.material) return;
+        const ms = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of ms) for (const k of ['map', 'normalMap', 'roughnessMap', 'emissiveMap', 'bumpMap']) {
+          if (m[k] && 'anisotropy' in m[k]) m[k].anisotropy = aniso;
+        }
+      });
+    } catch (_) {}
   }
 
   resize(w, h) {

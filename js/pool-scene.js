@@ -23,6 +23,9 @@ export const POCKET_TABLE = makePocketTable({
 export const CAROM_TABLE = makeCaromTable({ hx: 0.71, hz: 1.42, r: R_CAROM, jawR: 0.025 });
 
 const TAU = Math.PI * 2;
+// v1.5 — module-scope scratch vectors for the per-frame camera (no GC churn)
+const _UP = new THREE.Vector3(0, 1, 0);
+const _pv1 = new THREE.Vector3(), _pv2 = new THREE.Vector3(), _pv3 = new THREE.Vector3(), _pv4 = new THREE.Vector3(), _pv5 = new THREE.Vector3();
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
 
@@ -151,6 +154,9 @@ export class PoolGame {
     const R = this.app.renderer;
     this.scene.environment = this.app.envMap;
     this.scene.background = this.app.envMap;
+    this._envBg = this.scene.background;
+    this._topBg = new THREE.Color(0x120f0c);   // v1.5: seam-free solid backdrop for the straight-down TOP view
+    this._topBgActive = false;
     this.scene.backgroundBlurriness = 0.0;
     this.scene.environmentIntensity = 0.55;
     this.scene.backgroundIntensity = 0.45;   // v1.4: dimmer hall so the warm pool-table light carries the scene
@@ -193,7 +199,7 @@ export class PoolGame {
       sp.position.set(0.0, FELT_Y + 1.06, z);
       sp.target.position.set(0, FELT_Y, z);
       sp.castShadow = z === 0;
-      if (z === 0) { sp.shadow.mapSize.set(1024, 1024); sp.shadow.bias = -0.0008; sp.shadow.camera.near = 0.2; sp.shadow.camera.far = 3.5; sp.shadow.radius = 3; }
+      if (z === 0) { const sz = this.app.gfxLow ? 1024 : (this.app.isMobile ? 1024 : 2048); sp.shadow.mapSize.set(sz, sz); sp.shadow.bias = -0.0008; sp.shadow.normalBias = 0.012; sp.shadow.camera.near = 0.2; sp.shadow.camera.far = 3.5; sp.shadow.radius = 3; }
       this.scene.add(sp); this.scene.add(sp.target);
       this.spotLights.push(sp);
     }
@@ -490,20 +496,25 @@ export class PoolGame {
     aoStripTex.wrapS = aoStripTex.wrapT = THREE.ClampToEdgeWrapping;
     const aoMat = () => new THREE.MeshBasicMaterial({ map: aoStripTex, transparent: true, depthWrite: false, toneMapped: false, opacity: 0.9 });
     const stripW = 0.085;
-    // build the 4 AO strips with correct UV orientation (dark edge facing the cushion)
-    const mkEdge = (len, px, pz, alongX, flip) => {
-      const geo = new THREE.PlaneGeometry(alongX ? len : stripW, alongX ? stripW : len);
-      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: aoStripTex.clone(), transparent: true, depthWrite: false, toneMapped: false, opacity: 0.9 }));
-      m.material.map.needsUpdate = true;
-      m.rotation.x = -Math.PI / 2;
-      if (alongX) { m.rotation.z = 0; if (flip) m.scale.y = -1; if (!flip) m.rotation.z = Math.PI; }
-      else { m.rotation.z = Math.PI / 2; if (flip) m.scale.y = -1; }
+    // build the 4 AO strips: PlaneGeometry(stripW, len) → local x = ACROSS the strip (u: dark at the cushion nose,
+    // transparent toward the felt centre) and local y = ALONG the cushion. Flattened with rotation.x = -π/2, then
+    // rotation.z turns the "across" axis so u=0 hugs the cushion:
+    //   rotZ 0 → +x (left cushion) · π → -x (right) · -π/2 → +z (far) · +π/2 → -z (near)
+    // v1.5 FIX (black band): the v1.4 branch for without-alongX rotated the strip a further 90° (rotation.z = π/2)
+    // and kept PlaneGeometry(stripW, 2.29), so the two side strips lay 2.29 m long along X across the middle of
+    // the table and out into the air (the black band across the side pockets). Now every strip is laid along its
+    // own cushion edge, exactly stripW (8.5 cm) deep, inside the table.
+    const mkEdge = (len, px, pz, rotZ) => {
+      const geo = new THREE.PlaneGeometry(stripW, len);
+      const map = aoStripTex.clone(); map.needsUpdate = true;
+      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map, transparent: true, depthWrite: false, toneMapped: false, opacity: 0.9 }));
+      m.rotation.x = -Math.PI / 2; m.rotation.z = rotZ;
       m.position.set(px, FELT_Y + 0.0022, pz); m.renderOrder = 2; g.add(m);
     };
-    mkEdge(T.hz * 2, -T.hx + stripW / 2, 0, false, false);
-    mkEdge(T.hz * 2, T.hx - stripW / 2, 0, false, true);
-    mkEdge(T.hx * 2, 0, -T.hz + stripW / 2, true, false);
-    mkEdge(T.hx * 2, 0, T.hz - stripW / 2, true, true);
+    mkEdge(T.hz * 2, -T.hx + stripW / 2, 0, 0);
+    mkEdge(T.hz * 2, T.hx - stripW / 2, 0, Math.PI);
+    mkEdge(T.hx * 2, 0, -T.hz + stripW / 2, -Math.PI / 2);
+    mkEdge(T.hx * 2, 0, T.hz - stripW / 2, Math.PI / 2);
     // pocket-jaw AO discs (soft dark halos around each pocket mouth)
     const aoCircle = makeCanvasTex(96, 96, (x, w, h) => {
       const gr = x.createRadialGradient(w / 2, h / 2, w * 0.22, w / 2, h / 2, w * 0.5);
@@ -523,12 +534,19 @@ export class PoolGame {
       // deep dark mouth
       const throat = new THREE.Mesh(new THREE.CircleGeometry(pk.R * 0.86, 28), throatMat);
       throat.rotation.x = -Math.PI / 2; throat.position.set(pk.x * 0.965, FELT_Y + 0.002, pk.z * 0.965); throat.renderOrder = 2; g.add(throat);
-      // leather rim
+      // leather rim + slim brass inner trim — v1.5: FLUSH inside the pocket mouth at felt height.
+      // v1.4 placed them at FELT_Y + 0.03 / +0.04 with the full 0.09 m radius: above the cushion nose they read as
+      // floating gold rings on the side pockets and, from the low rail camera, as a bowl sticking out of the corner
+      // rail. Measured GLB rail/cushion top = FELT_Y + 0.0539; the rim + ring now fit the mouth (scale 0.62 corner /
+      // 0.84 side) with their tops below the cushion top, hugging the pocket opening.
+      const big = pk.R > 0.06;
       const rim = new THREE.Mesh(new THREE.TorusGeometry(pk.R * 0.95, Math.min(0.014, pk.R * 0.16), 12, 36), leatherMat);
-      rim.rotation.x = Math.PI / 2; rim.position.set(pk.x * 0.96, FELT_Y + 0.03, pk.z * 0.96); g.add(rim);
+      rim.rotation.x = Math.PI / 2; rim.position.set(pk.x * 0.96, FELT_Y + 0.004, pk.z * 0.96);
+      const rimS = big ? 0.62 : 0.84; rim.scale.set(rimS, rimS, 1); g.add(rim);
       // slim brass inner trim
       const ring = new THREE.Mesh(new THREE.TorusGeometry(pk.R * 0.86, 0.0065, 10, 34), metalMat);
-      ring.rotation.x = Math.PI / 2; ring.position.set(pk.x * 0.965, FELT_Y + 0.04, pk.z * 0.965); g.add(ring);
+      ring.rotation.x = Math.PI / 2; ring.position.set(pk.x * 0.965, FELT_Y + 0.006, pk.z * 0.965);
+      const ringS = big ? 0.60 : 0.72; ring.scale.set(ringS, ringS, 1); g.add(ring);
     }
     // 4) ball contact AO decals (one per ball, created/removed with the ball meshes)
     const aoGrad = makeCanvasTex(64, 64, (x, w, h) => {
@@ -552,6 +570,7 @@ export class PoolGame {
   /** Soft 3D spark / glow burst on the felt or at a pocket mouth. */
   _burst(x, z, color = 0xffd27a, n = 26, power = 1) {
     try {
+      if (this.app && this.app.gfxLow) n = Math.max(6, Math.round(n * 0.45));   // v1.5 low graphics: light particles
       const posArr = new Float32Array(n * 3), vel = [];
       for (let i = 0; i < n; i++) {
         posArr[i * 3] = x; posArr[i * 3 + 1] = FELT_Y + 0.03; posArr[i * 3 + 2] = z;
@@ -832,10 +851,24 @@ export class PoolGame {
 
   _updateGuideMeshes() {
     const g = this.guide;
-    const showGuides = this.state === 'aim' && !this.rules.isAI() && !this.ballInHand && this.myTurn() && !this.hard && this.cameraMode !== 'top';
+    // v1.5: guides are shown in EVERY camera mode including the straight-down TOP view (v1.4 had
+    // && this.cameraMode !== 'top' here, which silently hid the aim guide in top view).
+    const showGuides = this.state === 'aim' && !this.rules.isAI() && !this.ballInHand && this.myTurn() && !this.hard;
     this.guideGroup.visible = showGuides && !!g;
     if (!showGuides || !g) return;
     const y = FELT_Y + 0.005;
+    // v1.5 close-ball guard: when the object ball is nearly touching the cue ball (the contact point / ghost ball
+    // centre sits within ~2.5 r of the cue ball), the full-size ghost ball used to overlap the cue ball itself.
+    // Fade the ghost + short cue segment out in that case and keep the object-ball prediction line.
+    let ghostHidden = false;
+    if (g.objInfo) {
+      const cue = this.physics.getBall(this.rules.activeCueId());
+      if (cue && cue.active) {
+        const d = Math.hypot(g.objInfo.ghostX - cue.x, g.objInfo.ghostZ - cue.z);
+        ghostHidden = d < this.r * 2.5;
+        if (g.cueAfter !== undefined && d < this.r * 2.08) g.cueAfter = null;   // no room for an after-contact path
+      }
+    }
     const ribbon = (mesh, pts, width) => {
       if (!pts || pts.length < 2) { mesh.visible = false; return; }
       const a = pts[0], b = pts[pts.length - 1];
@@ -852,11 +885,14 @@ export class PoolGame {
     ribbon(this.guideGlow, g.pts, 0.050);
     ribbon(this.guideCue, g.pts, 0.0075);
     ribbon(this.guideCueAfter, g.cueAfter, 0.0055);
+    if (ghostHidden) { this.guideGlow.visible = false; this.guideCue.visible = false; this.guideCueAfter.visible = false; }
     if (g.objLine) {
       const L = g.objLine.len || 0.4;
       ribbon(this.guideObj, [[g.objLine.x0, g.objLine.z0], [g.objLine.x0 + g.objLine.dx * L, g.objLine.z0 + g.objLine.dz * L]], 0.0075);
     } else this.guideObj.visible = false;
-    if (g.objInfo) {
+    if (ghostHidden) {
+      this.ghost.visible = false;
+    } else if (g.objInfo) {
       this.ghost.visible = true;
       this.ghost.position.set(g.objInfo.ghostX, FELT_Y + 0.008, g.objInfo.ghostZ);
       this.ghost.scale.setScalar(this.r * 1.06);
@@ -1365,6 +1401,7 @@ export class PoolGame {
   }
 
   _homeCamera(instant) {
+    if (this._topBgActive) { this.scene.background = this._bgBeforeTop || this._envBg; this._topBgActive = false; }
     const cam = this.camera;
     const w = this.app.width || innerWidth, h = this.app.height || innerHeight;
     const portrait = w < h;
@@ -1375,12 +1412,12 @@ export class PoolGame {
     const az = 0.58 + Math.sin(t * 0.085) * 0.66;
     const el = 0.44 + Math.sin(t * 0.06) * 0.05;
     const dist = (portrait ? 4.55 : 3.30) + Math.sin(t * 0.05) * (portrait ? 0.22 : 0.14);
-    const subj = new THREE.Vector3(0, FELT_Y + 0.06, 0);
-    const pos = new THREE.Vector3(Math.sin(az) * Math.cos(el) * dist, FELT_Y + 0.30 + Math.sin(el) * dist, Math.cos(az) * Math.cos(el) * dist);
-    const dir = subj.clone().sub(pos).normalize();
-    const right = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 1, 0)).normalize();
+    const subj = _pv1.set(0, FELT_Y + 0.06, 0);
+    const pos = _pv2.set(Math.sin(az) * Math.cos(el) * dist, FELT_Y + 0.30 + Math.sin(el) * dist, Math.cos(az) * Math.cos(el) * dist);
+    const dir = _pv3.copy(subj).sub(pos).normalize();
+    const right = _pv4.crossVectors(dir, _UP).normalize();
     const shift = portrait ? 0 : 0.66;
-    const tgt = subj.clone().addScaledVector(right, -shift);
+    const tgt = _pv5.copy(subj).addScaledVector(right, -shift);
     cam.position.copy(pos); cam.lookAt(tgt);
     if (instant) { this.camView.pos.copy(pos); this.camView.tgt.copy(tgt); }
   }
@@ -1497,21 +1534,29 @@ export class PoolGame {
     const T = this.table;
     if (this.state === 'home') return;
     if (this.cameraMode === 'top') {
+      // v1.5 — true 90° straight-down top view: camera exactly above the table centre, up vector aligned so the
+      // table's long axis runs across the screen (landscape: horizontal · portrait: vertical) and the whole table
+      // fills the view with an even margin. The HDRI env background (equirect wrap seam through the nadir) is
+      // swapped for a solid dark backdrop in top view so no vertical seam line shows behind the table.
+      if (!this._topBgActive) { this._bgBeforeTop = this.scene.background; this._topBgActive = true; }
+      if (this.scene.background !== this._topBg) this.scene.background = this._topBg;
       const w = this.app.width, h = this.app.height;
       const landscape = w >= h;
-      const halfLen = T.hz + 0.28, halfWid = T.hx + 0.35;
+      const halfLen = T.hz + 0.16, halfWid = T.hx + 0.16;
       const fovV = (this.baseFov || 44) * Math.PI / 180;
       const aspect = w / h;
-      const fitH = (landscape ? halfWid : halfLen) / Math.tan(fovV / 2) + 0.15;
-      const fitW = (landscape ? halfLen : halfWid) / (Math.tan(fovV / 2) * aspect) + 0.15;
+      const fitH = (landscape ? halfWid : halfLen) / Math.tan(fovV / 2) + 0.12;
+      const fitW = (landscape ? halfLen : halfWid) / (Math.tan(fovV / 2) * aspect) + 0.12;
       const height = Math.max(fitH, fitW, 1.2);
       if (cam.fov !== this.baseFov) { cam.fov = this.baseFov; cam.updateProjectionMatrix(); }
-      cam.position.set(0, FELT_Y + height, 0.0001);
+      cam.position.set(0, FELT_Y + height, 0.00001);
       if (landscape) cam.up.set(-1, 0, 0); else cam.up.set(0, 0, -1);
       cam.lookAt(0, FELT_Y, 0);
+      cam.updateMatrixWorld();
       cam.up.set(0, 1, 0);
       return;
     }
+    if (this._topBgActive) { this.scene.background = this._bgBeforeTop || this._envBg; this._topBgActive = false; }
     cam.up.set(0, 1, 0);
 
     // ---------- v1.2 shot camera: recoil → 3/4 track → hold → return ----------
@@ -1577,7 +1622,7 @@ export class PoolGame {
 
     if (Math.abs(cam.fov - this.baseFov) > 0.01) { cam.fov = this.baseFov; cam.updateProjectionMatrix(); }
     // 3D views: 'low' = chin-on-cue AIM_LOW, 'high' = 3/4 view
-    let goalPos, goalTgt;
+    const goalPos = _pv1, goalTgt = _pv2;
     const cue = this.physics.getBall(this.rules.activeCueId()) || this.physics.getBall(0);
     const dirX = Math.cos(this.aim), dirZ = Math.sin(this.aim);
     if (cue && cue.active) {
@@ -1585,23 +1630,41 @@ export class PoolGame {
         const az = this.aim + (this.orbitAzUser ?? 0);
         const dist = (this.kind === 'carom' ? 1.02 : 0.92) * (this.portrait ? 1.22 : 1);
         const hgt = (this.kind === 'carom' ? 0.40 : 0.34) * (this.portrait ? 1.08 : 1);
-        goalPos = new THREE.Vector3(cue.x - Math.cos(az) * dist, FELT_Y + this.r + hgt, cue.z - Math.sin(az) * dist);
-        goalTgt = new THREE.Vector3(cue.x + dirX * 1.30, FELT_Y + 0.05, cue.z + dirZ * 1.30);
+        goalPos.set(cue.x - Math.cos(az) * dist, FELT_Y + this.r + hgt, cue.z - Math.sin(az) * dist);
+        goalTgt.set(cue.x + dirX * 1.30, FELT_Y + 0.05, cue.z + dirZ * 1.30);
       } else {
         const az = this.aim + 0.62 + (this.orbitAzUser ?? 0);
         const el = clamp(0.64 + (this.orbitElUser ?? 0), 0.3, 1.2);
         const dist = (this.kind === 'carom' ? 2.55 : 2.05) * (this.portrait ? 1.36 : 1);
-        goalPos = new THREE.Vector3(cue.x - Math.cos(az) * Math.cos(el) * dist, FELT_Y + Math.sin(el) * dist, cue.z - Math.sin(az) * Math.cos(el) * dist);
-        goalTgt = new THREE.Vector3(cue.x + dirX * 0.55, FELT_Y + 0.05, cue.z + dirZ * 0.55);
+        goalPos.set(cue.x - Math.cos(az) * Math.cos(el) * dist, FELT_Y + Math.sin(el) * dist, cue.z - Math.sin(az) * Math.cos(el) * dist);
+        goalTgt.set(cue.x + dirX * 0.55, FELT_Y + 0.05, cue.z + dirZ * 0.55);
       }
     } else {
-      goalPos = this.camView.pos.clone(); goalTgt = this.camView.tgt.clone();
+      goalPos.copy(this.camView.pos); goalTgt.copy(this.camView.tgt);
     }
     const k = 1 - Math.exp(-dt * 8.0);
     this.camView.pos.lerp(goalPos, k);
     this.camView.tgt.lerp(goalTgt, k);
     cam.position.copy(this.camView.pos);
     cam.lookAt(this.camView.tgt);
+  }
+
+  /** v1.5 graphics quality (높음/낮음) — applied instantly without reload. */
+  setGfxQuality(high) {
+    this.gfxHigh = !!high;
+    const size = this.gfxHigh ? (this.app.isMobile ? 1024 : 2048) : 1024;
+    for (const sp of this.spotLights || []) {
+      if (!sp.castShadow || !sp.shadow) continue;
+      if (sp.shadow.mapSize.x !== size) {
+        sp.shadow.mapSize.set(size, size);
+        if (sp.shadow.map) { try { sp.shadow.map.dispose(); } catch (_) {} sp.shadow.map = null; }
+        sp.shadow.needsUpdate = true;
+      }
+    }
+    const aniso = this.gfxHigh ? Math.min(8, this.app.maxAniso || 8) : 2;
+    try { for (const k in (this.app.textures || {})) { const t = this.app.textures[k]; if (t && 'anisotropy' in t) { t.anisotropy = aniso; t.needsUpdate = true; } } } catch (_) {}
+    try { for (const id in (this.templates || {})) { const m = this.templates[id].material; if (m && m.map) m.map.anisotropy = aniso; } } catch (_) {}
+    try { if (this.poolClothMat && this.poolClothMat.map) this.poolClothMat.map.anisotropy = aniso; } catch (_) {}
   }
 
   resize(w, h, dpr) {

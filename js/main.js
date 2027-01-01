@@ -13,6 +13,7 @@ import { POOL_MODES } from './pool-rules.js';
 import * as Net from './net.js';
 import { store as accountStore } from './account.js';
 import { initAccountUI, refreshAccountUI } from './account-ui.js';
+import { initAdmin } from './admin.js?v=1.5';
 
 const $ = (id) => document.getElementById(id);
 const show = (el) => el && el.classList.remove('hidden');
@@ -28,6 +29,7 @@ const app = {
 window.__app = app; // QA probes
 
 let canvas, pool, bowling, hub, rapierMod = null;
+let adminMod = null;
 let stage = 'hub';            // which 3D stage is rendered: 'hub' | 'pool' | 'bowl'
 let screen = 'hub';           // ui screen: hub | poolHome | bowlHome | room | poolGame | bowlGame
 let poolOpts = { mode: '8ball', opp: 'ai-medium', target: null, hard: false };
@@ -51,11 +53,211 @@ const net = {
 
 const SCREEN_IDS = { hub: 'home-hub', poolHome: 'home-pool', bowlHome: 'home-bowl', room: 'screen-room', poolGame: 'screen-pool', bowlGame: 'screen-bowling' };
 
+/* ============================== v1.5 — graphics · records · resume · sub-home layers ============================== */
+const GFX_KEY = 'cl_gfx_v15';
+const BEST_KEY = 'cl_best_v15';
+const LAST_KEY = 'cl_last_v15';
+let gfxLow = false;
+const isMobileDevice = () => /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && Math.min(innerWidth, innerHeight) < 820);
+const mobileDevice = isMobileDevice();
+const dprCap = () => (gfxLow ? 1 : (mobileDevice ? 1.5 : 2));
+const POOL_INFO = {
+  '8ball': { name: '8볼', desc: '콜포켓 8볼! 내 그룹(단색·줄무늬) 공을 먼저 다 넣고, 마지막에 8번 공을 지정한 포켓에 넣으면 승리.' },
+  '9ball': { name: '9볼', desc: '가장 낮은 번호의 공부터 맞히고, 9번 공을 넣으면 바로 승리! 브레이크 후 푸시 아웃도 있어요.' },
+  '3cushion': { name: '3쿠션', desc: '흰 수구로 빨강·노랑 공을 맞히기 전에 쿠션을 3번 이상 맞혀야 득점! 목표 점수를 먼저 채우면 승리.' },
+  '4ball': { name: '4구', desc: '두 개의 빨간 공을 모두 맞히면 +1점. 상대 수구를 먼저 맞히거나 헛치면 −1점이에요.' },
+  'practice': { name: '프리 연습', desc: '점수·차례 압박 없이 자유롭게 연습하는 모드. 마음껏 조준하고 쳐 보세요.' },
+};
+const BOWL_INFO = {
+  classic: { name: '10프레임', desc: '10프레임 열 번의 투구로 최고 점수를 노려요. 스트라이크·스페어 보너스까지 USBC 룰 그대로.' },
+  spare: { name: '스페어 챌린지', desc: '5단계 스페어 스플릿 도전! 남은 핀을 2구 안에 모두 쓰러뜨리면 클리어.' },
+  team: { name: '팀전 리그', desc: '2~4팀이 번갈아 투구하는 팀 리그. 한 기기에서 또는 온라인 방으로 함께 겨뤄요.' },
+};
+const POOL_TILE_BG = { '8ball': 'assets/img/tile_pool_8ball.jpg', '9ball': 'assets/img/tile_pool_9ball.jpg', '3cushion': 'assets/img/tile_pool_3cushion.jpg', '4ball': 'assets/img/tile_pool_4ball.jpg', 'practice': 'assets/img/tile_pool_practice.jpg' };
+const BOWL_TILE_BG = { classic: 'assets/img/tile_bowl_10frame.jpg', spare: 'assets/img/tile_bowl_spare.jpg', team: 'assets/img/tile_bowl_team.jpg' };
+
+function readJSON(key, def) { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : def; } catch (_) { return def; } }
+function writeJSON(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch (_) {} }
+
+/* ---- sub-home layer switch (lobby ↔ mode select) + per-mode background cross-fade ---- */
+function setSubLayer(kind, layer) {
+  const el = $(kind === 'pool' ? 'home-pool' : 'home-bowl'); if (!el) return;
+  el.classList.toggle('select', layer === 'select');
+  if (layer === 'select') {
+    const sel = el.querySelector('.tile.selected');
+    setTimeout(() => { try { sel && sel.scrollIntoView({ behavior: 'auto', inline: 'center', block: 'nearest' }); } catch (_) {} }, 40);
+  }
+}
+const bgState = { pool: { cur: '', onA: true }, bowl: { cur: '', onA: true } };
+function setSubBg(kind, url) {
+  const st = bgState[kind]; if (!url || st.cur === url) return; st.cur = url;
+  const a = $(kind + '-bg-a'), b = $(kind + '-bg-b'); if (!a || !b) return;
+  const showEl = st.onA ? b : a, hideEl = st.onA ? a : b; st.onA = !st.onA;
+  showEl.src = url; showEl.classList.add('on'); hideEl.classList.remove('on');
+}
+
+/* ---- personal best records (local per-mode + account stats) ---- */
+function recordBest(info) {
+  if (!lastGame) return;
+  const kind = String(lastGame.kind);
+  if (kind.endsWith('Online')) return;
+  const b = readJSON(BEST_KEY, {});
+  try {
+    if (kind === 'pool') {
+      const m = lastGame.mode, r = pool.rules; if (!r) return;
+      const rec = b['pool_' + m] || { games: 0, wins: 0, high: 0 };
+      if (!r.solo) { rec.games += 1; if (info.winner === 0) rec.wins += 1; }
+      if (m === '3cushion' || m === '4ball') rec.high = Math.max(rec.high || 0, r.scores ? Math.max(0, r.scores[0] | 0) : 0);
+      b['pool_' + m] = rec;
+    } else if (kind === 'bowling') {
+      const r = bowling.rules; if (!r) return;
+      if (r.mode === 'spare') {
+        const rec = b['bowl_spare'] || { best: 0 };
+        const cleared = info.cleared !== undefined ? info.cleared : (r.stageResults ? r.stageResults.filter(Boolean).length : 0);
+        rec.best = Math.max(rec.best || 0, cleared | 0); b['bowl_spare'] = rec;
+      } else {
+        const rec = b['bowl_classic'] || { games: 0, high: 0 };
+        const tot = r.totals ? r.totals() : [];
+        rec.high = Math.max(rec.high || 0, tot[0] || 0); rec.games += (r.games || 1); b['bowl_classic'] = rec;
+      }
+    }
+  } catch (_) {}
+  writeJSON(BEST_KEY, b);
+}
+function poolBestText(mode) {
+  const b = readJSON(BEST_KEY, {});
+  const p = accountStore.profile ? accountStore.profile() : null;
+  const st = p && p.stats ? p.stats.pool : null;
+  if (mode === 'practice') return '자유 연습';
+  const rec = b['pool_' + mode];
+  if (mode === '8ball' || mode === '9ball') {
+    const games = (rec && rec.games) || (st ? st.wins + st.losses : 0) || 0;
+    const wins = (rec && rec.wins) || (st && st.wins) || 0;
+    return games > 0 ? `${games}판 중 ${wins}승` : '아직 기록 없음';
+  }
+  const high = Math.max((rec && rec.high) || 0, (st && st.best) || 0);
+  return high > 0 ? `최고 ${high}점` : '아직 기록 없음';
+}
+function bowlBestText(key) {
+  const b = readJSON(BEST_KEY, {});
+  const p = accountStore.profile ? accountStore.profile() : null;
+  const st = p && p.stats ? p.stats : null;
+  if (key === 'spare') {
+    const best = Math.max((b.bowl_spare && b.bowl_spare.best) || 0, (st && st.spare && st.spare.best) || 0);
+    return best > 0 ? `최고 ${best}단계 클리어` : '아직 기록 없음';
+  }
+  const high = Math.max((b.bowl_classic && b.bowl_classic.high) || 0, (st && st.bowl && st.bowl.high) || 0);
+  return high > 0 ? `최고 ${high}점` : '아직 기록 없음';
+}
+function poolLobbyBestText() {
+  const b = readJSON(BEST_KEY, {});
+  const p = accountStore.profile ? accountStore.profile() : null;
+  const st = p && p.stats ? p.stats.pool : null;
+  const wins = Math.max((b.pool_8ball && b.pool_8ball.wins) || 0, (b.pool_9ball && b.pool_9ball.wins) || 0, (st && st.wins) || 0);
+  const high = Math.max((b.pool_3cushion && b.pool_3cushion.high) || 0, (b.pool_4ball && b.pool_4ball.high) || 0, (st && st.best) || 0);
+  if (!wins && !high) return '아직 기록 없음';
+  return [wins ? `${wins}승` : '', high ? `최고 ${high}점` : ''].filter(Boolean).join(' · ');
+}
+function bowlLobbyBestText() {
+  const b = readJSON(BEST_KEY, {});
+  const p = accountStore.profile ? accountStore.profile() : null;
+  const st = p && p.stats ? p.stats : null;
+  const high = Math.max((b.bowl_classic && b.bowl_classic.high) || 0, (st && st.bowl && st.bowl.high) || 0);
+  const spare = Math.max((b.bowl_spare && b.bowl_spare.best) || 0, (st && st.spare && st.spare.best) || 0);
+  if (!high && !spare) return '아직 기록 없음';
+  return [high ? `최고 ${high}점` : '', spare ? `스페어 ${spare}단계` : ''].filter(Boolean).join(' · ');
+}
+function refreshBestUI() {
+  const pn = $('pool-info-best'); if (pn) pn.textContent = poolBestText(poolOpts.mode);
+  const bk = bowlOpts.mode === 'spare' ? 'spare' : (bowlOpts.format === 'team' ? 'team' : 'classic');
+  const bn = $('bowl-info-best'); if (bn) bn.textContent = bowlBestText(bk);
+  const pl = $('pool-lobby-best'); if (pl) pl.textContent = poolLobbyBestText();
+  const bl = $('bowl-lobby-best'); if (bl) bl.textContent = bowlLobbyBestText();
+}
+
+/* ---- resume (이어하기): remember the last local mode/options ---- */
+function saveResume() {
+  if (poolOpts.opp !== 'online' && screen !== 'bowlGame' && lastGame && lastGame.kind === 'pool') { /* noop */ }
+}
+function rememberPool() {
+  if (poolOpts.opp === 'online') return;
+  const opp = poolOpts.opp === 'solo' ? '혼자' : poolOpts.opp === '2p' ? '2인 대결' : `AI ${poolOpts.opp.replace('ai-', '') === 'easy' ? '쉬움' : poolOpts.opp === 'ai-hard' ? '어려움' : '보통'}`;
+  writeJSON(LAST_KEY, { kind: 'pool', mode: poolOpts.mode, opp: poolOpts.opp, target: poolOpts.target, hard: poolOpts.hard, label: `${(POOL_INFO[poolOpts.mode] || POOL_INFO['8ball']).name} · ${opp}`, at: Date.now() });
+  refreshResumeUI();
+}
+function rememberBowl() {
+  if (bowlOpts.mode === 'classic' && bowlOpts.format === 'team') return;
+  if (bowlOpts.opp === 'online') return;
+  const opp = bowlOpts.mode === 'spare' ? '도전' : bowlOpts.opp === 'solo' ? '혼자' : bowlOpts.opp === '2p' ? '2인 대결' : 'AI 대전';
+  writeJSON(LAST_KEY, { kind: 'bowl', mode: bowlOpts.mode, opp: bowlOpts.opp, games: bowlOpts.games, hard: bowlOpts.hard, label: `${bowlOpts.mode === 'spare' ? '스페어 챌린지' : '10프레임'} · ${opp}`, at: Date.now() });
+  refreshResumeUI();
+}
+function loadResume() { const r = readJSON(LAST_KEY, null); return r && r.kind ? r : null; }
+function refreshResumeUI() {
+  const btn = $('btn-resume'), lbl = $('btn-resume-label'); if (!btn) return;
+  const r = loadResume();
+  btn.classList.toggle('hidden', !r);
+  if (lbl) lbl.textContent = r ? r.label : '';
+}
+function doResume() {
+  const r = loadResume(); if (!r) return;
+  app.audio.unlock();
+  if (r.kind === 'pool') {
+    poolOpts.mode = r.mode || '8ball'; poolOpts.opp = r.opp || 'ai-medium'; poolOpts.target = r.target ?? null; poolOpts.hard = !!r.hard;
+    updatePoolHomeUI();
+    hubZoom('pool', () => startPoolLocal(poolOpts.mode, poolOptionsFromUI(poolOpts.mode, poolOpts.opp)));
+  } else {
+    bowlOpts.mode = r.mode === 'spare' ? 'spare' : 'classic'; bowlOpts.format = 'solo'; bowlOpts.opp = r.opp || 'ai-medium'; bowlOpts.games = r.games || 1; bowlOpts.hard = !!r.hard;
+    updateBowlHomeUI();
+    hubZoom('bowl', () => startBowlingLocal(bowlOpts.mode, bowlOptionsFromUI(bowlOpts.mode, bowlOpts.mode === 'spare' ? 'solo' : bowlOpts.opp, bowlOpts.games)));
+  }
+}
+
+/* ---- zoom-in transition (hub panel dives into the table / lane) ---- */
+let hubZooming = false;
+function hubZoom(kind, next) {
+  if (hubZooming) return; hubZooming = true;
+  const hubEl = $('home-hub');
+  const panel = $(kind === 'pool' ? 'btn-pool' : 'btn-bowl');
+  if (panel) { panel.style.transformOrigin = '50% 52%'; panel.classList.add('zoom-target'); }
+  if (hubEl) hubEl.classList.add('zooming');
+  setTimeout(() => {
+    try { next(); } finally {
+      setTimeout(() => {
+        if (hubEl) hubEl.classList.remove('zooming');
+        if (panel) panel.classList.remove('zoom-target');
+        hubZooming = false;
+      }, 80);
+    }
+  }, 360);
+}
+
+/* ---- graphics quality toggle (높음/낮음) — instant, no reload ---- */
+function updateGfxLabels() {
+  document.querySelectorAll('.js-gfx-label').forEach((el) => {
+    const hud = el.closest('.hud-gfx');
+    el.textContent = hud ? (gfxLow ? '낮음' : '높음') : (gfxLow ? '그래픽 낮음' : '그래픽 높음');
+  });
+}
+function applyGfx(low, persist = true) {
+  gfxLow = !!low; app.gfxLow = gfxLow;
+  if (persist) { try { localStorage.setItem(GFX_KEY, gfxLow ? 'low' : 'high'); } catch (_) {} }
+  const r = app.renderer;
+  if (r) { r.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap())); r.setSize(innerWidth, innerHeight, false); }
+  try { if (pool && pool.setGfxQuality) pool.setGfxQuality(!gfxLow); } catch (_) {}
+  try { if (bowling && bowling.setGfxQuality) bowling.setGfxQuality(!gfxLow); } catch (_) {}
+  updateGfxLabels();
+}
+function toggleGfx() { applyGfx(!gfxLow); try { app.audio.unlock(); app.audio.play('ui_select'); } catch (_) {} toast(gfxLow ? '그래픽 낮음 — 발열·배터리 절약' : '그래픽 높음 — 선명한 화질', 1800); }
+
 /* ------------------------------ boot ------------------------------ */
 async function boot() {
   canvas = $('stage-canvas');
+  gfxLow = (() => { try { return localStorage.getItem(GFX_KEY) === 'low'; } catch (_) { return false; } })();
+  app.gfxLow = gfxLow; app.isMobile = mobileDevice;
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  app.maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap()));
   renderer.setSize(innerWidth, innerHeight, false);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -100,6 +302,12 @@ async function boot() {
   });
   await accountStore.restore();
   refreshAccountUI();
+  // v1.5: Singmingee 전용 관리자 패널 + 우편함/리딤/제보/공지 (일반 계정에는 100% 숨김)
+  try {
+    adminMod = initAdmin({ app, store: accountStore, toast, onRefresh: () => { refreshAccountUI(); updatePoolHomeUI(); updateBowlHomeUI(); } });
+    window.__admin = adminMod;
+    adminMod.toggleAdminButton();
+  } catch (e) { console.warn('[admin] init failed', e); }
   try {
     const cv = $('coin-val'), al = $('btn-account-label'), ab = $('btn-account');
     if (cv) new MutationObserver(syncSubBars).observe(cv, { childList: true, characterData: true, subtree: true });
@@ -108,6 +316,8 @@ async function boot() {
     syncSubBars();
   } catch (_) {}
   window.__account = accountStore; // QA probes
+  try { applyGfx(gfxLow, false); } catch (e) { console.warn('[gfx] apply failed', e); }
+  refreshResumeUI(); refreshBestUI();
   window.addEventListener('resize', onResize);
   window.addEventListener('orientationchange', () => setTimeout(onResize, 250));
   document.addEventListener('gesturestart', (e) => e.preventDefault());
@@ -135,6 +345,8 @@ async function boot() {
 
 function tick(dt) {
   if (window.__qaPause) return;
+  // v1.5: no physics step / no 3D render while the tab is hidden (only the active stage is ever stepped below)
+  if (typeof document !== 'undefined' && document.hidden) return;
   if (app.crt) app.crt.update(dt);
   if (app.onFrame) { try { app.onFrame(dt); } catch (e) { console.warn(e); } }
   if (!app.renderer) return;
@@ -166,7 +378,7 @@ window.__qaRender = () => {
 function onResize() {
   const w = innerWidth, h = innerHeight;
   app.width = w; app.height = h;
-  app.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  app.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap()));
   app.renderer.setSize(w, h, false);
   if (hub) hub.resize(w, h);
   if (pool) pool.resize(w, h);
@@ -215,6 +427,8 @@ function goPoolHome() {
     cleanGameFx();
     pool.enterHome();
     showScreen('poolHome');
+    setSubLayer('pool', 'lobby');
+    refreshBestUI();
   });
 }
 function goBowlHome() {
@@ -223,6 +437,8 @@ function goBowlHome() {
     cleanGameFx();
     bowling.enterHome();
     showScreen('bowlHome');
+    setSubLayer('bowl', 'lobby');
+    refreshBestUI();
   });
 }
 
@@ -240,7 +456,7 @@ function poolOptionsFromUI(mode, opp) {
   const hard = poolOpts.hard ? { hard: true } : {};
   if (opp === '2p') return { mode, players: 2, ...tgt, ...hard };
   if (opp === 'solo') return { mode, players: 1, solo: true, ...tgt, ...hard };
-  return { mode, players: 1, aiLevel: opp.replace('ai-', ''), ...tgt, ...hard };
+  return { mode, players: 1, ai: true, aiLevel: opp.replace('ai-', ''), ...tgt, ...hard };
 }
 function bowlOptionsFromUI(mode, opp, games) {
   const gy = bowlOpts.hard ? { hard: true } : {};
@@ -252,7 +468,8 @@ function bowlOptionsFromUI(mode, opp, games) {
   }
   if (opp === '2p') return { players: 2, games, ...gy };
   if (opp === 'solo') return { players: 1, solo: true, games, ...gy };
-  return { players: 2, aiLevel: opp.replace('ai-', ''), names: ['플레이어', 'AI'], games, ...gy };
+  // v1.5 FIX: AI 상대 — 2줄 점수판(플레이어 + AI)을 위해 players:2 이되 ai:true 플래그로 AI 턴을 활성화
+  return { players: 2, ai: true, aiLevel: opp.replace('ai-', ''), names: ['플레이어', 'AI'], games, ...gy };
 }
 
 /** Team league setup read from the bowling-home team inputs (2~4 teams × 1~4 members). */
@@ -301,6 +518,7 @@ function buildTeamInputs() {
 
 function startPoolLocal(mode, opts) {
   app.audio.unlock();
+  try { rememberPool(); } catch (_) {}
   cleanGameFx();
   showScreen('poolGame');
   lastGame = { kind: 'pool', mode, opts };
@@ -325,6 +543,7 @@ async function ensureRapier() {
 
 async function startBowlingLocal(mode, opts) {
   app.audio.unlock();
+  try { rememberBowl(); } catch (_) {}
   await ensureRapier();
   cleanGameFx();
   showScreen('bowlGame');
@@ -669,7 +888,7 @@ function poolHud(h) {
   if (s.power !== undefined) poolPowerUI(s);
   if (s.spin) drawSpinWidget(s.spin.side, s.spin.vert);
   if (s.balls !== undefined) { const el = $('pool-ball-icons'); if (el) el.innerHTML = ballIconsHtml(s.balls); }
-  if (s.cameraMode) $('pool-cam-mode').textContent = ({ low: '근접', high: '3/4', top: '탑뷰' }[s.cameraMode] || s.cameraMode);
+  if (s.cameraMode) $('pool-cam-mode').textContent = ({ low: '근접', high: '오버헤드', top: '탑뷰' }[s.cameraMode] || s.cameraMode);
   // v1.2 official-rule controls: 8-ball call pocket / 9-ball push out
   const onEightNow = s.mode === '8ball' && s.onEight;
   const needCall = onEightNow && s.state === 'aim' && (s.calledPocket === null || s.calledPocket === undefined);
@@ -806,7 +1025,8 @@ function resetBowlSheet() { bowlSheetKey = ''; const sh = $('bowl-sheet'); if (s
 function renderBowlPinMap(standing) {
   const el = $('bowl-pinmap'); if (!el) return;
   const stand = new Set(standing || []);
-  const layout = [[1], [2, 3], [4, 5, 6], [7, 8, 9, 10]];
+  // v1.5: the map is drawn from the bowler's side — 7·8·9·10 at the TOP (far end), 1 at the BOTTOM (player side).
+  const layout = [[7, 8, 9, 10], [4, 5, 6], [2, 3], [1]];
   const cells = [];
   for (let r = 0; r < 4; r++) {
     const cols = layout[r];
@@ -824,42 +1044,40 @@ function rollMark(v, ballIdx, isTenth) {
   if (v === 10 && ballIdx === 0) return 'X';
   return String(v);
 }
-function renderBowlSheet(s) {
-  const el = $('bowl-sheet'); if (!el) return;
-  if (!s.rolls10) { if (el.innerHTML) el.innerHTML = ''; return; }
-  // rolls flat array → frames (with 10th frame up to 3 rolls)
+/** Parse a flat roll list into 10 frames (10th frame keeps up to 3 rolls). */
+function framesFromRolls(rolls10) {
   const frames = [];
   let idx = 0;
   for (let f = 0; f < 10; f++) {
     if (f < 9) {
-      const r1 = s.rolls10[idx]; let r2;
+      const r1 = rolls10[idx]; let r2;
       if (r1 === 10) { r2 = undefined; idx += 1; }
-      else { r2 = s.rolls10[idx + 1]; idx += 2; }
+      else { r2 = rolls10[idx + 1]; idx += 2; }
       frames.push([r1, r2]);
     } else {
-      const remaining = s.rolls10.slice(idx);
-      frames.push(remaining.slice(0, 3));
-      idx += remaining.length;
+      frames.push(rolls10.slice(idx, idx + 3));
+      idx += 3;
     }
   }
-  const scores = s.scores10 || [];
-  const key = JSON.stringify([s.rolls10, s.frame, s.game, s.games, s.turn]);
-  if (key === bowlSheetKey) return; bowlSheetKey = key;
-  const curFrame = s.mode === 'classic' ? Math.min(9, s.frame | 0) : -1;
-  el.innerHTML = frames.map((fr, f) => {
+  return frames;
+}
+/** One 10-frame row (name + 10 frame cells + running total). */
+function bowlSheetRow(name, rolls10, scores, curFrame, isActive) {
+  const frames = framesFromRolls(rolls10 || []);
+  const total = scores && scores.length ? (scores[9] !== undefined && scores[9] !== null ? scores[9] : (scores.filter((v) => v !== null && v !== undefined).pop() || 0)) : 0;
+  const cells = frames.map((fr, f) => {
     const isT = f === 9;
-    const cells = [];
+    const cell = [];
     for (let k = 0; k < 2; k++) {
       const v = fr[k];
       let txt = '', mk = '';
       if (v !== undefined && v !== null) {
-        if (v === 10) { txt = k === 0 || isT ? 'X' : 'X'; mk = 'mark'; }
+        if (v === 10) { txt = 'X'; mk = 'mark'; }
         else if (k === 1 && fr[0] !== 10 && fr[0] !== undefined && fr[0] + v === 10) { txt = '/'; mk = 'mark'; }
         else if (isT && k === 2 && fr[0] === 10 && fr[1] !== 10 && fr[1] + v === 10) { txt = '/'; mk = 'mark'; }
-        else if (isT && k === 2 && fr[0] !== 10 && fr[0] + fr[1] === 10) { txt = v === 10 ? 'X' : String(v); mk = v === 10 ? 'mark' : ''; }
         else txt = v === 0 ? '-' : String(v);
       }
-      cells.push(`<span class="${mk}">${txt}</span>`);
+      cell.push(`<span class="${mk}">${txt}</span>`);
     }
     let extra = '';
     if (isT) {
@@ -867,9 +1085,26 @@ function renderBowlSheet(s) {
       if (v !== undefined && v !== null) txt = v === 10 ? 'X' : (fr[0] !== 10 && fr[0] + fr[1] === 10 && fr[1] + v === 10 ? '/' : (v === 0 ? '-' : String(v)));
       extra = `<span class="${txt === 'X' || txt === '/' ? 'mark' : ''}">${txt}</span>`;
     }
-    const total = scores[f] !== undefined && scores[f] !== null ? scores[f] : '';
-    return `<div class="b14-frame${isT ? ' f10' : ''}${f === curFrame ? ' cur' : ''}"><div class="b14-frame-top"><span>${f + 1}</span><b>${total}</b></div><div class="b14-frame-rolls">${cells.join('')}${extra}</div></div>`;
+    const frTotal = scores && scores[f] !== undefined && scores[f] !== null ? scores[f] : '';
+    return `<div class="b14-frame${isT ? ' f10' : ''}${f === curFrame ? ' cur' : ''}"><div class="b14-frame-top"><span>${f + 1}</span><b>${frTotal}</b></div><div class="b14-frame-rolls">${cell.join('')}${extra}</div></div>`;
   }).join('');
+  return `<div class="bsheet-row${isActive ? ' active' : ''}"><div class="bsheet-name"><b>${esc(name)}</b><small>${total}</small></div><div class="bsheet-frames">${cells}</div></div>`;
+}
+function renderBowlSheet(s) {
+  const el = $('bowl-sheet'); if (!el) return;
+  const allRolls = s.allRolls || (s.rolls10 ? [s.rolls10] : null);
+  if (!allRolls || !allRolls.length) { if (el.innerHTML) el.innerHTML = ''; return; }
+  const allScores = s.allScores || [s.scores10 || []];
+  const np = allRolls.length;
+  const curFrame = s.mode === 'classic' ? Math.min(9, s.frame | 0) : -1;
+  // v1.5: two-row board — row 0 = player, row 1 = opponent / AI (team league: the active team member's row)
+  let rows;
+  if (s.isTeam) rows = [Math.min(np - 1, s.turn | 0)];
+  else rows = np > 1 ? [0, 1] : [0];
+  const names = rows.map((i) => (s.names && s.names[i]) || (i === 0 ? '플레이어' : (s.isAI ? 'AI' : `플레이어 ${i + 1}`)));
+  const key = JSON.stringify([allRolls, s.frame, s.game, s.games, s.turn, names]);
+  if (key === bowlSheetKey) return; bowlSheetKey = key;
+  el.innerHTML = rows.map((pi, k) => bowlSheetRow(names[k], allRolls[pi] || [], allScores[pi] || allScores[0] || [], curFrame, (s.turn | 0) === pi)).join('');
 }
 function attachBowlControls() {
   // power meter: click/drag anywhere on the bar sets power (stays locked — tap-lock built in)
@@ -944,6 +1179,7 @@ function setRulerMarker(x) {
 /* ------------------------------ v1.3 account profile → 3D skins + nick ------------------------------ */
 function applyAccountProfile(profile, snap) {
   if (!profile) return;
+  try { if (adminMod) { adminMod.toggleAdminButton(); adminMod.refreshMailBadge(); adminMod.checkSettings(); } } catch (_) {}
   if (pool && pool.applyCueSkin) pool.applyCueSkin(profile.equipped.cue);
   if (bowling && bowling.applyBallSkin) bowling.applyBallSkin(profile.equipped.ball);
   if (snap && snap.signedIn) { Net.setNick(profile.nick); updateNickUI(); }
@@ -1038,6 +1274,7 @@ function onGameOver(info) {
   again.classList.toggle('disabled', online && !net.isHost);
   again.querySelector('span').textContent = online ? (net.isHost ? 'REMATCH' : 'WAIT FOR HOST') : 'REMATCH';
   app.audio.play(w === 0 ? 'jingle_victory' : 'jingle_gameover', { volume: JINGLE_VOL });   // v1.3: soft chime (no announcer voice)
+  try { recordBest(info); refreshResumeUI(); refreshBestUI(); } catch (e) { console.warn('[best] record failed', e); }
 }
 
 /* ------------------------------ wiring ------------------------------ */
@@ -1062,6 +1299,12 @@ function updatePoolHomeUI() {
   $('pool-cta-label').textContent = online ? '방 만들기' : '경기 시작';
   $('pool-join-code').classList.toggle('hidden', !online);
   $('pool-cta-note').textContent = (online ? '2인 실시간 대전 · 방 코드로 친구 초대' : (poolOpts.opp === '2p' ? '한 화면에서 2인 번갈아 플레이' : poolOpts.opp === 'solo' ? '자유롭게 즐기는 연습' : 'AI와 1:1 대전')) + (poolOpts.hard ? ' · 하드 모드(가이드 숨김)' : '');
+  // v1.5: easy description + personal best + per-mode background
+  const info = POOL_INFO[poolOpts.mode] || POOL_INFO['8ball'];
+  const ni = $('pool-info-name'), di = $('pool-info-desc'), bi = $('pool-info-best');
+  if (ni) ni.textContent = info.name; if (di) di.textContent = info.desc; if (bi) bi.textContent = poolBestText(poolOpts.mode);
+  setSubBg('pool', POOL_TILE_BG[poolOpts.mode] || POOL_TILE_BG['8ball']);
+  const pl = $('pool-lobby-best'); if (pl) pl.textContent = poolLobbyBestText();
 }
 function updateBowlHomeUI() {
   const spare = bowlOpts.mode === 'spare';
@@ -1069,7 +1312,9 @@ function updateBowlHomeUI() {
   const online = team ? bowlOpts.teamNet === 'online' : bowlOpts.opp === 'online';
   const tileKey = spare ? 'spare' : team ? 'team' : 'classic';
   document.querySelectorAll('#bowl-carousel .tile').forEach((t) => t.classList.toggle('selected', t.dataset.bmode === tileKey));
-  document.querySelectorAll('#bowl-tile-games .tchip').forEach((c) => c.classList.toggle('selected', parseInt(c.dataset.games, 10) === bowlOpts.games));
+  // v1.5: the 1/2/3/5 games chips moved off the card into an option row in the drawer
+  document.querySelectorAll('#bowl-games-seg .seg-btn').forEach((c) => c.classList.toggle('selected', parseInt(c.dataset.games, 10) === bowlOpts.games));
+  const gf = $('bowl-games-field'); if (gf) gf.classList.toggle('hidden', spare);
   $('bowl-cta-label').textContent = online ? '방 만들기' : '경기 시작';
   $('bowl-join-code').classList.toggle('hidden', !online);
   $('bowl-opp-field').classList.toggle('hidden', spare || team);
@@ -1081,6 +1326,12 @@ function updateBowlHomeUI() {
     ? (online ? `볼링 팀 리그 ${bowlOpts.teams}팀 × ${bowlOpts.members}명 = ${n}명 · 온라인 방으로 초대`
       : `볼링 팀 리그 ${bowlOpts.teams}팀 × ${bowlOpts.members}명 = ${n}명 · 한 기기에서 번갈아 · ${bowlOpts.games}게임`)
     : online ? '2~4인 실시간 대전 · 방 코드로 친구 초대' : spare ? '5단계 스페어 스플릿 챌린지' : `${bowlOpts.games}게임 · ${bowlOpts.opp === '2p' ? '2인 대결' : bowlOpts.opp === 'solo' ? '혼자' : 'AI 대전'}`;
+  // v1.5: easy description + personal best + per-mode background
+  const info = BOWL_INFO[tileKey] || BOWL_INFO.classic;
+  const ni = $('bowl-info-name'), di = $('bowl-info-desc'), bi = $('bowl-info-best');
+  if (ni) ni.textContent = info.name; if (di) di.textContent = info.desc; if (bi) bi.textContent = bowlBestText(tileKey);
+  setSubBg('bowl', BOWL_TILE_BG[tileKey] || BOWL_TILE_BG.classic);
+  const bl = $('bowl-lobby-best'); if (bl) bl.textContent = bowlLobbyBestText();
 }
 function selectSeg(container, btn) {
   container.querySelectorAll('.seg-btn, .tab').forEach((x) => x.classList.remove('selected'));
@@ -1089,18 +1340,23 @@ function selectSeg(container, btn) {
 
 function wireUI() {
   bindSpinWidget();
-  // hub
-  $('btn-pool').addEventListener('click', () => { app.audio.unlock(); app.audio.play('ui_click'); goPoolHome(); });
-  $('btn-bowl').addEventListener('click', () => { app.audio.unlock(); app.audio.play('ui_click'); goBowlHome(); });
+  // hub — v1.5: hover/first-tap 2s preview, play → zoom-in transition, resume (이어하기), graphics toggle
+  setupHubPreviews();
   $('btn-join').addEventListener('click', () => { app.audio.unlock(); app.audio.play('ui_click'); openJoinModal({}); });
+  const rs = $('btn-resume'); if (rs) rs.addEventListener('click', (e) => { e.stopPropagation(); app.audio.play('ui_confirm'); doResume(); });
+  document.querySelectorAll('.js-gfx').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); toggleGfx(); }));
   $('btn-help').addEventListener('click', () => { app.audio.play('ui_click'); show($('help-modal')); });
   $('help-close').addEventListener('click', () => { app.audio.play('ui_back'); hide($('help-modal')); });
   $('btn-sound').addEventListener('click', toggleMute);
   const nc = $('nick-chip'); if (nc) nc.addEventListener('click', () => { $('nick-input').value = Net.getNick(); show($('nick-modal')); });
 
-  // pool home
+  // pool lobby (v1.5): 플레이 → mode select, 스킨 상점(큐대 탭), 친구 멀티, 내 계정
   $('pool-home-back').addEventListener('click', () => { app.audio.play('ui_back'); goHub(); });
   $('pool-home-sound').addEventListener('click', toggleMute);
+  $('pool-select-sound').addEventListener('click', toggleMute);
+  $('pool-play-btn').addEventListener('click', () => { app.audio.play('ui_confirm'); setSubLayer('pool', 'select'); refreshBestUI(); });
+  $('pool-select-back').addEventListener('click', () => { app.audio.play('ui_back'); setSubLayer('pool', 'lobby'); refreshBestUI(); });
+  const pmb = $('pool-lobby-multi'); if (pmb) pmb.addEventListener('click', () => { app.audio.play('ui_confirm'); poolOpts.opp = 'online'; updatePoolHomeUI(); setSubLayer('pool', 'select'); });
   document.querySelectorAll('#pool-carousel .tile').forEach((b) => b.addEventListener('click', () => {
     app.audio.play('ui_select');
     poolOpts.mode = b.dataset.mode; poolOpts.target = null; updatePoolHomeUI();
@@ -1116,11 +1372,14 @@ function wireUI() {
   });
   $('pool-join-code').addEventListener('click', () => { app.audio.play('ui_click'); net.roomStage = 'pool'; openJoinModal({}); });
 
-  // bowl home
+  // bowl lobby (v1.5): 플레이 → mode select, 스킨 상점(볼링공 탭), 친구 멀티, 내 계정
   $('bowl-home-back').addEventListener('click', () => { app.audio.play('ui_back'); goHub(); });
   $('bowl-home-sound').addEventListener('click', toggleMute);
+  $('bowl-select-sound').addEventListener('click', toggleMute);
+  $('bowl-play-btn').addEventListener('click', () => { app.audio.play('ui_confirm'); setSubLayer('bowl', 'select'); refreshBestUI(); });
+  $('bowl-select-back').addEventListener('click', () => { app.audio.play('ui_back'); setSubLayer('bowl', 'lobby'); refreshBestUI(); });
+  const bmb = $('bowl-lobby-multi'); if (bmb) bmb.addEventListener('click', () => { app.audio.play('ui_confirm'); bowlOpts.mode = 'classic'; bowlOpts.format = 'solo'; bowlOpts.opp = 'online'; updateBowlHomeUI(); setSubLayer('bowl', 'select'); });
   document.querySelectorAll('#bowl-carousel .tile').forEach((b) => b.addEventListener('click', (e) => {
-    if (e.target.closest('.tchip')) return;
     app.audio.play('ui_select');
     const bm = b.dataset.bmode;
     if (bm === 'spare') { bowlOpts.mode = 'spare'; bowlOpts.format = 'solo'; }
@@ -1129,11 +1388,10 @@ function wireUI() {
     updateBowlHomeUI();
     try { b.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); } catch (_) {}
   }));
-  document.querySelectorAll('#bowl-tile-games .tchip').forEach((c) => c.addEventListener('click', (e) => {
+  document.querySelectorAll('#bowl-games-seg .seg-btn').forEach((c) => c.addEventListener('click', (e) => {
     e.stopPropagation();
     app.audio.play('ui_select');
     bowlOpts.games = parseInt(c.dataset.games, 10) || 1;
-    bowlOpts.mode = 'classic'; if (bowlOpts.format === 'team') bowlOpts.format = 'solo';
     updateBowlHomeUI();
   }));
   document.querySelectorAll('#bowl-opponents .seg-btn').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('bowl-opponents'), b); bowlOpts.opp = b.dataset.opp; updateBowlHomeUI(); }));
@@ -1257,6 +1515,54 @@ function wireUI() {
   updatePoolHomeUI(); updateBowlHomeUI();
 }
 
+function setupHubPreviews() {
+  const hub = $('home-hub'); if (!hub) return;
+  const hoverFine = !!(window.matchMedia && window.matchMedia('(hover: hover) and (pointer: fine)').matches);
+  const touchMode = !hoverFine;
+  hub.classList.toggle('touch-mode', touchMode);
+  const panels = [
+    { el: $('btn-pool'), video: $('vid-pool'), play: $('btn-pool-play'), kind: 'pool' },
+    { el: $('btn-bowl'), video: $('vid-bowl'), play: $('btn-bowl-play'), kind: 'bowl' },
+  ];
+  const showPreview = (p, on) => {
+    if (!p.video) return;
+    if (on) {
+      p.el.classList.add('previewing');
+      try { if (p.video.readyState >= 1) p.video.currentTime = 0; const pr = p.video.play(); if (pr && pr.catch) pr.catch(() => {}); } catch (_) {}
+    } else {
+      p.el.classList.remove('previewing');
+      try { p.video.pause(); } catch (_) {}
+    }
+  };
+  const enter = (p) => {
+    app.audio.unlock(); app.audio.play('ui_click'); showPreview(p, false);
+    hubZoom(p.kind, () => (p.kind === 'pool' ? goPoolHome() : goBowlHome()));
+  };
+  for (const p of panels) {
+    let hoverTimer = 0;
+    p.el.addEventListener('pointerenter', (e) => {
+      if (touchMode || (e.pointerType && e.pointerType !== 'mouse')) return;
+      clearTimeout(hoverTimer); hoverTimer = setTimeout(() => showPreview(p, true), 120);
+    });
+    p.el.addEventListener('pointerleave', () => { if (touchMode) return; clearTimeout(hoverTimer); showPreview(p, false); });
+    p.el.addEventListener('focus', () => { if (!touchMode) showPreview(p, true); });
+    p.el.addEventListener('blur', () => { if (!touchMode) showPreview(p, false); });
+    // panel body: desktop (hover) enters at once · touch: 1st tap plays the 2s preview, 2nd tap enters
+    p.el.addEventListener('click', (e) => {
+      if (e.target.closest('.sp-cta')) return;
+      app.audio.unlock();
+      if (touchMode && !p.el.classList.contains('previewing')) { app.audio.play('ui_select'); showPreview(p, true); return; }
+      enter(p);
+    });
+    p.el.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      if (e.target.closest('.sp-cta')) return;
+      e.preventDefault(); enter(p);
+    });
+    if (p.play) p.play.addEventListener('click', (e) => { e.stopPropagation(); enter(p); });
+  }
+}
+
 function onlineNow() { return !!(lastGame && String(lastGame.kind).endsWith('Online')); }
 
 function onGameBack() {
@@ -1297,7 +1603,7 @@ function syncSubBars() {
   const coin = ($('coin-val') && $('coin-val').textContent) || '0';
   const lbl = ($('btn-account-label') && $('btn-account-label').textContent) || '로그인';
   const signed = !!($('btn-account') && $('btn-account').classList.contains('signed'));
-  for (const id of ['pool-coin-val', 'bowl-coin-val']) { const el = $(id); if (el) el.textContent = coin; }
+  for (const id of ['pool-coin-val', 'bowl-coin-val', 'pool-coin-val-sel', 'bowl-coin-val-sel']) { const el = $(id); if (el) el.textContent = coin; }
   for (const id of ['pool-account-label', 'bowl-account-label']) { const el = $(id); if (el) el.textContent = signed ? lbl : '계정'; }
   for (const id of ['pool-home-account', 'bowl-home-account']) { const el = $(id); if (el) el.classList.toggle('signed', signed); }
 }
@@ -1307,7 +1613,7 @@ function toggleMute() {
   const lbl = muted ? '소리 꺼짐' : '소리 켜짐';
   const bs = $('btn-sound-label'); if (bs) bs.textContent = lbl;
   const use = muted ? '#i-mute' : '#i-sound';
-  for (const id of ['btn-sound', 'pool-home-sound', 'bowl-home-sound', 'pool-mute', 'bowl-mute']) {
+  for (const id of ['btn-sound', 'pool-home-sound', 'bowl-home-sound', 'pool-select-sound', 'bowl-select-sound', 'pool-mute', 'bowl-mute']) {
     const el = $(id); if (el) { const u = el.querySelector('use'); if (u) u.setAttribute('href', use); }
   }
 }
