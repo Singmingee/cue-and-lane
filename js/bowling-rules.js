@@ -1,5 +1,10 @@
 /*
- * CUE & LANE — bowling scoring (classic 10-frame for 1-2 players, spare challenge).
+ * CUE & LANE v1.2 — USBC ten-pin scoring.
+ *  - classic 10-frame (1/2/3/5 games, exact bonus scoring, 10th frame up to 3 balls → 300)
+ *  - spare challenge
+ *  - TEAM LEAGUE: 2~4 teams × 1~4 members (individual score + team total & average + ranking)
+ *  - official split detection (head pin down + non-adjacent standing pins)
+ *  - foul delivery (counts 0, pins re-spotted)
  */
 
 export const SPARE_STAGES = [
@@ -26,14 +31,56 @@ function normalizeRolls(raw, players) {
   return out;
 }
 
+/** pin id -> lateral x offset (metres) */
+export function pinX(id) {
+  const sp = 0.3048;
+  return [0, 0, -sp / 2, sp / 2, -sp, 0, sp, -1.5 * sp, -sp / 2, sp / 2, 1.5 * sp][id];
+}
+/** pin id -> row index from the head pin (0..3) */
+export function pinRow(id) {
+  return [0, 0, 1, 1, 2, 2, 2, 3, 3, 3, 3][id];
+}
+const PIN_SP = 0.3048;
+const ROW_DZ = PIN_SP * Math.sin(Math.PI / 3);
+/** true when two pin spots are neighbours in the rack (12 in apart) */
+function pinsAdjacent(a, b) {
+  const d = Math.hypot(pinX(a) - pinX(b), (pinRow(a) - pinRow(b)) * ROW_DZ);
+  return d < PIN_SP * 1.12;
+}
+
 export class BowlingRules {
   constructor(mode, opts = {}) {
     this.mode = mode; // 'classic' | 'spare'
-    this.players = opts.players ?? 1;
     this.aiLevel = opts.aiLevel ?? 'medium';
     this.solo = !!opts.solo;
-    this.names = Array.isArray(opts.names) ? opts.names.slice() : null; // online: nicknames by slot
     this.multi = !!opts.multi;
+    this.names = null;
+    this.teamOf = null;       // per-player team index (team league)
+    this.teamNames = null;
+    this.teamCount = 1;
+    this.isTeam = false;
+    // ---- team league setup: opts.teams = [{ name, members:[...] }]  OR  opts.names + opts.teamOf + opts.teamNames
+    if (Array.isArray(opts.teams) && opts.teams.length) {
+      const names = []; const teamOf = []; const teamNames = [];
+      opts.teams.forEach((t, ti) => {
+        teamNames.push(t.name || String.fromCharCode(65 + ti));
+        (t.members || []).forEach((m) => { names.push(m || `${teamNames[ti]}${teamOf.length + 1}`); teamOf.push(ti); });
+      });
+      this.names = names; this.teamOf = teamOf; this.teamNames = teamNames; this.teamCount = opts.teams.length;
+      this.players = names.length;
+      this.isTeam = true;
+    } else if (Array.isArray(opts.teamOf) && opts.teamOf.length && Array.isArray(opts.names) && opts.names.length) {
+      this.names = opts.names.slice();
+      this.teamOf = opts.teamOf.slice();
+      this.teamNames = (opts.teamNames || []).slice();
+      this.players = this.names.length;
+      this.teamCount = Math.max(1, this.teamNames.length || Math.max(...this.teamOf) + 1);
+      while (this.teamNames.length < this.teamCount) this.teamNames.push(String.fromCharCode(65 + this.teamNames.length));
+      this.isTeam = this.teamCount > 1;
+    } else {
+      this.players = opts.players ?? (Array.isArray(opts.names) ? opts.names.length : 1);
+      if (Array.isArray(opts.names)) this.names = opts.names.slice();
+    }
     this.turn = 0;
     this.frame = 0; // 0..9
     this.ballInFrame = 0;
@@ -41,10 +88,12 @@ export class BowlingRules {
     this.rolls = Array.from({ length: this.players }, () => Array.from({ length: 10 }, () => []));
     this.done = false;
     this.winner = -1;
-    // v1.1: a classic session can be 1 / 2 / 3 / 5 games (each game = 10 frames, cumulative total + average)
+    this.winnerTeam = -1;
+    // classic session = 1 / 2 / 3 / 5 games (each game = 10 frames, cumulative total + average)
     this.games = mode === 'classic' ? Math.max(1, Math.min(5, opts.games | 0 || 1)) : 1;
     this.gameIndex = 0;      // 0-based current game
     this.gameRolls = [];     // completed games: [ { rolls } ]
+    this.fouls = Array.from({ length: this.players }, () => 0);
     // spare challenge
     this.stage = 0;
     this.stageBalls = 0;
@@ -61,15 +110,25 @@ export class BowlingRules {
     return p === 0 ? '플레이어' : (this.players === 1 ? 'AI' : `플레이어 ${p + 1}`);
   }
 
+  teamIndexOf(p) { return this.isTeam && this.teamOf ? this.teamOf[p] : -1; }
+  teamName(t) { return (this.teamNames && this.teamNames[t]) || String.fromCharCode(65 + t); }
+  teamMembers(t) {
+    const out = [];
+    if (!this.isTeam) return out;
+    for (let p = 0; p < this.players; p++) if (this.teamOf[p] === t) out.push(p);
+    return out;
+  }
+
   /** Authoritative state for online sync. */
   serialize() {
     return {
       mode: this.mode, turn: this.turn, frame: this.frame, ballInFrame: this.ballInFrame,
-      rolls: JSON.parse(JSON.stringify(this.rolls)), done: this.done, winner: this.winner,
+      rolls: JSON.parse(JSON.stringify(this.rolls)), done: this.done, winner: this.winner, winnerTeam: this.winnerTeam,
       games: this.games, gameIndex: this.gameIndex, gameRolls: JSON.parse(JSON.stringify(this.gameRolls)),
       stage: this.stage, stageBalls: this.stageBalls, stageCleared: this.stageCleared,
       stageResults: this.stageResults.slice(), stagePinsLeft: this.stagePinsLeft.slice(),
       remaining: this._remainingAfterFirstBall ? this._remainingAfterFirstBall.slice() : null,
+      fouls: this.fouls.slice(),
     };
   }
 
@@ -77,7 +136,7 @@ export class BowlingRules {
     if (!s) return;
     this.turn = s.turn | 0; this.frame = s.frame | 0; this.ballInFrame = s.ballInFrame | 0;
     this.rolls = normalizeRolls(s.rolls, this.players);
-    this.done = !!s.done; this.winner = s.winner ?? -1;
+    this.done = !!s.done; this.winner = s.winner ?? -1; this.winnerTeam = s.winnerTeam ?? -1;
     this.games = s.games || 1; this.gameIndex = s.gameIndex | 0;
     // Firebase drops empty arrays → normalize every archived game scorecard the same way
     this.gameRolls = [];
@@ -88,6 +147,7 @@ export class BowlingRules {
     this.stageResults = (s.stageResults || []).slice();
     this.stagePinsLeft = (s.stagePinsLeft || []).slice();
     this._remainingAfterFirstBall = s.remaining ? s.remaining.slice() : undefined;
+    if (Array.isArray(s.fouls)) this.fouls = s.fouls.slice();
   }
 
   /** Total rolls recorded across all players (online shot sequence). */
@@ -103,27 +163,38 @@ export class BowlingRules {
     if (this.ballInFrame === 0) return [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
     const f = this.rolls[this.turn][this.frame];
     const first = f[0] ?? 10;
-    if (first >= 10) return [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]; // new frame after strike
+    if (first >= 10) return [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]; // new frame after strike (or 10th frame reset)
     return this._remainingAfterFirstBall;
   }
 
-  /** First-ball pin state for the 10th frame re-rack logic is handled in the scene via recordRoll. */
   /**
    * Record one roll (pins knocked this ball = count).
-   * Returns { pins, strike, spare, gutter, split, frameOver, gameOver, event, message, nextStanding? }
+   * info: { standingAfter?:number[], foul?:boolean, split?:boolean }
+   * Returns { pins, strike, spare, gutter, split, foul, frameOver, gameOver, event, message }
    */
   recordRoll(pins, info = {}) {
     pins = Math.max(0, Math.min(10, pins | 0));
     if (this.mode === 'spare') return this._recordSpare(pins, info);
     const p = this.turn, f = this.frame;
+    const foul = !!info.foul;
+    if (foul) { pins = 0; this.fouls[p] = (this.fouls[p] || 0) + 1; }
     const rolls = this.rolls[p][f];
     rolls.push(pins);
-    const res = { pins, strike: false, spare: false, gutter: false, split: !!info.split, frameOver: false, gameOver: false, event: '', message: '' };
+    const res = { pins, strike: false, spare: false, gutter: false, split: false, foul, frameOver: false, gameOver: false, event: '', message: '' };
+    // official split: after the first ball of a frame the head pin is gone and standing pins are not adjacent
+    if (!foul && this.ballInFrame === 0 && f < 9 && pins < 10 && pins > 0 && Array.isArray(info.standingAfter) && info.standingAfter.length > 1) {
+      res.split = BowlingRules.isSplit(info.standingAfter);
+    }
+    if (foul && this.ballInFrame === 0) {
+      // USBC: a foul delivery counts 0 and every pin knocked down is re-spotted — the second ball of
+      // the frame is thrown at a full rack.
+      this._remainingAfterFirstBall = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    }
     let frameOver = false;
     if (f < 9) {
       if (this.ballInFrame === 0) {
         if (pins === 10) { res.strike = true; res.event = 'strike'; frameOver = true; }
-        else { if (pins === 0) res.gutter = true; this._remainingAfterFirstBall = (info.standingAfter || []).slice(); }
+        else { if (pins === 0 && !foul) res.gutter = true; this._remainingAfterFirstBall = foul ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] : (info.standingAfter || []).slice(); }
       } else {
         const total = (rolls[0] || 0) + pins;
         if (total >= 10) { res.spare = true; res.event = 'spare'; }
@@ -139,7 +210,6 @@ export class BowlingRules {
         else { if (pins === 0) res.gutter = true; }
         frameOver = false;
       } else if (rolls.length === 2) {
-        const bonusEarned = first === 10 || (first + pins === 10);
         if (first !== 10 && first + pins === 10) { res.spare = true; res.event = 'spare'; }
         if (r[1] === 10 && first === 10) { res.strike = true; res.event = 'strike'; }
         if (first + (r[1] || 0) < 10 && first !== 10) frameOver = true; else frameOver = false;
@@ -157,12 +227,12 @@ export class BowlingRules {
     } else {
       this.ballInFrame++;
     }
-    res.message = this._msg(res);
+    res.message = foul ? '파울 — 0핀' : this._msg(res);
     return res;
   }
 
   _advanceFrame(res) {
-    // rotate through every player each frame (league style): 2 players = alternate per frame, 3~4 players = round robin
+    // rotate through every player each frame (league style): 2 players = alternate per frame, 3+ players = round robin
     if (this.players > 1) {
       this.turn++;
       if (this.turn >= this.players) { this.turn = 0; this.frame++; }
@@ -180,7 +250,7 @@ export class BowlingRules {
         this._remainingAfterFirstBall = undefined;
         res.gameEnd = true;
         res.gameOver = false;
-        res.message = `GAME ${this.gameIndex} 종료 — 다음 게임 시작`;
+        res.message = `${this.gameIndex}게임 종료 — 다음 게임 시작`;
         return;
       }
       this.done = true;
@@ -191,20 +261,31 @@ export class BowlingRules {
         else if (t[i] === bestV) tie = true;
       }
       this.winner = tie ? -1 : best;
+      // team league winner = highest team total
+      if (this.isTeam) {
+        const tt = this.teamTotals();
+        let bt = -1, bv = -Infinity, t2 = false;
+        for (let i = 0; i < tt.length; i++) {
+          if (tt[i] > bv) { bv = tt[i]; bt = i; t2 = false; }
+          else if (tt[i] === bv) t2 = true;
+        }
+        this.winnerTeam = t2 ? -1 : bt;
+      }
       res.gameOver = true;
       res.gameEnd = true;
     }
   }
 
   _msg(res) {
-    if (res.strike) return 'STRIKE!';
-    if (res.spare) return 'SPARE!';
-    if (res.gutter) return 'GUTTER...';
+    if (res.strike) return '스트라이크!';
+    if (res.spare) return '스페어!';
+    if (res.gutter) return '거터…';
+    if (res.split) return '스플릿!';
     return res.pins > 0 ? `${res.pins}핀!` : '';
   }
 
   _recordSpare(pins, info) {
-    const res = { pins, strike: pins === 10, spare: false, gutter: pins === 0, split: false, frameOver: false, gameOver: false, event: '', message: '' };
+    const res = { pins, strike: pins === 10, spare: false, gutter: pins === 0, split: false, foul: false, frameOver: false, gameOver: false, event: '', message: '' };
     this.stageBalls++;
     // compute remaining after this roll from info.standingAfter
     const left = (info.standingAfter || []).slice();
@@ -266,6 +347,9 @@ export class BowlingRules {
     return scores;
   }
 
+  /** How many games count toward the averages (completed + the one in progress). */
+  gamesPlayedCount() { return Math.max(1, this.gameRolls.length + (this.done ? 0 : 1)); }
+
   totals() {
     // cumulative score across all games played so far (the running game included once, never twice)
     const lastOf = (rolls) => { const s = BowlingRules.frameScores(rolls); const v = [...s].reverse().find((x) => x !== null); return v ?? 0; };
@@ -293,6 +377,48 @@ export class BowlingRules {
     return t.map((v) => n > 0 ? Math.round(v / n) : 0);
   }
 
+  /** Running average across every game played so far (team / league display). */
+  runningAverages() {
+    const t = this.totals(); const n = this.gamesPlayedCount();
+    return t.map((v) => Math.round((v / n) * 10) / 10);
+  }
+
+  /* ------------------------- team league aggregates ------------------------- */
+  teamTotals() {
+    const t = this.totals();
+    const out = new Array(this.teamCount).fill(0);
+    if (!this.isTeam) { out[0] = t.reduce((a, b) => a + b, 0); return out; }
+    for (let p = 0; p < this.players; p++) out[this.teamOf[p]] += t[p];
+    return out;
+  }
+  /** Team average per member per game (1 decimal). */
+  teamAverages() {
+    const tt = this.teamTotals(); const n = this.gamesPlayedCount();
+    return tt.map((v, ti) => {
+      const size = Math.max(1, this.teamMembers(ti).length);
+      return Math.round((v / (size * n)) * 10) / 10;
+    });
+  }
+  teamRanking() {
+    const tt = this.teamTotals(), ta = this.teamAverages(), t = this.totals(), av = this.runningAverages();
+    const rows = [];
+    for (let ti = 0; ti < this.teamCount; ti++) {
+      const members = this.teamMembers(ti).map((p) => ({ p, name: this.playerName(p), total: t[p], avg: av[p] }));
+      rows.push({ team: ti, name: this.teamName(ti), total: tt[ti], avg: ta[ti], members });
+    }
+    rows.sort((a, b) => b.total - a.total || a.team - b.team);
+    return rows;
+  }
+  individualRanking() {
+    const t = this.totals(), av = this.runningAverages();
+    const rows = [];
+    for (let p = 0; p < this.players; p++) {
+      rows.push({ p, name: this.playerName(p), team: this.teamIndexOf(p), teamName: this.isTeam ? this.teamName(this.teamOf[p]) : '', total: t[p], avg: av[p] });
+    }
+    rows.sort((a, b) => b.total - a.total || a.p - b.p);
+    return rows;
+  }
+
   currentTotals() {
     if (this.mode === 'spare') return [this.stageResults.filter(Boolean).length, 0];
     return this.totals();
@@ -307,18 +433,47 @@ export class BowlingRules {
     return n;
   }
 
-  /** Detect split: head pin down, gap between remaining pins (for banner). */
+  /**
+   * Official USBC Rule 2h — a split is a leave after the first delivery where the head pin is down and
+   * at least one pin is down that is either
+   *   (1) BETWEEN two or more standing pins (e.g. 7-9 or 3-10), or
+   *   (2) IMMEDIATELY AHEAD of two or more standing pins (e.g. 5-6 with the 3 down).
+   * So 7-10 / 3-10 / 4-6 / 2-3 are splits, while 6-10 (touching, nothing missing in front) and the
+   * "sleepers" 2-8 / 3-9 (one pin directly behind another) are NOT splits.
+   */
   static isSplit(standingIds) {
+    if (!standingIds || standingIds.length < 2) return false;
     if (standingIds.includes(1)) return false;
-    if (standingIds.length < 2) return false;
-    const xs = standingIds.map((id) => pinX(id)).sort((a, b) => a - b);
-    for (let i = 1; i < xs.length; i++) if (xs[i] - xs[i - 1] > 0.2) return true;
+    const stand = new Set(standingIds.map((v) => v | 0));
+    const px = (id) => pinX(id), pz = (id) => pinRow(id) * ROW_DZ;
+    const EPS = 1e-6, DZ = Math.sin(Math.PI / 3);
+    const DIRS = [[1, 0], [0.5, DZ], [-0.5, DZ]];
+    const idAt = (x, z) => { for (let id = 1; id <= 10; id++) if (Math.abs(px(id) - x) < EPS && Math.abs(pz(id) - z) < EPS) return id; return 0; };
+    const down = [];
+    for (let id = 1; id <= 10; id++) if (!stand.has(id)) down.push(id);
+    for (const b of down) {
+      const bx = px(b), bz = pz(b);
+      // (1) the down pin b sits strictly between two standing pins on a lattice line
+      for (const [dx, dz] of DIRS) {
+        const sx = dx * PIN_SP, sz = dz * PIN_SP;
+        let sideA = false, sideB = false;
+        for (let k = 1; k <= 3; k++) {
+          const a = idAt(bx - sx * k, bz - sz * k), c = idAt(bx + sx * k, bz + sz * k);
+          if (a && stand.has(a)) sideA = true;
+          if (c && stand.has(c)) sideB = true;
+        }
+        if (sideA && sideB) return true;
+      }
+      // (2) a two-pin "fit split": b is immediately ahead of both standing pins (e.g. 2-3 with the 1 down)
+      if (stand.size === 2) {
+        let behind = 0;
+        for (const [dx, dz] of DIRS) for (const sgn of [-1, 1]) {
+          const o = idAt(bx + dx * PIN_SP * sgn, bz + dz * PIN_SP * sgn);
+          if (o && pz(o) > bz + EPS && stand.has(o)) behind++;
+        }
+        if (behind >= 2) return true;
+      }
+    }
     return false;
   }
-}
-
-/** pin id -> lateral x offset (metres) */
-export function pinX(id) {
-  const sp = 0.3048;
-  return [0, 0, -sp / 2, sp / 2, -sp, 0, sp, -1.5 * sp, -sp / 2, sp / 2, 1.5 * sp][id];
 }

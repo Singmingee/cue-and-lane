@@ -95,7 +95,7 @@ export function sortPlayers(players) {
 }
 
 /* ------------------------------ room actions ------------------------------ */
-export async function createRoom({ name, game, mode, games, maxPlayers }) {
+export async function createRoom({ name, game, mode, games, maxPlayers, teams, gameKind }) {
   const pid = getPid();
   let code = null;
   for (let tries = 0; tries < 6; tries++) {
@@ -106,7 +106,7 @@ export async function createRoom({ name, game, mode, games, maxPlayers }) {
   if (!code) throw new NetError('code_busy', 'no free room code');
   const now = Date.now();
   const room = {
-    meta: { game, mode, games: games || 1, maxPlayers, hostId: pid, hostName: name, status: 'lobby', createdAt: now, startSeq: 0, v: 1 },
+    meta: { game, mode, games: games || 1, maxPlayers, hostId: pid, hostName: name, status: 'lobby', createdAt: now, startSeq: 0, v: 1, teams: teams || null, gameKind: gameKind || 'solo' },
     players: { [pid]: { id: pid, name, slot: 0, ready: true, joinedAt: now, lastSeen: now } },
   };
   await fb.put(`${ROOT}/${code}`, room);
@@ -149,6 +149,10 @@ export async function heartbeat(code, pid) {
 }
 export async function setReady(code, pid, ready) {
   await fb.patch(`${ROOT}/${code}/players/${pid}`, { ready });
+}
+/** team league: host assigns a player to a team (0-based team index) */
+export async function setPlayerTeam(code, pid, team) {
+  await fb.patch(`${ROOT}/${code}/players/${pid}`, { team });
 }
 export async function putAim(code, pid, d) {
   await fb.put(`${ROOT}/${code}/aim/${pid}`, d, 4000);

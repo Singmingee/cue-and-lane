@@ -28,8 +28,12 @@ window.__app = app; // QA probes
 let canvas, pool, bowling, hub, rapierMod = null;
 let stage = 'hub';            // which 3D stage is rendered: 'hub' | 'pool' | 'bowl'
 let screen = 'hub';           // ui screen: hub | poolHome | bowlHome | room | poolGame | bowlGame
-let poolOpts = { mode: '8ball', opp: 'ai-medium' };
-let bowlOpts = { mode: 'classic', opp: 'ai-medium', games: 1 };
+let poolOpts = { mode: '8ball', opp: 'ai-medium', target: null, hard: false };
+let bowlOpts = {
+  mode: 'classic', opp: 'ai-medium', games: 1,
+  format: 'solo', teams: 3, members: 3, teamNet: 'local',
+  teamNames: ['A', 'B', 'C', 'D'], memberNames: [[], [], [], []],
+};
 let lastGame = null;
 let muted = false;
 let bannerTimers = { pool: 0, bowl: 0 };
@@ -78,8 +82,8 @@ async function boot() {
   pool = new PoolGame(app); await pool.init(); app.pool = pool;
   $('loading-text').textContent = 'BOWLING ALLEY';
   bowling = new BowlingGame(app); await bowling.init(null); app.bowling = bowling;   // Rapier loads on the first bowling game
-  $('loading-text').textContent = 'STAGE';
-  hub = new HubStage(app); hub.init(); app.hub = hub;
+  // v1.2: the menu screens are static key visuals (hero images + cards) — no 3D hub stage is built
+  hub = { update() {}, resize() {}, scene: null, camera: null }; app.hub = hub;
 
   pool.enterHome();
   bowling.enterHome();
@@ -102,19 +106,19 @@ async function boot() {
 
   screen = 'hub'; stage = 'hub';
   applyScreenVisibility();
-  const ld = $('loading'); if (ld) { ld.classList.add('gone'); setTimeout(() => ld.remove(), 420); }
+  const ld = $('loading'); if (ld) { ld.classList.add('gone'); setTimeout(() => { ld.style.display = 'none'; ld.remove(); }, 460); }
   // ?room=CODE → invite popup
   const q = new URLSearchParams(location.search).get('room');
-  if (q) openJoinModal({ code: Net.normalizeCode(q), kicker: 'INVITED', title: '초대받은 방에 참가' });
+  if (q) openJoinModal({ code: Net.normalizeCode(q), kicker: '초대', title: '초대받은 방에 참가' });
 }
 
 function tick(dt) {
   if (window.__qaPause) return;
   if (app.crt) app.crt.update(dt);
   if (app.onFrame) { try { app.onFrame(dt); } catch (e) { console.warn(e); } }
-  if (!app.renderer || !hub) return;
-  if (stage === 'hub') { hub.update(dt); app.renderer.render(hub.scene, hub.camera); }
-  else if (stage === 'pool') { pool.update(dt); app.renderer.render(pool.scene, pool.camera); }
+  if (!app.renderer) return;
+  if (stage === 'hub' || document.body.classList.contains('stage-hidden')) return;   // menu screens: the hero background covers the canvas
+  if (stage === 'pool') { pool.update(dt); app.renderer.render(pool.scene, pool.camera); }
   else if (stage === 'bowl') { bowling.update(dt); app.renderer.render(bowling.scene, bowling.camera); }
 }
 
@@ -127,14 +131,14 @@ window.__qaAdvance = (sec) => {
     if (app.onFrame) { try { app.onFrame(1 / 60); } catch (_) {} }
     if (stage === 'pool') pool.update(1 / 60);
     else if (stage === 'bowl') bowling.update(1 / 60);
-    else if (stage === 'hub') hub.update(1 / 60);
+    else if (stage === 'hub') { /* menu: static */ }
   }
 };
 
 window.__qaRender = () => {
-  if (!app.renderer || !hub) return;
-  if (stage === 'hub') { hub.update(0); app.renderer.render(hub.scene, hub.camera); }
-  else if (stage === 'pool') { app.renderer.render(pool.scene, pool.camera); }
+  if (!app.renderer) return;
+  if (stage === 'hub') return;
+  if (stage === 'pool') { app.renderer.render(pool.scene, pool.camera); }
   else if (stage === 'bowl') { app.renderer.render(bowling.scene, bowling.camera); }
 };
 
@@ -151,6 +155,7 @@ function onResize() {
 /* ------------------------------ screens ------------------------------ */
 function applyScreenVisibility() {
   for (const k in SCREEN_IDS) { const el = $(SCREEN_IDS[k]); if (el) el.classList.toggle('hidden', k !== screen); }
+  document.body.classList.toggle('stage-hidden', screen === 'hub' || screen === 'poolHome' || screen === 'bowlHome');
   if (screen === 'hub') stage = 'hub';
   else if (screen === 'poolHome' || screen === 'poolGame') stage = 'pool';
   else if (screen === 'bowlHome' || screen === 'bowlGame') stage = 'bowl';
@@ -210,15 +215,66 @@ function toast(msg, dur = 2600) {
 
 /* ------------------------------ local game starts ------------------------------ */
 function poolOptionsFromUI(mode, opp) {
-  if (opp === '2p') return { mode, players: 2 };
-  if (opp === 'solo') return { mode, players: 1, solo: true };
-  return { mode, players: 1, aiLevel: opp.replace('ai-', '') };
+  const tgt = (mode === '3cushion' || mode === '4ball') && poolOpts.target ? { target: poolOpts.target } : {};
+  const hard = poolOpts.hard ? { hard: true } : {};
+  if (opp === '2p') return { mode, players: 2, ...tgt, ...hard };
+  if (opp === 'solo') return { mode, players: 1, solo: true, ...tgt, ...hard };
+  return { mode, players: 1, aiLevel: opp.replace('ai-', ''), ...tgt, ...hard };
 }
 function bowlOptionsFromUI(mode, opp, games) {
   if (mode === 'spare') return { players: 1, solo: true };
+  if (bowlOpts.format === 'team') {
+    const teams = collectTeams();
+    const names = []; teams.forEach((t) => t.members.forEach((m) => names.push(m)));
+    return { players: names.length, games, teams, names, solo: false };
+  }
   if (opp === '2p') return { players: 2, games };
   if (opp === 'solo') return { players: 1, solo: true, games };
   return { players: 2, aiLevel: opp.replace('ai-', ''), names: ['플레이어', 'AI'], games };
+}
+
+/** Team league setup read from the bowling-home team inputs (2~4 teams × 1~4 members). */
+function collectTeams() {
+  const teams = [];
+  for (let t = 0; t < bowlOpts.teams; t++) {
+    const nameEl = $('bt-name-' + t);
+    const tn = ((nameEl ? nameEl.value : bowlOpts.teamNames[t]) || String.fromCharCode(65 + t)).trim().slice(0, 8) || String.fromCharCode(65 + t);
+    const members = [];
+    for (let m = 0; m < bowlOpts.members; m++) {
+      const el = $('bm-' + t + '-' + m);
+      const v = ((el ? el.value : (bowlOpts.memberNames[t] && bowlOpts.memberNames[t][m])) || '').trim().slice(0, 10) || `${tn}${m + 1}`;
+      members.push(v);
+    }
+    teams.push({ name: tn, members });
+  }
+  return teams;
+}
+
+/** Rebuild the team / member name inputs when team count or team size changes. */
+function buildTeamInputs() {
+  const wrap = $('bowl-team-inputs'); if (!wrap) return;
+  // keep whatever was typed so far
+  for (let t = 0; t < 4; t++) {
+    const ne = $('bt-name-' + t); if (ne) bowlOpts.teamNames[t] = ne.value;
+    for (let m = 0; m < 4; m++) { const me = $('bm-' + t + '-' + m); if (me) { bowlOpts.memberNames[t][m] = me.value; } }
+  }
+  let html = '';
+  for (let t = 0; t < bowlOpts.teams; t++) {
+    const tn = bowlOpts.teamNames[t] || String.fromCharCode(65 + t);
+    html += `<div class="team-row"><input class="team-in team-name" id="bt-name-${t}" maxlength="8" value="${esc(tn)}" aria-label="team ${t + 1} name" />`;
+    for (let m = 0; m < bowlOpts.members; m++) {
+      const mv = (bowlOpts.memberNames[t] && bowlOpts.memberNames[t][m]) || '';
+      html += `<input class="team-in team-member" id="bm-${t}-${m}" maxlength="10" value="${esc(mv)}" placeholder="${esc(tn)}${m + 1}" aria-label="team ${t + 1} member ${m + 1}" />`;
+    }
+    html += '</div>';
+  }
+  wrap.innerHTML = html;
+  wrap.querySelectorAll('input').forEach((inp) => inp.addEventListener('input', () => {
+    for (let t = 0; t < 4; t++) {
+      const ne = $('bt-name-' + t); if (ne) bowlOpts.teamNames[t] = ne.value;
+      for (let m = 0; m < 4; m++) { const me = $('bm-' + t + '-' + m); if (me) bowlOpts.memberNames[t][m] = me.value; }
+    }
+  }));
 }
 
 function startPoolLocal(mode, opts) {
@@ -241,7 +297,7 @@ async function ensureRapier() {
     rapierMod = (await import('../vendor/rapier.mjs')).default;
     await rapierMod.init();
     bowling.setRapier(rapierMod);
-    if (ld) { ld.classList.add('gone'); setTimeout(() => ld.remove(), 380); }
+    if (ld) { ld.classList.add('gone'); setTimeout(() => { ld.style.display = 'none'; ld.remove(); }, 420); }
   }
 }
 
@@ -271,12 +327,14 @@ function openRoom() {
 }
 function applyRoomStage() { if (screen === 'room') stage = net.roomStage || 'hub'; }
 
-async function createRoom(game, mode, games) {
+async function createRoom(game, mode, games, extra = {}) {
   app.audio.unlock();
   const nick = Net.getNick();
   toast('방을 만드는 중…', 1500);
+  const teamCfg = extra.teams && extra.teams.length ? { teamNames: extra.teams.map((t) => t.name), membersPerTeam: extra.teams[0].members.length } : null;
+  const maxPlayers = game === 'pool' ? 2 : (teamCfg ? teamCfg.teamNames.length * teamCfg.membersPerTeam : 4);
   try {
-    const info = await Net.createRoom({ name: nick, game, mode, games, maxPlayers: game === 'pool' ? 2 : 4 });
+    const info = await Net.createRoom({ name: nick, game, mode, games, maxPlayers, teams: teamCfg, gameKind: extra.gameKind || (teamCfg ? 'team' : 'solo') });
     net.code = info.code; net.pid = info.pid; net.slot = info.slot; net.isHost = true;
     net.startSeq = 0;
     net.roomStage = game === 'pool' ? 'pool' : 'bowl';
@@ -360,7 +418,13 @@ async function beginOnlineGame(room, st) {
   if (cfg.game === 'pool') {
     startPoolOnline(cfg.mode, names, net.slot, st.init);
   } else {
-    await startBowlingOnline(cfg.mode, names, net.slot, cfg.games || 1);
+    const tc = cfg.teams || (room.meta && room.meta.teams) || null;
+    let teamOpts = {};
+    if (tc && tc.teamNames && tc.teamNames.length > 1) {
+      const teamOf = players.map((p, i) => (typeof p.team === 'number' ? p.team : Math.floor(i / Math.max(1, tc.membersPerTeam))));
+      teamOpts = { teamOf, teamNames: tc.teamNames.slice() };
+    }
+    await startBowlingOnline(cfg.mode, names, net.slot, cfg.games || 1, teamOpts);
   }
 }
 
@@ -387,7 +451,7 @@ function startPoolOnline(mode, names, slot, init) {
   net.lastShotSeq = 0; net.appliedPoolSeq = 0; net.lastAimKey = '';
 }
 
-async function startBowlingOnline(mode, names, slot, games) {
+async function startBowlingOnline(mode, names, slot, games, teamOpts = {}) {
   app.audio.unlock();
   await ensureRapier();
   cleanGameFx();
@@ -395,11 +459,11 @@ async function startBowlingOnline(mode, names, slot, games) {
   app.onHud = bowlHud; app.onBanner = (m, d) => banner('bowl', m, d); app.onGameOver = onGameOver;
   onResize();
   bowling.attachInput(canvas);
-  bowling.start(mode, { players: names.length, multi: true, names, slot, games });
+  bowling.start(mode, { players: names.length, multi: true, names, slot, games, ...teamOpts });
   bowling.onShot = (p) => {
     if (!net.code) return;
     net.curShotSeq = p.seq;
-    Net.putShot(net.code, { seq: p.seq, by: net.pid, k: 'bowl', s: net.startSeq, p: { x: p.x, speed: p.speed, angleDeg: p.angleDeg, spin: p.spin }, at: Date.now() }).catch(() => {});
+    Net.putShot(net.code, { seq: p.seq, by: net.pid, k: 'bowl', s: net.startSeq, p: { x: p.x, z: p.z, speed: p.speed, angleDeg: p.angleDeg, spin: p.spin }, at: Date.now() }).catch(() => {});
   };
   bowling.onShotEnd = (res) => {
     if (!net.code) return;
@@ -413,7 +477,7 @@ async function startBowlingOnline(mode, names, slot, games) {
 async function hostStartMatch() {
   const room = net.room; if (!room) return;
   const players = Net.sortPlayers(room.players);
-  const cfg = { game: room.meta.game, mode: room.meta.mode, games: room.meta.games || 1 };
+  const cfg = { game: room.meta.game, mode: room.meta.mode, games: room.meta.games || 1, teams: room.meta.teams || null };
   if (players.length < 2) { toast('친구가 들어와야 시작할 수 있어요'); return; }
   const mySlot = Math.max(0, players.findIndex((p) => p.id === net.pid));
   const names = players.map((p, i) => p.name || `P${i + 1}`);
@@ -437,22 +501,40 @@ function renderRoom(room) {
   const players = Net.sortPlayers(room.players);
   const now = Date.now();
   net.isHost = meta.hostId === net.pid;
-  const key = JSON.stringify([meta.game, meta.mode, meta.games, meta.maxPlayers, meta.status, meta.hostId, players.map((p) => [p.id, p.name, p.ready, p.slot, now - (p.lastSeen || 0) < 12000])]);
+  const key = JSON.stringify([meta.game, meta.mode, meta.games, meta.maxPlayers, meta.status, meta.hostId, meta.teams || null, players.map((p) => [p.id, p.name, p.ready, p.slot, p.team, now - (p.lastSeen || 0) < 12000])]);
   if (key === net.lastRoomKey) return;
   net.lastRoomKey = key;
   $('room-code').textContent = net.code || '----';
-  const poolName = meta.game === 'pool' ? (POOL_MODES[meta.mode] ? POOL_MODES[meta.mode].sub.toUpperCase() : meta.mode) : '';
-  const bowlName = meta.mode === 'spare' ? 'SPARE CHALLENGE' : `${meta.games || 1} GAME${(meta.games || 1) > 1 ? 'S' : ''}`;
-  $('room-game').textContent = meta.game === 'pool' ? `BILLIARDS  ·  ${poolName}  ·  2 PLAYERS` : `BOWLING  ·  ${bowlName}  ·  2-4 PLAYERS`;
+  const poolName = meta.game === 'pool' ? (POOL_MODES[meta.mode] ? POOL_MODES[meta.mode].name : meta.mode) : '';
+  const bowlName = meta.mode === 'spare' ? '스페어 챌린지' : `${meta.games || 1}게임`;
+  const teamInfo = meta.teams && meta.teams.teamNames ? `${meta.teams.teamNames.length}팀 × ${meta.teams.membersPerTeam}명` : '';
+  $('room-game').textContent = meta.game === 'pool' ? `당구  ·  ${poolName}  ·  2인`
+    : (teamInfo ? `볼링  ·  팀 리그  ·  ${teamInfo}  ·  ${bowlName}` : `볼링  ·  ${bowlName}  ·  2~4인`);
   $('room-count').textContent = `${players.length} / ${meta.maxPlayers || 2}`;
-  const st = $('room-status'); st.textContent = meta.status === 'lobby' ? 'WAITING' : 'IN GAME'; st.classList.remove('fail');
+  const st = $('room-status'); st.textContent = meta.status === 'lobby' ? '대기 중' : '경기 중'; st.classList.remove('fail');
   $('room-players').innerHTML = players.map((p, i) => {
     const off = p.lastSeen && now - p.lastSeen > 12000;
     const isHost = p.id === meta.hostId;
-    const tag = off ? 'OFFLINE' : isHost ? 'HOST' : (p.ready ? 'READY' : 'NOT READY');
+    const tag = off ? '오프라인' : isHost ? '방장' : (p.ready ? '준비 완료' : '준비 전');
     const cls = off ? 'off' : isHost ? 'host' : (p.ready ? 'ready' : '');
-    return `<li><span class="pl-idx">${String(i + 1).padStart(2, '0')}</span><span class="pl-name">${esc(p.name || 'PLAYER')}</span><span class="pl-tag ${cls}"><span class="dot"></span>${tag}</span></li>`;
+    return `<li><span class="pl-idx">${String(i + 1).padStart(2, '0')}</span><span class="pl-name">${esc(p.name || '플레이어')}</span><span class="pl-tag ${cls}"><span class="dot"></span>${tag}</span></li>`;
   }).join('');
+  // team league: live team assignment (host picks the team per player; auto by joining order otherwise)
+  const teamsWrap = $('room-teams');
+  if (teamsWrap) {
+    if (meta.teams && meta.teams.teamNames && meta.teams.teamNames.length > 1) {
+      const tn = meta.teams.teamNames, per = Math.max(1, meta.teams.membersPerTeam | 0 || 1);
+      teamsWrap.classList.remove('hidden');
+      teamsWrap.innerHTML = players.map((p, i) => {
+        const t = typeof p.team === 'number' ? Math.max(0, Math.min(tn.length - 1, p.team)) : Math.floor(i / per);
+        const opts = tn.map((nm, ti) => `<option value="${ti}"${ti === t ? ' selected' : ''}>${esc(nm)}</option>`).join('');
+        return `<div class="room-team-row"><span class="rt-idx">${String(i + 1).padStart(2, '0')}</span><span class="rt-name">${esc(p.name || '플레이어')}</span>${net.isHost ? `<select class="rt-sel" data-pid="${p.id}" aria-label="team">${opts}</select>` : `<span class="rt-tag">${esc(tn[t] || '')}</span>`}</div>`;
+      }).join('') + `<p class="room-meta">팀 합산 총점 · 평균으로 겨룹니다 · 방장이 팀을 바꿀 수 있어요</p>`;
+      teamsWrap.querySelectorAll('select.rt-sel').forEach((sel) => sel.addEventListener('change', () => {
+        Net.setPlayerTeam(net.code, sel.dataset.pid, parseInt(sel.value, 10)).then(() => { net.lastRoomKey = ''; }).catch(() => {});
+      }));
+    } else { teamsWrap.classList.add('hidden'); teamsWrap.innerHTML = ''; }
+  }
   const meP = players.find((p) => p.id === net.pid);
   $('room-start').classList.toggle('hidden', !net.isHost);
   $('room-ready').classList.toggle('hidden', net.isHost);
@@ -464,7 +546,7 @@ function renderRoom(room) {
 
 /* ------------------------------ join / nickname ------------------------------ */
 function openJoinModal(opts = {}) {
-  $('join-kicker').textContent = opts.kicker || 'JOIN ROOM';
+  $('join-kicker').textContent = opts.kicker || '방 참가';
   $('join-title').textContent = opts.title || '방 코드 입력';
   $('join-code-input').value = opts.code || '';
   $('join-nick').value = Net.getNick();
@@ -506,7 +588,7 @@ function banner(which, msg, dur = 2) {
   clearTimeout(bannerTimers[which]);
   if (dur > 0) bannerTimers[which] = setTimeout(() => el.classList.remove('show'), dur * 1000);
   if (which === 'bowl' && bowling) {
-    bowling.hudMessage = msg; bowling._soundCount; bowling._drawMonitor(!!(app.crt && app.crt.anim));
+    bowling.hudMessage = msg; bowling._drawMonitor();
   }
 }
 
@@ -515,7 +597,7 @@ function poolHud(h) {
   if (!h) return;
   if (h.mode) poolHudState = { ...poolHudState, ...h }; else Object.assign(poolHudState, h);
   const s = poolHudState;
-  if (s.mode) $('pool-mode-name').textContent = ((POOL_MODES[s.mode] && POOL_MODES[s.mode].sub) || s.mode).toUpperCase();
+  if (s.mode) $('pool-mode-name').textContent = (POOL_MODES[s.mode] && POOL_MODES[s.mode].name) || s.mode;
   if (s.players) {
     $('pool-players').innerHTML = s.players.map((n, i) => {
       const sc = s.scores && s.scores[i] ? s.scores[i] : '';
@@ -523,7 +605,7 @@ function poolHud(h) {
     }).join('');
   }
   if (s.turnName !== undefined) {
-    let t = s.isAI ? 'AI TURN' : (s.myTurn === false ? 'WAITING · ' + s.turnName : s.turnName);
+    let t = s.isAI ? 'AI 차례' : (s.myTurn === false ? '상대 차례 · ' + s.turnName : s.turnName);
     if (s.extra) t += ' · ' + s.extra;
     $('pool-turn').textContent = t;
   }
@@ -535,9 +617,31 @@ function poolHud(h) {
     $('pool-power-fill').style.width = pct + '%';
   }
   if (s.spin) drawSpinWidget(s.spin.side, s.spin.vert);
-  if (s.cameraMode) $('pool-cam-mode').textContent = String(s.cameraMode).toUpperCase();
-  const canShoot = s.state === 'aim' && !s.isAI && s.myTurn !== false && !s.ballInHand;
+  if (s.cameraMode) $('pool-cam-mode').textContent = ({ low: '근접', high: '3/4', top: '탑뷰' }[s.cameraMode] || s.cameraMode);
+  // v1.2 official-rule controls: 8-ball call pocket / 9-ball push out
+  const onEightNow = s.mode === '8ball' && s.onEight;
+  const needCall = onEightNow && s.state === 'aim' && (s.calledPocket === null || s.calledPocket === undefined);
+  const canShoot = s.state === 'aim' && !s.isAI && s.myTurn !== false && !s.ballInHand && !needCall && !s.camLock;
   $('pool-shoot').classList.toggle('disabled', !canShoot);
+  const callEl = $('pool-call');
+  if (callEl) {
+    // visible for the whole 8-ball phase on your turn (shows the called pocket during the shot too)
+    const showCall = onEightNow && s.state !== 'over' && !s.isAI && s.myTurn !== false;
+    callEl.classList.toggle('hidden', !showCall);
+    const called = s.calledPocket !== null && s.calledPocket !== undefined ? s.calledPocket : s.shotCall;
+    callEl.querySelectorAll('button').forEach((b) => b.classList.toggle('selected', called === parseInt(b.dataset.pocket, 10)));
+  }
+  const po = $('pool-pushout');
+  if (po) {
+    const avail = s.mode === '9ball' && s.state === 'aim' && !s.isAI && s.myTurn !== false && (s.pushOutAvailable || s.pushOutPending);
+    po.classList.toggle('hidden', !avail);
+    po.classList.toggle('selected', !!s.pushOutPending);
+    const sp = po.querySelector('span'); if (sp) sp.textContent = s.pushOutPending ? '푸시 아웃 ✓' : '푸시 아웃';
+  }
+  const tgt = $('pool-target-tag');
+  if (tgt) tgt.textContent = (s.mode === '3cushion' || s.mode === '4ball') ? `목표 ${s.target}점` : '';
+  const gb = $('pool-guide-btn');
+  if (gb) { gb.classList.toggle('selected', !!s.hard); const gl = $('pool-guide-label'); if (gl) gl.textContent = s.hard ? '하드 모드' : '가이드 켜짐'; }
 }
 
 function drawSpinWidget(side, vert) {
@@ -576,22 +680,27 @@ function bowlHud(h) {
   const s = bowlHudState;
   if (s.mode) {
     $('bowl-status').textContent = s.mode === 'spare'
-      ? `STAGE ${(s.stage | 0) + 1}/5 · ${s.stageName || ''}`
-      : `GAME ${s.game || 1}/${s.games || 1} · FRAME ${Math.min(10, (s.frame | 0) + 1)}/10`;
+      ? `${(s.stage | 0) + 1}단계/5 · ${s.stageName || ''}`
+      : `${s.game || 1}/${s.games || 1}게임 · ${Math.min(10, (s.frame | 0) + 1)}프레임`;
   }
   const n = s.players || 1;
   const names = [];
   for (let i = 0; i < n; i++) names.push((s.names && s.names[i]) || (i === 0 ? '플레이어' : `플레이어 ${i + 1}`));
   const totals = s.totals || [];
-  if (s.mode !== 'spare') {
-    $('bowl-players').innerHTML = names.map((nm, i) => `<span class="pl${i === s.turn ? ' active' : ''}">${esc(nm)}${totals[i] !== undefined ? ' · ' + totals[i] : ''}</span>`).join('');
+  if (s.mode !== 'spare' && s.isTeam) {
+    // team league: live team totals on the top strip (current team glows)
+    $('bowl-players').innerHTML = (s.teamNames || []).map((tn, i) => `<span class="pl${i === s.turnTeam ? ' active' : ''}">${esc(tn)} · ${s.teamTotals ? s.teamTotals[i] : 0}</span>`).join('');
+  } else if (s.mode !== 'spare') {
+    const shown = names.length > 6 ? names.slice(0, 6) : names;
+    $('bowl-players').innerHTML = shown.map((nm, i) => `<span class="pl${i === s.turn ? ' active' : ''}">${esc(nm)}${totals[i] !== undefined ? ' · ' + totals[i] : ''}</span>`).join('') + (names.length > 6 ? `<span class="pl">+${names.length - 6}</span>` : '');
   } else {
-    $('bowl-players').innerHTML = `<span class="pl active">${esc(s.stageName || 'SPARE')}</span>`;
+    $('bowl-players').innerHTML = `<span class="pl active">${esc(s.stageName || '스페어')}</span>`;
   }
-  $('bowl-turn').textContent = s.myTurn === false ? 'WAITING' : (s.isAI ? 'AI THROW' : '');
+  const teamPrefix = s.isTeam && s.teamNames && s.turnTeam >= 0 ? s.teamNames[s.turnTeam] + ' · ' : '';
+  $('bowl-turn').textContent = s.myTurn === false ? '상대 차례' : (s.isAI ? 'AI 투구' : (s.isTeam ? `${teamPrefix}${s.playerName || ''}` : (s.players > 1 ? (s.playerName || '') : '')));
   const can = !!s.canThrow;
   $('bowl-throw').classList.toggle('disabled', !can);
-  $('bowl-hint').textContent = s.myTurn === false ? 'WAITING FOR OPPONENT' : (s.isAI ? 'AI THROWING' : (s.state === 'aim' ? 'FLICK UP TO THROW · DRAG TO MOVE' : ''));
+  $('bowl-hint').textContent = s.myTurn === false ? '상대 차례를 기다리는 중' : (s.isAI ? 'AI가 투구합니다' : (s.state === 'aim' ? '위로 스와이프해서 투구 · 좌우로 드래그해서 위치 이동' : ''));
   setRulerMarker(s.x || 0);
 }
 
@@ -605,7 +714,7 @@ function updateGauge(dt) {
   if (gauge.active && !(bowling && bowling._canThrow && bowling._canThrow())) resetGauge();
   if (!gauge.active) {
     g.classList.add('idle'); g.classList.remove('hook');
-    $('gauge-label').textContent = 'POWER'; $('gauge-val').textContent = '—'; $('gauge-needle').style.left = '0%';
+    $('gauge-label').textContent = '파워'; $('gauge-val').textContent = '—'; $('gauge-needle').style.left = '0%';
     return;
   }
   g.classList.remove('idle'); g.classList.toggle('hook', gauge.stage === 'hook');
@@ -613,12 +722,12 @@ function updateGauge(dt) {
   const ph = gauge.t % 2; const tri = ph < 1 ? ph : 2 - ph;   // 0 → 1 → 0 sweep
   if (gauge.stage === 'power') {
     gauge.needle = tri;
-    $('gauge-label').textContent = 'POWER';
+    $('gauge-label').textContent = '파워';
     $('gauge-val').textContent = Math.round((0.2 + 0.8 * tri) * 100) + '%';
   } else {
     gauge.needle = tri * 2 - 1;
-    $('gauge-label').textContent = 'HOOK';
-    $('gauge-val').textContent = gauge.needle > 0.05 ? 'L ' + Math.round(gauge.needle * 90) : gauge.needle < -0.05 ? 'R ' + Math.round(-gauge.needle * 90) : 'STRAIGHT';
+    $('gauge-label').textContent = '훅';
+    $('gauge-val').textContent = gauge.needle > 0.05 ? 'L ' + Math.round(gauge.needle * 90) : gauge.needle < -0.05 ? 'R ' + Math.round(-gauge.needle * 90) : '일직선';
   }
   $('gauge-needle').style.left = (tri * 100).toFixed(1) + '%';
 }
@@ -665,15 +774,28 @@ function setRulerMarker(x) {
 function onGameOver(info) {
   const online = !!(lastGame && String(lastGame.kind).endsWith('Online'));
   show($('overlay'));
-  $('ov-kicker').textContent = info.mode === 'spare' ? 'CHALLENGE COMPLETE' : 'MATCH RESULT';
-  let title = 'GAME OVER';
+  $('ov-kicker').textContent = info.mode === 'spare' ? '도전 완료' : (info.isTeam ? '팀 리그 결과' : '경기 결과');
+  let title = '경기 종료';
   const names = info.names || null;
   const w = info.winner;
-  if (info.mode === 'spare') title = 'CHALLENGE COMPLETE';
-  else if (w === -1) title = 'DRAW';
+  const board = $('ov-board');
+  if (board) board.innerHTML = '';
+  if (info.mode === 'spare') title = '도전 완료';
+  else if (info.isTeam && info.teamRanking) {
+    const top = info.teamRanking[0];
+    title = info.winnerTeam === -1 ? '무승부' : `${top.name} 팀 우승`;
+    if (board) {
+      board.classList.remove('hidden');
+      board.innerHTML = '<table class="rank-table"><thead><tr><th>#</th><th>TEAM</th><th>MEMBERS</th><th>TOTAL</th><th>AVG</th></tr></thead><tbody>' +
+        info.teamRanking.map((r, i) => `<tr class="rk-${i}"><td>${i + 1}</td><td class="rt-team">${esc(r.name)}</td><td class="rt-mem">${r.members.map((m) => `${esc(m.name)} <b>${m.total}</b>`).join(' · ')}</td><td class="rt-total">${r.total}</td><td>${r.avg}</td></tr>`).join('') +
+        '</tbody></table>' +
+        (info.individualRanking && info.individualRanking.length > 1
+          ? '<p class="rank-sub">개인 순위 · ' + info.individualRanking.map((r, i) => `${i + 1}. ${esc(r.name)}(${esc(r.teamName)}) ${r.total}`).join('  ·  ') + '</p>' : '');
+    }
+  } else if (w === -1) title = '무승부';
   else if (names && names[w]) title = `${names[w]} WINS`;
-  else if (lastGame && lastGame.kind === 'pool') title = w === 0 ? 'YOU WIN' : 'AI WINS';
-  else title = w === 0 ? 'YOU WIN' : 'AI WINS';
+  else if (lastGame && lastGame.kind === 'pool') title = w === 0 ? '승리!' : 'AI 승리';
+  else title = w === 0 ? '승리!' : 'AI 승리';
   $('ov-title').textContent = title;
   $('ov-sub').textContent = info.message || '';
   const again = $('ov-again');
@@ -685,18 +807,42 @@ function onGameOver(info) {
 /* ------------------------------ wiring ------------------------------ */
 function updatePoolHomeUI() {
   const online = poolOpts.opp === 'online';
-  $('pool-cta-label').textContent = online ? 'CREATE ROOM' : 'START MATCH';
+  // carom game target score (3-cushion 10/15/20/30 · 4-ball 100/150/200)
+  const tField = $('pool-target-field'), tWrap = $('pool-target');
+  if (tField && tWrap) {
+    const opts = (poolOpts.mode === '3cushion') ? [10, 15, 20, 30] : (poolOpts.mode === '4ball') ? [100, 150, 200] : null;
+    if (opts) {
+      tField.classList.remove('hidden');
+      if (poolOpts.target == null || !opts.includes(poolOpts.target)) poolOpts.target = opts[0] === 10 ? 15 : opts[0];
+      if (poolOpts.mode === '4ball' && poolOpts.target === 15) poolOpts.target = 100;
+      tWrap.innerHTML = opts.map((v) => `<button class="seg-btn${v === poolOpts.target ? ' selected' : ''}" data-target="${v}">${v}점</button>`).join('');
+      tWrap.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+        app.audio.play('ui_select'); tWrap.querySelectorAll('button').forEach((x) => x.classList.remove('selected')); b.classList.add('selected');
+        poolOpts.target = parseInt(b.dataset.target, 10);
+      }));
+    } else { tField.classList.add('hidden'); poolOpts.target = null; }
+  }
+  $('pool-cta-label').textContent = online ? '방 만들기' : '경기 시작';
   $('pool-join-code').classList.toggle('hidden', !online);
-  $('pool-cta-note').textContent = online ? '2인 실시간 대전 · 방 코드로 친구 초대' : (poolOpts.opp === '2p' ? '한 화면에서 2인 번갈아 플레이' : poolOpts.opp === 'solo' ? '자유롭게 즐기는 연습' : 'AI와 1:1 대전');
+  $('pool-cta-note').textContent = (online ? '2인 실시간 대전 · 방 코드로 친구 초대' : (poolOpts.opp === '2p' ? '한 화면에서 2인 번갈아 플레이' : poolOpts.opp === 'solo' ? '자유롭게 즐기는 연습' : 'AI와 1:1 대전')) + (poolOpts.hard ? ' · 하드 모드(가이드 숨김)' : '');
+  const pcl = $('pool-cta-label'); if (pcl) pcl.textContent = online ? '방 만들기' : '경기 시작';
 }
 function updateBowlHomeUI() {
-  const online = bowlOpts.opp === 'online';
   const spare = bowlOpts.mode === 'spare';
-  $('bowl-cta-label').textContent = online ? 'CREATE ROOM' : 'START MATCH';
+  const team = !spare && bowlOpts.format === 'team';
+  const online = team ? bowlOpts.teamNet === 'online' : bowlOpts.opp === 'online';
+  $('bowl-cta-label').textContent = online ? '방 만들기' : '경기 시작';
   $('bowl-join-code').classList.toggle('hidden', !online);
   $('bowl-games-field').style.display = spare ? 'none' : '';
-  $('bowl-opp-field').style.display = spare ? 'none' : '';
-  $('bowl-cta-note').textContent = online ? '2~4인 실시간 대전 · 방 코드로 친구 초대' : spare ? '5단계 스페어 스플릿 챌린지' : `${bowlOpts.games}게임 · ${bowlOpts.opp === '2p' ? '2인 로컬' : bowlOpts.opp === 'solo' ? '혼자' : 'AI 대전'}`;
+  $('bowl-format-field').style.display = spare ? 'none' : '';
+  $('bowl-opp-field').style.display = (spare || team) ? 'none' : '';
+  $('bowl-team-field').classList.toggle('hidden', !team);
+  if (team) buildTeamInputs();
+  const n = bowlOpts.teams * bowlOpts.members;
+  $('bowl-cta-note').textContent = team
+    ? (online ? `볼링 팀 리그 ${bowlOpts.teams}팀 × ${bowlOpts.members}명 = ${n}명 · 온라인 방으로 초대`
+      : `볼링 팀 리그 ${bowlOpts.teams}팀 × ${bowlOpts.members}명 = ${n}명 · 한 기기에서 번갈아 · ${bowlOpts.games}게임`)
+    : online ? '2~4인 실시간 대전 · 방 코드로 친구 초대' : spare ? '5단계 스페어 스플릿 챌린지' : `${bowlOpts.games}게임 · ${bowlOpts.opp === '2p' ? '2인 대결' : bowlOpts.opp === 'solo' ? '혼자' : 'AI 대전'}`;
 }
 function selectSeg(container, btn) {
   container.querySelectorAll('.seg-btn, .tab').forEach((x) => x.classList.remove('selected'));
@@ -717,11 +863,12 @@ function wireUI() {
   // pool home
   $('pool-home-back').addEventListener('click', () => { app.audio.play('ui_back'); goHub(); });
   $('pool-home-sound').addEventListener('click', toggleMute);
-  document.querySelectorAll('#pool-modes .tab').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('pool-modes'), b); poolOpts.mode = b.dataset.mode; }));
+  document.querySelectorAll('#pool-modes .tab').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('pool-modes'), b); poolOpts.mode = b.dataset.mode; poolOpts.target = null; updatePoolHomeUI(); }));
   document.querySelectorAll('#pool-opponents .seg-btn').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('pool-opponents'), b); poolOpts.opp = b.dataset.opp; updatePoolHomeUI(); }));
+  document.querySelectorAll('#pool-guide-seg .seg-btn').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('pool-guide-seg'), b); poolOpts.hard = b.dataset.guide === 'hard'; updatePoolHomeUI(); }));
   $('pool-menu-start').addEventListener('click', () => {
     app.audio.play('ui_confirm');
-    if (poolOpts.opp === 'online') createRoom('pool', poolOpts.mode, 1);
+    if (poolOpts.opp === 'online') createRoom('pool', poolOpts.mode, 1, {});
     else startPoolLocal(poolOpts.mode, poolOptionsFromUI(poolOpts.mode, poolOpts.opp));
   });
   $('pool-join-code').addEventListener('click', () => { app.audio.play('ui_click'); net.roomStage = 'pool'; openJoinModal({}); });
@@ -732,9 +879,17 @@ function wireUI() {
   document.querySelectorAll('#bowl-modes .tab').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('bowl-modes'), b); bowlOpts.mode = b.dataset.mode; updateBowlHomeUI(); }));
   document.querySelectorAll('#bowl-games .seg-btn').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('bowl-games'), b); bowlOpts.games = parseInt(b.dataset.games, 10) || 1; updateBowlHomeUI(); }));
   document.querySelectorAll('#bowl-opponents .seg-btn').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('bowl-opponents'), b); bowlOpts.opp = b.dataset.opp; updateBowlHomeUI(); }));
+  document.querySelectorAll('#bowl-format .seg-btn').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('bowl-format'), b); bowlOpts.format = b.dataset.format; updateBowlHomeUI(); }));
+  document.querySelectorAll('#bowl-teams .seg-btn').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('bowl-teams'), b); bowlOpts.teams = parseInt(b.dataset.teams, 10) || 3; updateBowlHomeUI(); }));
+  document.querySelectorAll('#bowl-members .seg-btn').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('bowl-members'), b); bowlOpts.members = parseInt(b.dataset.members, 10) || 3; updateBowlHomeUI(); }));
+  document.querySelectorAll('#bowl-team-net .seg-btn').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('bowl-team-net'), b); bowlOpts.teamNet = b.dataset.net; updateBowlHomeUI(); }));
   $('bowl-menu-start').addEventListener('click', () => {
     app.audio.play('ui_confirm');
-    if (bowlOpts.opp === 'online' && bowlOpts.mode === 'classic') createRoom('bowling', bowlOpts.mode, bowlOpts.games);
+    if (bowlOpts.mode === 'classic' && bowlOpts.format === 'team') {
+      const teams = collectTeams();
+      if (bowlOpts.teamNet === 'online') createRoom('bowling', 'classic', bowlOpts.games, { teams, gameKind: 'team' });
+      else startBowlingLocal('classic', bowlOptionsFromUI('classic', '2p', bowlOpts.games));
+    } else if (bowlOpts.opp === 'online' && bowlOpts.mode === 'classic') createRoom('bowling', bowlOpts.mode, bowlOpts.games, {});
     else startBowlingLocal(bowlOpts.mode, bowlOptionsFromUI(bowlOpts.mode, bowlOpts.opp, bowlOpts.games));
   });
   $('bowl-join-code').addEventListener('click', () => { app.audio.play('ui_click'); net.roomStage = 'bowl'; openJoinModal({}); });
@@ -770,7 +925,10 @@ function wireUI() {
   $('nick-cancel').addEventListener('click', () => { app.audio.play('ui_back'); hide($('nick-modal')); });
   $('nick-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('nick-save').click(); });
 
-  // pool HUD
+  // pool HUD (v1.2 official-rule controls)
+  document.querySelectorAll('#pool-call-pockets button').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); pool.callPocket(parseInt(b.dataset.pocket, 10)); }));
+  $('pool-pushout').addEventListener('click', (e) => { e.stopPropagation(); pool.togglePushOut(); });
+  $('pool-guide-btn').addEventListener('click', (e) => { e.stopPropagation(); pool.toggleGuide(); });
   $('pool-back').addEventListener('click', () => { app.audio.play('ui_back'); onGameBack(); });
   $('pool-mute').addEventListener('click', toggleMute);
   $('pool-cam').addEventListener('click', () => { app.audio.play('ui_select'); pool.toggleCamera(); });
@@ -844,7 +1002,7 @@ function aimSyncTick() {
 
 function toggleMute() {
   muted = !muted; app.audio.unlock(); app.audio.setMuted(muted);
-  const lbl = muted ? 'SOUND OFF' : 'SOUND ON';
+  const lbl = muted ? '소리 꺼짐' : '소리 켜짐';
   const bs = $('btn-sound-label'); if (bs) bs.textContent = lbl;
   const use = muted ? '#i-mute' : '#i-sound';
   for (const id of ['btn-sound', 'pool-home-sound', 'bowl-home-sound', 'pool-mute', 'bowl-mute']) {

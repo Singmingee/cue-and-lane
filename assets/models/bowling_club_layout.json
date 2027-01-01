@@ -1,0 +1,925 @@
+{
+ "meta": {
+  "title": "CUE & LANE v1.2 — Bowling Club (tiunov.se) 실측 레이아웃",
+  "generated": "2027-01-01T13:40:54",
+  "source": {
+   "file": "attachments/2027-01-01/bowling_club-f789cb3887444cbc86b3d92cedbec819.glb",
+   "sketchfab": "https://sketchfab.com/3d-models/bowling-club-0b8fae45fcda4fe78f93bb2a899401a6",
+   "author": "tiunov.se",
+   "license": "CC-BY-4.0",
+   "sourceTris": 525086,
+   "sourceNodes": 408
+  },
+  "optimized": {
+   "file": "models/bowling_club_opt.glb",
+   "tris": 103394,
+   "sizeMB": 2.97,
+   "nodes": 64,
+   "drawCallsRenderedMinusHiddenPins": 54
+  },
+  "units": "metres (three.js world units = 1 m)"
+ },
+ "frame": {
+  "axes": "+X = bowler's right when facing the pins, +Y = up, -Z = down the lanes toward the pins",
+  "origin": "lane surface plane y=0, foul line z=0, x=0 = centre between the 4 lanes",
+  "pins": "toward -Z",
+  "laneOrder": "L1..L4 = left to right as seen by the bowler (ascending X)"
+ },
+ "transform": {
+  "note": "applied & baked into bowling_club_opt.glb (vertices already in game frame; every node has no own transform)",
+  "usbcFoulToHeadPin_m": 18.288,
+  "sourceFoulLineX_model": 20.88804,
+  "sourceHeadPin_model": [
+   -5.5994,
+   -26.1099
+  ],
+  "sourceLaneCentreZ_model": -27.34112,
+  "scaleFactor": 0.69044,
+  "formula": "x = -S*(z_m - Zc); y = S*y_m; z = S*(x_m - FOUL_X)   (S=scaleFactor, Zc=sourceLaneCentreZ_model, FOUL_X=sourceFoulLineX_model)",
+  "inverseFormula": "x_m = z/S + FOUL_X; y_m = y/S; z_m = Zc - x/S",
+  "matrixRowMajor": [
+   [
+    0,
+    0,
+    -0.69044,
+    -18.877419
+   ],
+   [
+    0,
+    0.69044,
+    0,
+    0
+   ],
+   [
+    0.69044,
+    0,
+    0,
+    -14.421948
+   ],
+   [
+    0,
+    0,
+    0,
+    1
+   ]
+  ],
+  "unscaledModelExtras": {
+   "laneWidthBetweenStrips": 1.3634,
+   "lanePitch_model": [
+    -2.4998,
+    -2.4306,
+    -2.4998
+   ]
+  }
+ },
+ "lanes": [
+  {
+   "index": 1,
+   "id": "L1",
+   "centerX": -2.565,
+   "width": 0.9413,
+   "surfaceY": 0.0,
+   "foulLineZ": 0.0,
+   "headPinZ": -18.288,
+   "laneEndZ": -18.2208,
+   "pinDeckZ": -18.2208,
+   "pinDeckDepth": 0.6476,
+   "pinDeckBackZ": -18.8684,
+   "backWallZ": -18.8684,
+   "maskingWallZ": -18.3091,
+   "monitorWallZ": -17.6244,
+   "monitorCasingFrontZ": -17.6055,
+   "shutterNode": "PinDeckShutter_L1",
+   "staticPinNodes": [],
+   "adjacentBallReturns": [
+    "BallReturn_1"
+   ],
+   "monitor": {
+    "lane": 1,
+    "node": "MonitorScreen_L1",
+    "material": "MonitorScreen",
+    "meshNode": "Plane001_tv_0",
+    "center": [
+     -2.5692,
+     1.2479,
+     -17.6244
+    ],
+    "width": 0.8703,
+    "height": 0.555,
+    "yMin": 0.9704,
+    "yMax": 1.5254,
+    "xMin": -3.0043,
+    "xMax": -2.1341,
+    "z": -17.6244,
+    "facing": "+Z (toward bowler)",
+    "uv": "u: +X right (bowler view) 0..1, v: top->bottom 0..1, 0..1 fills the screen quad"
+   }
+  },
+  {
+   "index": 2,
+   "id": "L2",
+   "centerX": -0.8391,
+   "width": 0.9414,
+   "surfaceY": 0.0,
+   "foulLineZ": 0.0,
+   "headPinZ": -18.288,
+   "laneEndZ": -18.2208,
+   "pinDeckZ": -18.2208,
+   "pinDeckDepth": 0.6476,
+   "pinDeckBackZ": -18.8684,
+   "backWallZ": -18.8684,
+   "maskingWallZ": -18.3091,
+   "monitorWallZ": -17.6244,
+   "monitorCasingFrontZ": -17.6055,
+   "shutterNode": null,
+   "staticPinNodes": [
+    "Bowling_pin012",
+    "Bowling_pin010",
+    "Bowling_pin011",
+    "Bowling_pin007",
+    "Bowling_pin008",
+    "Bowling_pin009",
+    "Bowling_pin001",
+    "Bowling_pin002",
+    "Bowling_pin004",
+    "Bowling_pin006"
+   ],
+   "adjacentBallReturns": [
+    "BallReturn_1",
+    "BallReturn_2"
+   ],
+   "monitor": {
+    "lane": 2,
+    "node": "MonitorScreen_L2",
+    "material": "MonitorScreen",
+    "meshNode": "Plane001_tv_0",
+    "center": [
+     -0.8435,
+     1.2479,
+     -17.6244
+    ],
+    "width": 0.8703,
+    "height": 0.555,
+    "yMin": 0.9704,
+    "yMax": 1.5254,
+    "xMin": -1.2787,
+    "xMax": -0.4084,
+    "z": -17.6244,
+    "facing": "+Z (toward bowler)",
+    "uv": "u: +X right (bowler view) 0..1, v: top->bottom 0..1, 0..1 fills the screen quad"
+   }
+  },
+  {
+   "index": 3,
+   "id": "L3",
+   "centerX": 0.8391,
+   "width": 0.9414,
+   "surfaceY": 0.0,
+   "foulLineZ": 0.0,
+   "headPinZ": -18.288,
+   "laneEndZ": -18.2208,
+   "pinDeckZ": -18.2208,
+   "pinDeckDepth": 0.6476,
+   "pinDeckBackZ": -18.8684,
+   "backWallZ": -18.8684,
+   "maskingWallZ": -18.3091,
+   "monitorWallZ": -17.6244,
+   "monitorCasingFrontZ": -17.6055,
+   "shutterNode": "PinDeckShutter_L3",
+   "staticPinNodes": [],
+   "adjacentBallReturns": [
+    "BallReturn_2",
+    "BallReturn_3"
+   ],
+   "monitor": {
+    "lane": 3,
+    "node": "MonitorScreen_L3",
+    "material": "MonitorScreen",
+    "meshNode": "Plane001_tv_0",
+    "center": [
+     0.8436,
+     1.2479,
+     -17.6244
+    ],
+    "width": 0.8703,
+    "height": 0.555,
+    "yMin": 0.9704,
+    "yMax": 1.5254,
+    "xMin": 0.4084,
+    "xMax": 1.2787,
+    "z": -17.6244,
+    "facing": "+Z (toward bowler)",
+    "uv": "u: +X right (bowler view) 0..1, v: top->bottom 0..1, 0..1 fills the screen quad"
+   }
+  },
+  {
+   "index": 4,
+   "id": "L4",
+   "centerX": 2.565,
+   "width": 0.9413,
+   "surfaceY": 0.0,
+   "foulLineZ": 0.0,
+   "headPinZ": -18.288,
+   "laneEndZ": -18.2208,
+   "pinDeckZ": -18.2208,
+   "pinDeckDepth": 0.6476,
+   "pinDeckBackZ": -18.8684,
+   "backWallZ": -18.8684,
+   "maskingWallZ": -18.3091,
+   "monitorWallZ": -17.6244,
+   "monitorCasingFrontZ": -17.6055,
+   "shutterNode": "PinDeckShutter_L4",
+   "staticPinNodes": [],
+   "adjacentBallReturns": [
+    "BallReturn_3"
+   ],
+   "monitor": {
+    "lane": 4,
+    "node": "MonitorScreen_L4",
+    "material": "MonitorScreen",
+    "meshNode": "Plane001_tv_0",
+    "center": [
+     2.5692,
+     1.2479,
+     -17.6244
+    ],
+    "width": 0.8703,
+    "height": 0.555,
+    "yMin": 0.9704,
+    "yMax": 1.5254,
+    "xMin": 2.1341,
+    "xMax": 3.0043,
+    "z": -17.6244,
+    "facing": "+Z (toward bowler)",
+    "uv": "u: +X right (bowler view) 0..1, v: top->bottom 0..1, 0..1 fills the screen quad"
+   }
+  }
+ ],
+ "lanePitch": [
+  1.7259,
+  1.6782,
+  1.7259
+ ],
+ "lanePitchNote": "middle pair (L2-L3) is 4.7 cm narrower than outer pairs in the source mesh",
+ "gutterGapBetweenLanesX": {
+  "L1_L2": 0.7846,
+  "L2_L3": 0.7368,
+  "L3_L4": 0.7846
+ },
+ "ledStripsX": [
+  -3.0357,
+  -2.0944,
+  -1.3098,
+  -0.3684,
+  0.3684,
+  1.3098,
+  2.0944,
+  3.0357
+ ],
+ "monitors": [
+  {
+   "lane": 1,
+   "node": "MonitorScreen_L1",
+   "material": "MonitorScreen",
+   "meshNode": "Plane001_tv_0",
+   "center": [
+    -2.5692,
+    1.2479,
+    -17.6244
+   ],
+   "width": 0.8703,
+   "height": 0.555,
+   "yMin": 0.9704,
+   "yMax": 1.5254,
+   "xMin": -3.0043,
+   "xMax": -2.1341,
+   "z": -17.6244,
+   "facing": "+Z (toward bowler)",
+   "uv": "u: +X right (bowler view) 0..1, v: top->bottom 0..1, 0..1 fills the screen quad"
+  },
+  {
+   "lane": 2,
+   "node": "MonitorScreen_L2",
+   "material": "MonitorScreen",
+   "meshNode": "Plane001_tv_0",
+   "center": [
+    -0.8435,
+    1.2479,
+    -17.6244
+   ],
+   "width": 0.8703,
+   "height": 0.555,
+   "yMin": 0.9704,
+   "yMax": 1.5254,
+   "xMin": -1.2787,
+   "xMax": -0.4084,
+   "z": -17.6244,
+   "facing": "+Z (toward bowler)",
+   "uv": "u: +X right (bowler view) 0..1, v: top->bottom 0..1, 0..1 fills the screen quad"
+  },
+  {
+   "lane": 3,
+   "node": "MonitorScreen_L3",
+   "material": "MonitorScreen",
+   "meshNode": "Plane001_tv_0",
+   "center": [
+    0.8436,
+    1.2479,
+    -17.6244
+   ],
+   "width": 0.8703,
+   "height": 0.555,
+   "yMin": 0.9704,
+   "yMax": 1.5254,
+   "xMin": 0.4084,
+   "xMax": 1.2787,
+   "z": -17.6244,
+   "facing": "+Z (toward bowler)",
+   "uv": "u: +X right (bowler view) 0..1, v: top->bottom 0..1, 0..1 fills the screen quad"
+  },
+  {
+   "lane": 4,
+   "node": "MonitorScreen_L4",
+   "material": "MonitorScreen",
+   "meshNode": "Plane001_tv_0",
+   "center": [
+    2.5692,
+    1.2479,
+    -17.6244
+   ],
+   "width": 0.8703,
+   "height": 0.555,
+   "yMin": 0.9704,
+   "yMax": 1.5254,
+   "xMin": 2.1341,
+   "xMax": 3.0043,
+   "z": -17.6244,
+   "facing": "+Z (toward bowler)",
+   "uv": "u: +X right (bowler view) 0..1, v: top->bottom 0..1, 0..1 fills the screen quad"
+  }
+ ],
+ "monitorCasing": {
+  "frontZ": -17.6055,
+  "backZ": -17.7572,
+  "screenFrontZ": -17.618,
+  "screenBackZ": -17.6739,
+  "yMin": 0.9603,
+  "yMax": 1.9212,
+  "signBox": {
+   "yMin": 1.6419,
+   "yMax": 1.9215,
+   "width": 0.8948
+  },
+  "perLane": [
+   {
+    "lane": 1,
+    "xMin": -3.0201,
+    "xMax": -2.1224,
+    "zMin": -17.7572,
+    "zMax": -17.6055,
+    "yMin": 0.9603,
+    "yMax": 1.9212
+   },
+   {
+    "lane": 2,
+    "xMin": -1.2903,
+    "xMax": -0.3946,
+    "zMin": -17.7572,
+    "zMax": -17.6055,
+    "yMin": 0.9603,
+    "yMax": 1.9212
+   },
+   {
+    "lane": 3,
+    "xMin": 0.3946,
+    "xMax": 1.2903,
+    "zMin": -17.7572,
+    "zMax": -17.6055,
+    "yMin": 0.9603,
+    "yMax": 1.9212
+   },
+   {
+    "lane": 4,
+    "xMin": 2.1224,
+    "xMax": 3.0201,
+    "zMin": -17.7572,
+    "zMax": -17.6055,
+    "yMin": 0.9603,
+    "yMax": 1.9212
+   }
+  ]
+ },
+ "neonAnchors": {
+  "note": "PG 네온 메쉬 6개(Line002~007, 64,728 tris)는 제거됨. 아래 앵커에 런타임 CanvasTexture로 \"CUE & LANE\" 네온을 그려 넣을 수 있음.",
+  "sideWalls": [
+   {
+    "wall": "-X (left)",
+    "center": [
+     -3.4777,
+     0.9614,
+     -8.4826
+    ],
+    "width": 1.423,
+    "height": 1.6003,
+    "thickness": 0.0479,
+    "normal": [
+     1,
+     0,
+     0
+    ],
+    "removedNode": "Line002",
+    "sourceCenterModel": [
+     8.6023,
+     1.3925,
+     -22.3043
+    ]
+   },
+   {
+    "wall": "+X (right)",
+    "center": [
+     3.4932,
+     0.9614,
+     -8.4826
+    ],
+    "width": 1.423,
+    "height": 1.6003,
+    "thickness": 0.0479,
+    "normal": [
+     -1,
+     0,
+     0
+    ],
+    "removedNode": "Line003",
+    "sourceCenterModel": [
+     8.6023,
+     1.3925,
+     -32.4005
+    ]
+   }
+  ],
+  "aboveMonitors": [
+   {
+    "lane": 1,
+    "center": [
+     -2.6239,
+     1.7795,
+     -17.6047
+    ],
+    "width": 0.1941,
+    "height": 0.2183,
+    "normal": [
+     0,
+     0,
+     1
+    ],
+    "removedNode": "Line004",
+    "sourceCenterModel": [
+     -4.6097,
+     2.5773,
+     -23.5408
+    ]
+   },
+   {
+    "lane": 2,
+    "center": [
+     -0.8751,
+     1.7795,
+     -17.6047
+    ],
+    "width": 0.1941,
+    "height": 0.2183,
+    "normal": [
+     0,
+     0,
+     1
+    ],
+    "removedNode": "Line005",
+    "sourceCenterModel": [
+     -4.6097,
+     2.5773,
+     -26.0737
+    ]
+   },
+   {
+    "lane": 3,
+    "center": [
+     0.8564,
+     1.7795,
+     -17.6047
+    ],
+    "width": 0.1941,
+    "height": 0.2183,
+    "normal": [
+     0,
+     0,
+     1
+    ],
+    "removedNode": "Line006",
+    "sourceCenterModel": [
+     -4.6097,
+     2.5773,
+     -28.5815
+    ]
+   },
+   {
+    "lane": 4,
+    "center": [
+     2.5878,
+     1.7795,
+     -17.6047
+    ],
+    "width": 0.1941,
+    "height": 0.2183,
+    "normal": [
+     0,
+     0,
+     1
+    ],
+    "removedNode": "Line007",
+    "sourceCenterModel": [
+     -4.6097,
+     2.5773,
+     -31.0892
+    ]
+   }
+  ]
+ },
+ "ballReturns": [
+  {
+   "node": "BallReturn_1",
+   "sourceName": "BOWLING BALL STAND WITHOUT BALLS004",
+   "centerX": -1.7113,
+   "zMin": 0.0288,
+   "zMax": 1.7146,
+   "xMin": -1.9803,
+   "xMax": -1.4423,
+   "height": 0.5885,
+   "decorativeBallNodes": [
+    "Bowling_ball020",
+    "Bowling_ball021",
+    "Bowling_ball022",
+    "Bowling_ball023",
+    "Bowling_ball024",
+    "Bowling_ball025",
+    "Bowling_ball026",
+    "Bowling_ball027",
+    "Bowling_ball028",
+    "Bowling_ball029"
+   ],
+   "ballCount": 10,
+   "ballLayerZ": [
+    0.757,
+    1.493
+   ]
+  },
+  {
+   "node": "BallReturn_2",
+   "sourceName": "BOWLING BALL STAND WITHOUT BALLS003",
+   "centerX": -0.0023,
+   "zMin": 0.0288,
+   "zMax": 1.7146,
+   "xMin": -0.2713,
+   "xMax": 0.2667,
+   "height": 0.5885,
+   "decorativeBallNodes": [
+    "Bowling_ball",
+    "Bowling_ball001",
+    "Bowling_ball002",
+    "Bowling_ball003",
+    "Bowling_ball004",
+    "Bowling_ball005",
+    "Bowling_ball006",
+    "Bowling_ball007",
+    "Bowling_ball008",
+    "Bowling_ball009"
+   ],
+   "ballCount": 10,
+   "ballLayerZ": [
+    0.757,
+    1.493
+   ]
+  },
+  {
+   "node": "BallReturn_3",
+   "sourceName": "BOWLING BALL STAND WITHOUT BALLS002",
+   "centerX": 1.7082,
+   "zMin": 0.0288,
+   "zMax": 1.7146,
+   "xMin": 1.4392,
+   "xMax": 1.9772,
+   "height": 0.5885,
+   "decorativeBallNodes": [
+    "Bowling_ball010",
+    "Bowling_ball011",
+    "Bowling_ball012",
+    "Bowling_ball013",
+    "Bowling_ball014",
+    "Bowling_ball015",
+    "Bowling_ball016",
+    "Bowling_ball017",
+    "Bowling_ball018",
+    "Bowling_ball019"
+   ],
+   "ballCount": 10,
+   "ballLayerZ": [
+    0.757,
+    1.493
+   ]
+  }
+ ],
+ "decorativeBalls": {
+  "count": 30,
+  "kept": true,
+  "note": "볼리턴 3대 위 장식용 공 30개(Bowling_ball ~ Bowling_ball029)는 유지. 숨기려면 layout.ballReturns[].decorativeBallNodes 참고",
+  "sampleRadius": 0.0825
+ },
+ "staticPins": {
+  "lane": 2,
+  "keptInFile": true,
+  "hideAtRuntime": true,
+  "nodeNames": [
+   "Bowling_pin012",
+   "Bowling_pin010",
+   "Bowling_pin011",
+   "Bowling_pin007",
+   "Bowling_pin008",
+   "Bowling_pin009",
+   "Bowling_pin001",
+   "Bowling_pin002",
+   "Bowling_pin004",
+   "Bowling_pin006"
+  ],
+  "height": 0.3418,
+  "diameter": 0.1034,
+  "topY": 0.3435,
+  "sourceRowX_model": [
+   -6.16,
+   -5.96,
+   -5.772,
+   -5.599
+  ],
+  "sourceRowPitch_model": [
+   0.2,
+   0.188,
+   0.173
+  ],
+  "sourceSpacing_model": {
+   "min": 0.2005,
+   "max": 0.2616,
+   "mean": 0.2331
+  },
+  "scaledSpacing": {
+   "min": 0.1385,
+   "max": 0.1806,
+   "mean": 0.161
+  },
+  "positionsGameFrame": [
+   {
+    "name": "Bowling_pin012",
+    "x": -0.8501,
+    "z": -18.288
+   },
+   {
+    "name": "Bowling_pin010",
+    "x": -0.9206,
+    "z": -18.4072
+   },
+   {
+    "name": "Bowling_pin011",
+    "x": -0.7637,
+    "z": -18.4072
+   },
+   {
+    "name": "Bowling_pin007",
+    "x": -1.0032,
+    "z": -18.5369
+   },
+   {
+    "name": "Bowling_pin008",
+    "x": -0.8463,
+    "z": -18.5369
+   },
+   {
+    "name": "Bowling_pin009",
+    "x": -0.6657,
+    "z": -18.5369
+   },
+   {
+    "name": "Bowling_pin001",
+    "x": -1.0988,
+    "z": -18.6751
+   },
+   {
+    "name": "Bowling_pin002",
+    "x": -0.9419,
+    "z": -18.6751
+   },
+   {
+    "name": "Bowling_pin004",
+    "x": -0.7613,
+    "z": -18.6751
+   },
+   {
+    "name": "Bowling_pin006",
+    "x": -0.5812,
+    "z": -18.6751
+   }
+  ],
+  "vsUSBC": "모델 정적 핀 배치는 핀 간격(평균 0.161 m scaled)이 USBC 규정 0.3048 m의 약 55%로 촘촘하고, 핀 높이(0.342 m)는 규정 0.381 m의 90%. → 런타임 동적 핀은 0.3048 m USBC 배치를 lane centre 기준으로 놓는 것을 권장(4번째 줄 폭 0.914 m < 시각 레인 폭 0.941 m 로 들어감)."
+ },
+ "shutters": [
+  {
+   "lane": 1,
+   "node": "PinDeckShutter_L1",
+   "xMin": -3.0537,
+   "xMax": -2.088,
+   "z": -18.3093,
+   "yMax": 0.4676
+  },
+  {
+   "lane": 3,
+   "node": "PinDeckShutter_L3",
+   "xMin": 0.3603,
+   "xMax": 1.326,
+   "z": -18.3093,
+   "yMax": 0.4676
+  },
+  {
+   "lane": 4,
+   "node": "PinDeckShutter_L4",
+   "xMin": 2.088,
+   "xMax": 3.0537,
+   "z": -18.3093,
+   "yMax": 0.4676
+  }
+ ],
+ "room": {
+  "xMin": -3.647,
+  "xMax": 3.647,
+  "zBackWall": -18.868,
+  "zOuterBack": -19.252,
+  "frontWallZ": 6.352,
+  "floorEndZ": 6.419,
+  "ceilingYOuter": 2.067,
+  "ceilingYCenter": 2.383,
+  "ceilingNote": "center tray (|x|<~1.7) is raised 2.383; outer strips 2.067 (measured at lane centres)",
+  "sideWallX": [
+   -3.498,
+   3.498
+  ],
+  "width": 7.294,
+  "depth": 25.67
+ },
+ "nodeMap": {
+  "root": "BowlingClub",
+  "mergedByMaterial": {
+   "M_Material_191": "천장 램프 제외 빌딩 마스킹패널/스툴시트/테이블상판 등",
+   "M_Material_438": "천장 조명 발광 디스크 912개(26,448 tris, 유지)",
+   "M_Material_701": "테이블 위 컵/티팟 40개",
+   "M_metall": "스툴/테이블 다리, 볼리턴 금속, 콘",
+   "M_Material_959": "볼리턴 마룬 바디",
+   "M_Material_3530": "볼리턴 레일",
+   "M_plast": "레인 분리대 상판 + 레인 스트립",
+   "M_Material_25": "바닥/벽 텍스처 면",
+   "M_Material_154": "스터코 벽/천장",
+   "M_Material_179": "핀덱 마스킹 블랙 패널",
+   "M_Material_28": "거터 네이비 벽",
+   "M_Material_571": "입구 유리문",
+   "M_material": "피트 내부 블랙",
+   "M_podsvetka": "레인 LED 스트립(발광)",
+   "M_Material_957": "볼리턴 작은 부품"
+  },
+  "buildingNodes": [
+   "Plane001_tv_0",
+   "MonitorScreen_L1",
+   "MonitorScreen_L2",
+   "MonitorScreen_L3",
+   "MonitorScreen_L4",
+   "PinDeckShutter_L1",
+   "PinDeckShutter_L3",
+   "PinDeckShutter_L4"
+  ],
+  "individualNodes": {
+   "pins": [
+    "Bowling_pin012",
+    "Bowling_pin010",
+    "Bowling_pin011",
+    "Bowling_pin007",
+    "Bowling_pin008",
+    "Bowling_pin009",
+    "Bowling_pin001",
+    "Bowling_pin002",
+    "Bowling_pin004",
+    "Bowling_pin006"
+   ],
+   "balls": [
+    "Bowling_ball",
+    "Bowling_ball001",
+    "Bowling_ball002",
+    "Bowling_ball003",
+    "Bowling_ball004",
+    "Bowling_ball005",
+    "Bowling_ball006",
+    "Bowling_ball007",
+    "Bowling_ball008",
+    "Bowling_ball009",
+    "Bowling_ball010",
+    "Bowling_ball011",
+    "Bowling_ball012",
+    "Bowling_ball013",
+    "Bowling_ball014",
+    "Bowling_ball015",
+    "Bowling_ball016",
+    "Bowling_ball017",
+    "Bowling_ball018",
+    "Bowling_ball019",
+    "Bowling_ball020",
+    "Bowling_ball021",
+    "Bowling_ball022",
+    "Bowling_ball023",
+    "Bowling_ball024",
+    "Bowling_ball025",
+    "Bowling_ball026",
+    "Bowling_ball027",
+    "Bowling_ball028",
+    "Bowling_ball029"
+   ]
+  },
+  "removed": {
+   "pgNeon": [
+    "Line002",
+    "Line003",
+    "Line004",
+    "Line005",
+    "Line006",
+    "Line007"
+   ],
+   "lampBezels": "Cylinder003 Material #191 4 meshes (196,080 tris) — emissive discs kept instead",
+   "object003": "duplicate black cover quad over L2 monitor (z-fight)"
+  }
+ },
+ "triBudget": {
+  "source": 525086,
+  "removed_PG_and_misc": 64730,
+  "decimatedFrom": 460356,
+  "optGLB": 103394,
+  "hiddenPins": 8960,
+  "renderedWithPinsHidden": 94434
+ },
+ "hideNodes": {
+  "note": "런타임에서 동적 핀을 쓰기 전 숨길 노드. 노드 이름 그대로 root.getObjectByName(name).visible=false",
+  "staticPins_all": [
+   "Bowling_pin012",
+   "Bowling_pin010",
+   "Bowling_pin011",
+   "Bowling_pin007",
+   "Bowling_pin008",
+   "Bowling_pin009",
+   "Bowling_pin001",
+   "Bowling_pin002",
+   "Bowling_pin004",
+   "Bowling_pin006"
+  ],
+  "pinDeckShutters": [
+   "PinDeckShutter_L1",
+   "PinDeckShutter_L3",
+   "PinDeckShutter_L4"
+  ],
+  "byLane": {
+   "L1": {
+    "staticPins": [],
+    "shutter": "PinDeckShutter_L1"
+   },
+   "L2": {
+    "staticPins": [
+     "Bowling_pin012",
+     "Bowling_pin010",
+     "Bowling_pin011",
+     "Bowling_pin007",
+     "Bowling_pin008",
+     "Bowling_pin009",
+     "Bowling_pin001",
+     "Bowling_pin002",
+     "Bowling_pin004",
+     "Bowling_pin006"
+    ],
+    "shutter": null
+   },
+   "L3": {
+    "staticPins": [],
+    "shutter": "PinDeckShutter_L3"
+   },
+   "L4": {
+    "staticPins": [],
+    "shutter": "PinDeckShutter_L4"
+   }
+  }
+ },
+ "runtimeNotes": [
+  "모니터 4대: 노드 MonitorScreen_L1..L4 (2 tris 쿼드, UV 0..1, material \"MonitorScreen\" 공유). 노드의 material.map/emissiveMap에 CanvasTexture나 VideoTexture를 지정하면 그대로 화면에 표시됨(재질 복제 없이 4대 동시 동일 영상, 대별로 다르게 하려면 material clone). 또는 z = monitor.z + 0.004 (= -17.6204) 위치에 자체 PlaneGeometry(0.870 x 0.555)를 세워도 됨.",
+  "천장 램프: 발광 디스크 912개(M_Material_438, emissiveStrength 10)만 유지, 베젤 링 제거. 화면상 기존과 동일하게 밝은 점 그리드로 보임.",
+  "pins: 정적 핀 10개는 L2(centerX=-0.839)에만 원본에 존재. 다른 레인(L1/L3/L4)은 핀덱 셔터 패널이 막고 있으므로 사용할 레인의 shutter 노드를 숨겨야 핀 자리가 열림 (L2는 shutter 없음).",
+  "충돌/물리: lane centre x, lane width 0.9413(시각), foul line z=0, head pin z=-18.288, lane end z=-18.2208, pin deck back z=-18.8684.",
+  "기존 v1.x 물리 상수(LANE.width 1.054, gutterW 0.235, 반지름 0.1085)와 비교: 시각 레인 폭은 0.941 m로 1.054보다 11% 좁고, 시각 레인 피치는 1.678 m로 물리 피치(1.524)보다 넓음. 물리 LANE.width를 시각 폭에 맞추거나 시각 레인을 x방향 스케일해 맞출 것."
+ ]
+}

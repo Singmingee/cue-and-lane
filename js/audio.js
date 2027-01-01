@@ -31,6 +31,9 @@ const SFX = {
   bowl_fanfare: 'assets/sfx/bowl_fanfare.mp3',
   bowl_machine_loop: 'assets/sfx/bowl_machine_loop.wav',
   bowl_roll_loop: 'assets/sfx/bowl_roll_loop.wav',
+  // v1.2: separate loop voices carved out of the existing CC0 roll loop (no new assets)
+  bowl_return_loop: 'assets/sfx/bowl_roll_loop.wav',
+  pool_return_loop: 'assets/sfx/bowl_roll_loop.wav',
   ann_strike: 'assets/sfx/ann_strike.mp3',
   ann_spare: 'assets/sfx/ann_spare.mp3',
   ann_gutter: 'assets/sfx/ann_gutter.mp3',
@@ -65,6 +68,8 @@ export class AudioManager {
     this.loading = {};
     this.failed = {};
     this.master = null;
+    this.comp = null;
+    this.voiceEnds = [];   // v1.2: simultaneous one-shot voice cap (12)
     this.muted = false;
     this.loops = {};       // name -> { src, gain, rate, target }
     this.loopWanted = {};  // name -> opts (starts as soon as its buffer is decoded)
@@ -92,7 +97,13 @@ export class AudioManager {
       this.ctx = new Ctx();
       this.master = this.ctx.createGain();
       this.master.gain.value = this.muted ? 0 : this.volume;
-      this.master.connect(this.ctx.destination);
+      // v1.2 master chain: sources → master gain → compressor → destination (benchmark P1-12)
+      try {
+        this.comp = this.ctx.createDynamicsCompressor();
+        this.comp.threshold.value = -12; this.comp.knee.value = 12; this.comp.ratio.value = 4;
+        this.comp.attack.value = 0.004; this.comp.release.value = 0.18;
+        this.master.connect(this.comp); this.comp.connect(this.ctx.destination);
+      } catch (_) { this.master.connect(this.ctx.destination); }
       this.unlocked = true;
       // iOS Safari: play a 1-sample silent buffer inside the gesture to fully open the output
       try {
@@ -178,9 +189,15 @@ export class AudioManager {
     try {
       const buf = this.buffers[name];
       if (!buf) return;
+      // v1.2: cap simultaneous one-shot voices at 12 (oldest is stolen)
+      const now = this.ctx.currentTime;
+      this.voiceEnds = this.voiceEnds.filter((v) => v.end > now);
+      if (this.voiceEnds.length >= 12) this.voiceEnds.shift();
+      const rate0 = Math.max(0.5, Math.min(2.5, opts.rate ?? 1));
+      this.voiceEnds.push({ end: now + Math.max(0.05, (buf.duration || 0.3) / rate0) });
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
-      src.playbackRate.value = Math.max(0.5, Math.min(2.5, opts.rate ?? 1));
+      src.playbackRate.value = rate0;
       const g = this.ctx.createGain();
       g.gain.value = Math.max(0, Math.min(1.5, opts.volume ?? 0.8));
       src.connect(g); g.connect(opts.bus || this.master);
@@ -213,18 +230,24 @@ export class AudioManager {
       const src = this.ctx.createBufferSource();
       src.buffer = buf; src.loop = true;
       src.playbackRate.value = opts.rate ?? 1;
+      // v1.2: per-loop lowpass filter (distance feel for the roll loop — benchmark P0-14)
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass'; filter.Q.value = 0.7;
+      filter.frequency.value = Math.max(80, Math.min(18000, opts.cutoff ?? 18000));
       const g = this.ctx.createGain(); g.gain.value = opts.gain ?? 0.5;
-      src.connect(g); g.connect(this.master);
+      src.connect(filter); filter.connect(g); g.connect(this.master);
       src.start();
-      this.loops[name] = { src, gain: g, target: opts.gain ?? 0.5 };
+      this.loops[name] = { src, gain: g, filter, target: opts.gain ?? 0.5 };
       this.stats.loopsStarted++;
     } catch (e) { console.warn('[audio] loop failed', name, e); }
   }
 
-  updateLoop(name, { rate, gain } = {}) {
+  updateLoop(name, { rate, gain, cutoff } = {}) {
     const l = this.loops[name]; if (!l || !this.ctx) return;
-    if (rate !== undefined) l.src.playbackRate.setTargetAtTime(Math.max(0.3, Math.min(3, rate)), this.ctx.currentTime, 0.05);
-    if (gain !== undefined) l.gain.gain.setTargetAtTime(Math.max(0, gain), this.ctx.currentTime, 0.08);
+    const t = this.ctx.currentTime;
+    if (rate !== undefined) l.src.playbackRate.setTargetAtTime(Math.max(0.3, Math.min(3, rate)), t, 0.05);
+    if (gain !== undefined) l.gain.gain.setTargetAtTime(Math.max(0, gain), t, 0.08);
+    if (cutoff !== undefined && l.filter) l.filter.frequency.setTargetAtTime(Math.max(80, Math.min(18000, cutoff)), t, 0.06);
   }
 
   stopLoop(name, fade = 0.12) {

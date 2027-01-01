@@ -9,16 +9,20 @@
   (수정: 1~15번 공 메시를 개별 추출·중심 정규화·반지름 0.028575 m 로 스케일, 클리어코트 머티리얼 보정)
 - **"Pool table light"** by **Iristhepie** — https://sketchfab.com/3d-models/pool-table-light-a5721d43aa3b4bd9ab8beb008d6958cb — CC BY 4.0
   (수정: 2048px 텍스처 → 1024 WebP, 당구대 위 3구 펜던트로 배치)
-- **"Bowling Alley Mozilla Hubs Room"** by **Lazanja** — https://sketchfab.com/3d-models/bowling-alley-mozilla-hubs-room-644609db6a5a435098b305413b162266 — CC BY 4.0
-  (수정: 선택 레인의 단순 레인 메시와 인접 핀수거기 제거 후, 실측과 동일한 위치·높이에 상세 레인/마스킹/핀세터를 1:1로 구축; 텍스처 WebP 경량화)
+- **"Bowling Club"** by **tiunov.se** — https://sketchfab.com/3d-models/bowling-club-0b8fae45fcda4fe78f93bb2a899401a6 — CC BY 4.0
+  (수정(optimized/modified): 4레인 볼링클럽 — PG 네온 6개 제거, 정적 병합·디시메이트(525k→103k tris), 텍스처 WebP 경량화, 게임 좌표계로 스케일/리베이스, 레인 폭을 물리 1.054 m에 맞춰 X 스케일·핀덱 연장)
 - **"Bowling Ball"** by **MSerdar Tekin** — https://sketchfab.com/3d-models/bowling-ball-fc8f1162901a4e38b506fe1ab229f296 — CC BY 4.0
   (수정: 중심 정규화·반지름 0.1085 m 로 스케일, 광택 머티리얼 보정)
 
 ## 그래픽 / 보이스 (OpenGameArt)
-- **"Bowling Game GUI Elements"** by **brightretro** — https://opengameart.org/content/bowling-game-gui-elements — **CC BY 3.0**
-  (M_Strike / M_Spare / M_Turkey / M_Gutter / M_Double / Monitor → PNG 변환 후 CRT 전광판·빅쇼 연출에 사용)
 - **"Announcer Voice Pack (Sports, Female)"** by **Aimee Smith** (WinterWalrus) — https://opengameart.org/content/announcer-voice-pack-sports-female — **CC BY 4.0**
   (bowling/{strike, spare, gutter, victory, game_over, reset}.wav → mp3 변환 후 아나운서 보이스)
+
+- **"Bowling Game GUI Elements"** by **brightretro** — https://opengameart.org/content/bowling-game-gui-elements — **CC BY 3.0**
+  (M_Strike/M_Double/M_Turkey/M_Spare/M_Gutter 로고를 모니터 결과 연출의 타이포 카드에 사용 · 클립 영상이 없는 폴백 연출에도 사용)
+
+## 폰트
+- **Pretendard** — https://github.com/orioncactus/pretendard — SIL Open Font License 1.1 (`assets/fonts/PretendardVariable.woff2`)
 
 ## HDRI / 텍스처 (CC0)
 - **"Billiard Hall"** by Greg Zaal / Jarod Guest — https://polyhaven.com/a/billiard_hall — CC0 (환경 조명·배경, 1k .hdr)
@@ -49,13 +53,20 @@
 
 ## 사운드 / 파티클 (Kenney, CC0)
 - "Impact Sounds" · "Interface Sounds" · "UI Audio" · "Digital Audio" — https://kenney.nl/assets — CC0
-- "Particle Pack" (star / spark / flare / light / twirl / smoke / flame / magic 스프라이트) — https://kenney.nl/assets/particle-pack — CC0
 
 ## 기타 (CC0)
 - OpenVFX "Arcade pinball solenoids, bowling strikes, casino roulette & tabletop" — https://openvfx.ai/assets/arcade-pinball-solenoids-bowling-strikes-casino/ — CC0
   (bowling-gutter-ball-thump · bowling-pinsetter-sweep-rake · bowling-alley-machinery-loop · jackpot-bell-cascade-fanfare · arcade-hall-attract-bed-loop)
 - "bowling-alley" by Grab3D — https://grab3d.com/models/sports/bowling-alley/ — CC0 (조사 단계 참고)
 - "Bowling Ball Return" by Carve — https://www.getcarve.app/assets/bowling-ball-return — CC0 (조사 단계 참고)
+
+## 모니터 결과 클립 (v1.2 — 실제 다운로드 영상, AI 생성 0건)
+`assets/crt/{strike,double,turkey,spare,gutter,split}.mp4` — 640×408, 3~4초, 무음 H.264(faststart)로 트림/변환해 3D 모니터 유리에 `VideoTexture`로 재생합니다.
+- **strike / double / turkey** — "Flying bowling pins 3D video" by **tommyvideo** (Pixabay #55748) — Pixabay Content License (출처 표기 불요 · 상업 무료 · 수정 가능). 컷 구간과 좌우 반전·속도를 달리해 3종으로 변주.
+- **spare / split** — "Rendering Bowling 4500p60 20230112" by **PantheraLeo1359531** — **CC0 1.0**, Wikimedia Commons (Blender 3D 렌더, 1080p 트랜스코드본에서 트림, split은 좌우 반전).
+- **gutter** — 실사 네온 블루 볼링장 클립 by **cottonbro studio** (Pexels #5781326) — Pexels License (출처 표기 불요 · 수정 가능). 임팩트 전 공이 레인을 굴러가는 구간만 사용.
+- (참고 보관) "10-pin-bowling-strike.gif" by **Groink** — CC0 1.0, Wikimedia Commons.
+
 
 ## 엔진 / 라이브러리
 - **three.js 0.188.0** — https://threejs.org — MIT License

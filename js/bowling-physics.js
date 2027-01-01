@@ -37,29 +37,35 @@ export const PIN_IYY = 0.0012;
 export const PIN_E = 0.670;
 export const BALL_R = 0.1085;          // 8.5" diameter
 export const BALL_MASS = 6.35;         // ~14 lb
+/** v1.2 delivery envelope (benchmark P0-9): release speed = base + span·power → 5.6–9.8 m/s; side spin 30 rad/s */
+export const BOWL_SPEED = { base: 5.6, span: 4.2, spinRate: 30.0 };
+export const ballSpeed = (power) => BOWL_SPEED.base + BOWL_SPEED.span * Math.max(0, Math.min(1, power));
 
-/** USBC: foul line → head pin = 60 ft = 18.288 m. The alley GLB lane was 13.20 m to the head pin,
- *  so the whole alley is stretched in Z by ZS (v1.1 realism fix). */
-export const LANE_ZS = 18.288 / 13.20;
+/** USBC: foul line → head pin = 60 ft = 18.288 m; foul line → end of the pin deck = 62 ft 10 3/16 in = 19.16 m.
+ *  v1.2: the 4-lane Bowling Club GLB is scaled in X so its lane mesh is exactly LANE.width (1.054 m) and its
+ *  pin-deck/back-wall geometry is stretched behind the head pin to end at 19.16 m (LANE.pitStart). */
+export const LANE_ZS = 1; // kept for older imports (the club model is no longer stretched as a whole)
 
 export const LANE = {
-  width: 1.054,           // 41.5 in
+  width: 1.054,           // 41.5 in (visual lane mesh is scaled to this exact width)
   halfWidth: 0.527,
-  length: 14.679 * LANE_ZS,   // foul line → end of lane
-  backWall: -14.06 * LANE_ZS,
+  length: 19.16,              // foul line → end of the pin deck (USBC 62 ft 10 3/16 in)
+  backWall: -19.20,
   headPinZ: -18.288,          // 60 ft from the foul line
   pinSpacing: 0.3048,         // 12 in
   gutterW: 0.235,
   gutterDepth: 0.045,
-  pitStart: -14.06 * LANE_ZS,
-  pitEnd: -14.62 * LANE_ZS,
+  pitStart: -19.16,
+  pitEnd: -19.72,
   pitFloorY: -0.42,
-  zs: LANE_ZS,
+  zs: 1,
+  oilEndZ: -11.58,            // 38 ft
+  oilTransitionZ: -13.72,     // 45 ft
   // oil pattern friction segments: [zStart, zEnd, friction]
   zones: [
-    [0.12, -8.4 * LANE_ZS, 0.045],
-    [-8.4 * LANE_ZS, -11.4 * LANE_ZS, 0.075],
-    [-11.4 * LANE_ZS, -14.679 * LANE_ZS, 0.13],
+    [0.12, -11.58, 0.045],
+    [-11.58, -13.72, 0.075],
+    [-13.72, -19.16, 0.13],
   ],
 };
 
@@ -143,14 +149,24 @@ export class BowlingPhysics {
     }
     // Pin deck is the lane's dry zone already. Pit floor (below deck level behind pitStart)
     {
+      const p0 = L.pitStart, p1 = L.pitEnd; const plen = Math.abs(p1 - p0);
       const b = fixed();
-      w.createCollider(R.ColliderDesc.cuboid(L.halfWidth + L.gutterW, 0.05, Math.abs(L.pitEnd - L.pitStart) / 2 + 0.6)
-        .setTranslation(0, L.pitFloorY - 0.05, (L.pitStart + L.pitEnd) / 2 - 0.55)
-        .setFriction(0.4).setRestitution(0.05), b);
+      w.createCollider(R.ColliderDesc.cuboid(L.halfWidth + L.gutterW + 0.05, 0.05, plen / 2 + 0.05)
+        .setTranslation(0, L.pitFloorY - 0.05, (p0 + p1) / 2)
+        .setFriction(0.7).setRestitution(0.05), b);
+      // pit front wall: the vertical face under the end of the pin deck (keeps a ball in the pit)
+      const fw = fixed();
+      w.createCollider(R.ColliderDesc.cuboid(L.halfWidth + L.gutterW + 0.05, 0.135, 0.03).setTranslation(0, L.pitFloorY + 0.135, p0 - 0.02)
+        .setFriction(0.4).setRestitution(0.1), fw);
       // back wall (pin curtain / pit backstop)
       const bw = fixed();
       w.createCollider(R.ColliderDesc.cuboid(L.halfWidth + L.gutterW + 0.1, 1.2, 0.05).setTranslation(0, 0.6, L.pitEnd - 0.05)
         .setRestitution(0.15).setFriction(0.3), bw);
+      // wide apron under the whole pin-deck / pit area: pins kicked off the deck sideways still land
+      // somewhere (they count as fallen) instead of falling out of the world
+      const apr = fixed();
+      w.createCollider(R.ColliderDesc.cuboid(3.6, 0.05, 1.5).setTranslation(0, -0.51, -18.6)
+        .setFriction(0.7).setRestitution(0.05), apr);
     }
   }
 
@@ -237,7 +253,7 @@ export class BowlingPhysics {
     const col = w.createCollider(cd, rb);
     // roll + hook spin (about the travel axis). +spin curls the ball to the left (-x)
     const rollOmega = -speed / BALL_R; // pure roll for motion in -z: wx = vz / r
-    rb.setAngvel({ x: rollOmega * 0.55, y: 0, z: spin * 26.0 }, true);
+    rb.setAngvel({ x: rollOmega * 0.55, y: 0, z: spin * BOWL_SPEED.spinRate }, true);
     this.ball = { body: rb, collider: col };
     this.ballState = { active: true, inGutter: false, inPit: false, z: 0, x, speed };
     this.events = new R.EventQueue(true);

@@ -13,13 +13,17 @@
 
 export const G = 9.81;
 export const MU_SLIDE = 0.20;      // ball-cloth sliding friction
-export const MU_ROLL = 0.024;      // rolling resistance decel coefficient
+export const MU_ROLL = 0.011;      // rolling resistance decel coefficient (v1.2: real-cloth 0.011 — benchmark P0-1)
 export const SPIN_DECAY = 0.45;    // vertical spin decay (1/s)
 export const E_BALL = 0.945;       // ball-ball restitution
 export const MU_BALL = 0.06;       // ball-ball tangential friction (throw)
 export const E_CUSHION = 0.80;     // cushion normal restitution
 export const MU_CUSHION = 0.18;    // cushion tangential friction (English)
 export const STOP_SPEED = 0.0025;  // m/s below which a rolling ball stops
+/** v1.2 cue power curve (benchmark P0-2): p=0.5 → 4.41 m/s, p=1 → 10.70 m/s (pro break 24 mph) */
+export const POWER_BASE = 0.35, POWER_SPAN = 10.35, POWER_EXP = 1.35;
+export function powerToSpeed(p) { return POWER_BASE + POWER_SPAN * Math.pow(Math.max(0, Math.min(1, p)), POWER_EXP); }
+export function speedToPower(v) { return Math.max(0, Math.min(1, Math.pow(Math.max(0, v - POWER_BASE) / POWER_SPAN, 1 / POWER_EXP))); }
 const SUB_STEP = 1 / 480;          // free-flight micro step
 const TOI_EPS = 1e-9;
 

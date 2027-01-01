@@ -1,5 +1,14 @@
 /*
- * CUE & LANE — pool rule engines (8-Ball, 9-Ball, 3-Cushion, 4-Ball, Practice) + AI.
+ * CUE & LANE v1.2 — pool rule engines with the FULL official rule sets:
+ *   · 8-Ball   (WPA): legal break (4 balls to cushions or a ball pocketed), open table + group assignment,
+ *                     called pocket on the 8 (wrong pocket / early / scratch = loss), break foul →
+ *                     ball-in-hand behind the head string (kitchen), any other foul → ball-in-hand anywhere,
+ *                     no-rail-after-contact foul.
+ *   · 9-Ball   (WPA): lowest ball first, 9 by combination wins, push out option after a legal break,
+ *                     three consecutive fouls = loss of game, 9 on the break is spotted.
+ *   · 3-Cushion (UMB/KBF): ≥3 cushions before the 2nd object ball contact, alternating innings,
+ *                     target score selectable (10 / 15 / 20 / 30).
+ *   · 4-Ball   (KBF): both reds hit +1, opponent cue first / miss = -1, target score (100 / 150 / 200).
  * Rules only see the PoolPhysics state and its event stream, so they run in Node for tests.
  */
 import { PoolPhysics } from './pool-physics.js';
@@ -11,6 +20,10 @@ export const POOL_MODES = {
   '4ball': { name: '4구', sub: '4-Ball', kind: 'carom' },
   'practice': { name: '프리 연습', sub: 'Practice', kind: 'pocket' },
 };
+
+export const CAROM_TARGETS = { '3cushion': [10, 15, 20, 30], '4ball': [100, 150, 200] };
+// pocket index order from makePocketTable(): 0 (-x,-z) 1 (-x,+z) 2 (+x,-z) 3 (+x,+z) 4 side -x 5 side +x
+export const POCKET_LABELS = ['좌상단', '좌하단', '우상단', '우하단', '좌중', '우중'];
 
 const SOLIDS = [1, 2, 3, 4, 5, 6, 7];
 const STRIPES = [9, 10, 11, 12, 13, 14, 15];
@@ -50,10 +63,22 @@ export class PoolRules {
     this.winner = -1;
     this.message = '';
     this.ballInHand = false;
+    this.ballInHandKitchen = false; // break foul → behind the head string only
     this.breakDone = false;
     this.shots = 0;
     this.state = 'aim'; // aim | rolling | over
     this.lastShot = null;
+    // ---- v1.2 official rules state
+    this.target = this.mode === '3cushion' ? (opts.target || 15) : this.mode === '4ball' ? (opts.target || 100) : 0;
+    this.maxInnings = this.mode === '3cushion' ? (opts.maxInnings || this.target) : 0;
+    this.innings = [0, 0];
+    this.foulStreak = [0, 0];          // 9-ball: consecutive fouls per player (3 = loss)
+    this.calledPocket = null;          // 8-ball: pocket index called for the 8
+    this.shotCall = null;              // the call that was live when the current shot was taken
+    this.pushOutAvailable = false;     // 9-ball: the player at the table may call a push out
+    this.pushOutPending = false;       // push out has been called for the next shot
+    this.shotPushOut = false;
+    this.tracker = null;
   }
 
   isAI(player = this.turn) { return !this.solo && !this.multi && this.players === 1 && player === 1; }
@@ -70,7 +95,12 @@ export class PoolRules {
       mode: this.mode, turn: this.turn, scores: [this.scores[0], this.scores[1]],
       groups: [this.groups[0], this.groups[1]], openTable: this.openTable, phase: this.phase,
       winner: this.winner, message: this.message, ballInHand: this.ballInHand,
+      ballInHandKitchen: this.ballInHandKitchen,
       breakDone: this.breakDone, shots: this.shots, state: this.state,
+      target: this.target, maxInnings: this.maxInnings,
+      innings: [this.innings[0], this.innings[1]], foulStreak: [this.foulStreak[0], this.foulStreak[1]],
+      pushOutAvailable: this.pushOutAvailable, pushOutPending: this.pushOutPending,
+      calledPocket: this.calledPocket,
     };
   }
 
@@ -84,15 +114,22 @@ export class PoolRules {
     this.winner = s.winner ?? -1;
     this.message = s.message || '';
     this.ballInHand = !!s.ballInHand;
+    this.ballInHandKitchen = !!s.ballInHandKitchen;
     this.breakDone = !!s.breakDone;
     this.shots = s.shots | 0;
     this.state = s.state || 'aim';
+    if (s.target) this.target = s.target;
+    if (s.maxInnings) this.maxInnings = s.maxInnings;
+    this.innings = s.innings ? [s.innings[0] | 0, s.innings[1] | 0] : this.innings;
+    this.foulStreak = s.foulStreak ? [s.foulStreak[0] | 0, s.foulStreak[1] | 0] : this.foulStreak;
+    this.pushOutAvailable = !!s.pushOutAvailable;
+    this.pushOutPending = !!s.pushOutPending;
+    this.calledPocket = s.calledPocket ?? null;
   }
 
   /** Setup ball positions & return ball descriptors for the renderer. */
   setup(physics, table) {
     physics.balls = [];
-    const r = table.r;
     if (this.mode === '8ball' || this.mode === '9ball' || this.mode === 'practice') {
       physics.place(0, 0, table.hz * 0.56);
       const rack = rackPositions(this.mode, table);
@@ -129,9 +166,33 @@ export class PoolRules {
     return 0;
   }
 
-  beginShot() {
-    this.tracker = { firstHit: null, potted: [], cushionCount: 0, cueHitObjects: [], events: [] };
+  /** 8-ball: call the pocket for the 8 (index into table.pockets). */
+  callPocket(pi) {
+    if (this.mode !== '8ball' || this.phase !== 'onEight') return false;
+    this.calledPocket = pi;
+    this.message = `${POCKET_LABELS[pi] || '포켓'} 콜!`;
+    return true;
+  }
+
+  /** 9-ball: call a push out for the next shot (only on the first shot after a legal break). */
+  callPushOut() {
+    if (this.mode !== '9ball' || !this.pushOutAvailable) return false;
+    this.pushOutPending = true;
+    this.message = 'PUSH OUT 콜 — 다음 샷은 자유롭게 밀어놓습니다';
+    return true;
+  }
+  cancelPushOut() { this.pushOutPending = false; this.message = ''; }
+
+  beginShot(physics) {
+    this.tracker = {
+      firstHit: null, potted: [], cushionCount: 0, cueHitObjects: [], events: [],
+      cushionsAfterFirst: 0, cushionBalls: {}, lowest: physics ? this._lowestBall(physics) : null,
+    };
     this.shots++;
+    this.shotCall = this.calledPocket;
+    this.calledPocket = null;
+    this.shotPushOut = this.pushOutPending;
+    this.pushOutPending = false;
   }
 
   /** Feed one frame of physics events during the shot. */
@@ -148,7 +209,11 @@ export class PoolRules {
         }
       }
     }
-    for (const c of ev.cushions) if (c.id === cueId) tr.cushionCount++;
+    for (const c of ev.cushions) {
+      if (c.id === cueId) tr.cushionCount++;
+      if (tr.firstHit !== null) tr.cushionsAfterFirst++;
+      if (c.id !== 0) tr.cushionBalls[c.id] = true;
+    }
     for (const p of ev.pockets) {
       tr.potted.push({ id: p.id, pocket: p.pocket, kind: p.kind });
       // cushion count snapshot for objects hit already is stored in cueHitObjects
@@ -160,11 +225,14 @@ export class PoolRules {
    * Returns an outcome object {score, foul, turnChanged, gameOver, winner, message, cueRespawn, ballInHand, potted}
    */
   endShot(physics, table) {
-    const tr = this.tracker || { firstHit: null, potted: [], cushionCount: 0, cueHitObjects: [] };
-    const cueId = this.activeCueId();
-    if (this.mode === '8ball' || this.mode === '9ball') return this._endPocketGame(physics, table, tr);
-    if (this.mode === 'practice') return this._endPractice(physics, table, tr);
-    return this._endCarom(physics, table, tr);
+    const tr = this.tracker || { firstHit: null, potted: [], cushionCount: 0, cueHitObjects: [], cushionsAfterFirst: 0, cushionBalls: {}, lowest: null };
+    let r;
+    if (this.mode === '8ball' || this.mode === '9ball') r = this._endPocketGame(physics, table, tr);
+    else if (this.mode === 'practice') r = this._endPractice(physics, table, tr);
+    else r = this._endCarom(physics, table, tr);
+    this.shotCall = null;   // the call is consumed once the shot has been judged
+    this.shotPushOut = false;
+    return r;
   }
 
   _switchTurn() { if (this.solo) return; this.turn = 1 - this.turn; }
@@ -178,6 +246,13 @@ export class PoolRules {
     return { score: 0, foul: false, turnChanged: false, gameOver: false, message: msg, cueRespawn, ballInHand: true, potted: tr.potted };
   }
 
+  _spotBall(physics, id, table) {
+    const b = physics.getBall(id);
+    if (!b) return;
+    b.active = true; b.pocketed = false; b.vx = 0; b.vz = 0; b.wx = 0; b.wy = 0; b.wz = 0;
+    b.x = 0; b.z = -table.hz / 2;
+  }
+
   _endPocketGame(physics, table, tr) {
     const is8 = this.mode === '8ball', is9 = this.mode === '9ball';
     const me = this.turn;
@@ -189,9 +264,97 @@ export class PoolRules {
     let message = '';
     let continueTurn = false;
     let gameOver = false, winner = -1;
-    let ballInHand = false;
+    let ballInHand = false, kitchen = false;
+    const isPushOut = is9 && !!this.shotPushOut;
+    const out = (extra = {}) => ({
+      score: 0, foul, foulReason, turnChanged: false, gameOver, winner, message,
+      cueRespawn: cuePotted, ballInHand, ballInHandKitchen: kitchen, potted: tr.potted,
+      pushOut: isPushOut, ...extra,
+    });
 
-    // legal first contact
+    /* ---------------- the break ---------------- */
+    if (!this.breakDone) {
+      const cushBalls = Object.keys(tr.cushionBalls || {}).length;
+      const legalBreak = firstHit !== null && (cushBalls >= 4 || objectPotted.length > 0) && !cuePotted;
+      if (is8) {
+        // 8 on the break → spotted, breaker continues (never a loss)
+        if (pottedIds.includes(8)) {
+          this._spotBall(physics, 8, table);
+          message = '8번 온 브레이크 — 리스폿';
+        }
+        if (!legalBreak) {
+          foul = true;
+          foulReason = cuePotted ? '브레이크 스크래치' : `브레이크 4쿠션 미달(${cushBalls}쿠션)`;
+          this.breakDone = true;
+          this.phase = 'open';
+          this._switchTurn();
+          ballInHand = true; kitchen = true; this.ballInHandKitchen = true;
+          message = `${foulReason} — ${this.pname(this.turn)} 키친 볼인핸드`;
+          this.state = 'aim';
+          return out({ turnChanged: true });
+        }
+        // legal break: table stays open, groups are NOT assigned on the break
+        this.breakDone = true;
+        this.phase = 'open';
+        this.openTable = true;
+        continueTurn = objectPotted.filter((id) => id !== 8).length > 0;
+        if (!continueTurn) this._switchTurn();
+        this.state = 'aim';
+        if (!message) message = continueTurn ? '브레이크 성공 — 계속 칩니다' : '브레이크 — 오픈 테이블';
+        return out({ turnChanged: !continueTurn });
+      }
+      // ---- 9-ball break
+      if (pottedIds.includes(9)) {
+        this._spotBall(physics, 9, table);
+        message = '9번 온 브레이크 — 리스폿';
+      }
+      if (!legalBreak) {
+        foul = true;
+        foulReason = cuePotted ? '브레이크 스크래치' : (firstHit !== 1 ? '1번 미접촉 브레이크' : `브레이크 4구 미달(${cushBalls}구)`);
+        this.breakDone = true;
+        this.foulStreak[me]++;
+        this._switchTurn();
+        ballInHand = true; kitchen = true; this.ballInHandKitchen = true;
+        message = `${foulReason} — ${this.pname(this.turn)} 키친 볼인핸드`;
+        this.state = 'aim';
+        return out({ turnChanged: true });
+      }
+      this.breakDone = true;
+      this.foulStreak[me] = 0;
+      // the player at the table after a legal break may call a push out
+      this.pushOutAvailable = true;
+      continueTurn = objectPotted.filter((id) => id !== 9).length > 0;
+      if (!continueTurn) this._switchTurn();
+      this.state = 'aim';
+      this.message = '브레이크 성공' + (continueTurn ? ' — 계속 칩니다' : ' — 푸시 아웃 가능');
+      message = this.message;
+      return out({ turnChanged: !continueTurn });
+    }
+
+    this.ballInHandKitchen = false;
+
+    /* ---------------- 9-ball push out ---------------- */
+    if (isPushOut) {
+      if (cuePotted) {
+        foul = true; foulReason = '푸시아웃 스크래치';
+        this.foulStreak[me]++;
+        this._switchTurn();
+        ballInHand = true;
+        message = `${foulReason} — ${this.pname(this.turn)} 볼인핸드`;
+        if (this.foulStreak[me] >= 3) { gameOver = true; winner = 1 - me; this.phase = 'over'; message = `${this.pname(me)} 3연속 파울 — ${this.pname(winner)} 승리`; }
+        this.state = 'aim';
+        return out({ turnChanged: true });
+      }
+      // no contact / no rail is legal on a push out; 9 potted is spotted (not a win)
+      if (pottedIds.includes(9)) { this._spotBall(physics, 9, table); message = '9번 리스폿'; }
+      this.foulStreak[me] = 0;
+      this._switchTurn();
+      this.state = 'aim';
+      message = `PUSH OUT 완료 — ${this.pname(this.turn)} 차례${message ? ' · ' + message : ''}`;
+      return out({ turnChanged: true });
+    }
+
+    /* ---------------- legal first contact ---------------- */
     const onEight = is8 && this.phase === 'onEight';
     let legalFirst = true;
     if (firstHit === null) { legalFirst = false; foulReason = '노터치'; }
@@ -203,47 +366,66 @@ export class PoolRules {
       else if (g === 'stripe') legalFirst = isStripe(firstHit);
       if (!legalFirst) foulReason = '첫 접촉 반칙';
     } else if (is9) {
-      const lowest = this._lowestBall(physics);
+      const lowest = tr.lowest !== null && tr.lowest !== undefined ? tr.lowest : this._lowestBall(physics);
       legalFirst = lowest === null || firstHit === lowest;
       if (!legalFirst) foulReason = `먼저 ${lowest}번을 맞춰야 함`;
     }
     if (!legalFirst) foul = true;
+    // WPA: after contact at least one ball must reach a cushion or a ball must be pocketed
+    if (!foul && tr.cushionsAfterFirst === 0 && objectPotted.length === 0) { foul = true; foulReason = '쿠션 미터치'; }
     if (cuePotted) { foul = true; foulReason = '스크래치'; }
 
-    // ---- 8-ball: 8 potted checks
+    /* ---------------- 8-ball: the 8 ball ---------------- */
     if (is8 && pottedIds.includes(8)) {
-      const legalWin = onEight && !foul && !cuePotted;
+      const p8 = tr.potted.find((p) => p.id === 8);
+      const calledRight = this.shotCall !== null && this.shotCall === p8.pocket;
+      const legalWin = onEight && !foul && !cuePotted && calledRight;
       gameOver = true; winner = legalWin ? me : 1 - me;
-      message = legalWin ? `${this.pname(me)} — 8번 포켓! 승리` : `${this.pname(me)} 8번 조기 포켓 — ${this.pname(1 - me)} 승리`;
       this.phase = 'over';
-      return { score: 0, foul, foulReason, turnChanged: false, gameOver, winner, message, cueRespawn: cuePotted, ballInHand, potted: tr.potted };
+      if (legalWin) message = `${this.pname(me)} — ${POCKET_LABELS[p8.pocket] || ''} 8번 콜포켓 성공! 승리`;
+      else if (onEight && !calledRight) message = `콜하지 않은 포켓에 8번 — ${this.pname(1 - me)} 승리`;
+      else message = `${this.pname(me)} 8번 조기 포켓 — ${this.pname(1 - me)} 승리`;
+      this.state = 'aim';
+      return out({ foul, turnChanged: false });
     }
 
-    // ---- 9-ball: 9 potted
+    /* ---------------- 9-ball: the 9 ball ---------------- */
     if (is9 && pottedIds.includes(9)) {
       if (foul) {
-        // re-spot 9, ball in hand to opponent
-        const spot = { x: 0, z: -table.hz / 2 };
-        const b9 = physics.getBall(9);
-        b9.active = true; b9.pocketed = false; b9.x = spot.x; b9.z = spot.z; b9.vx = b9.vz = 0; b9.wx = b9.wy = b9.wz = 0;
-        message = `파울 — 9번 리스폿, ${this.pname(1 - me)} 볼인핸드`;
-        this._switchTurn(); this.ballInHand = true;
-        return { score: 0, foul: true, foulReason, turnChanged: true, gameOver: false, message, cueRespawn: cuePotted, ballInHand: true, potted: tr.potted };
+        this._spotBall(physics, 9, table);
+        this.foulStreak[me]++;
+        this._switchTurn(); ballInHand = true;
+        message = `파울 — 9번 리스폿, ${this.pname(this.turn)} 볼인핸드`;
+        if (this.foulStreak[me] >= 3) { gameOver = true; winner = 1 - me; this.phase = 'over'; message = `${this.pname(me)} 3연속 파울 — ${this.pname(winner)} 승리`; }
+        this.state = 'aim';
+        return out({ turnChanged: true });
       }
       gameOver = true; winner = me; this.phase = 'over';
+      this.foulStreak[me] = 0;
       message = `${this.pname(me)} — 9번 포켓! 승리`;
-      return { score: 0, foul, turnChanged: false, gameOver, winner, message, cueRespawn: cuePotted, ballInHand: false, potted: tr.potted };
+      this.state = 'aim';
+      return out({ turnChanged: false });
     }
 
+    /* ---------------- fouls & turn ---------------- */
     if (foul) {
+      if (is9) {
+        this.foulStreak[me]++;
+        if (this.foulStreak[me] >= 3) {
+          gameOver = true; winner = 1 - me; this.phase = 'over';
+          message = `${this.pname(me)} 3연속 파울 — ${this.pname(winner)} 승리`;
+          this.state = 'aim';
+          return out({ turnChanged: false });
+        }
+      }
       this._switchTurn();
-      ballInHand = true;
-      message = `${foulReason || '파울'} — ${this.pname(1 - me)} 볼인핸드`;
+      ballInHand = true; this.ballInHandKitchen = false;
+      message = `${foulReason || '파울'} — ${this.pname(this.turn)} 볼인핸드` + (is9 && this.foulStreak[me] ? ` · 연속 파울 ${this.foulStreak[me]}/3` : '');
     } else if (is8) {
-      // open-table group assignment
+      // open-table group assignment (first legally pocketed ball decides the group)
       const nonEight = objectPotted.filter((id) => id !== 8);
-      if (this.openTable && nonEight.length && this.breakDone) {
-        const firstIdx = pottedIds.find((id) => id !== 0 && id !== 8);
+      if (this.openTable && nonEight.length) {
+        const firstIdx = nonEight[0];
         const g = isSolid(firstIdx) ? 'solid' : 'stripe';
         this.groups[me] = g;
         this.groups[1 - me] = g === 'solid' ? 'stripe' : 'solid';
@@ -253,26 +435,22 @@ export class PoolRules {
       }
       const myGroup = this.groups[me];
       const ownPotted = nonEight.filter((id) => (myGroup ? (myGroup === 'solid' ? isSolid(id) : isStripe(id)) : true));
-      if (ownPotted.length > 0) continueTurn = true;
-      else continueTurn = false;
+      continueTurn = ownPotted.length > 0;
       // check remaining balls → onEight
       if (!this.openTable && myGroup) {
         const left = physics.balls.filter((b) => b.active && (myGroup === 'solid' ? isSolid(b.id) : isStripe(b.id)));
-        if (left.length === 0) { this.phase = 'onEight'; }
+        if (left.length === 0) { this.phase = 'onEight'; this.calledPocket = null; }
       }
       if (continueTurn) message = message ? message + ' · 계속!' : '좋아요! 계속 칩니다';
       else { this._switchTurn(); }
     } else if (is9) {
-      if (objectPotted.length > 0) continueTurn = true;
+      this.foulStreak[me] = 0;
+      continueTurn = objectPotted.length > 0;
       if (continueTurn) message = '포켓! 계속!';
       else this._switchTurn();
     }
-    if (is8) this.breakDone = true;
     this.state = 'aim';
-    return {
-      score: 0, foul, foulReason, turnChanged: !continueTurn, gameOver: false, winner, message,
-      cueRespawn: cuePotted, ballInHand, potted: tr.potted,
-    };
+    return out({ turnChanged: !continueTurn });
   }
 
   _lowestBall(physics) {
@@ -284,9 +462,9 @@ export class PoolRules {
   _endCarom(physics, table, tr) {
     const me = this.turn;
     const cueId = this.activeCueId();
-    const cue = physics.getBall(cueId);
-    let score = 0, foul = false, message = '';
     const hits = tr.cueHitObjects || [];
+    let score = 0, foul = false, message = '';
+    let gameOver = false, winner = -1;
     if (this.mode === '3cushion') {
       const oppId = cueId === 0 ? 1 : 0;
       const redIdx = hits.findIndex((h) => h.id === 2);
@@ -295,27 +473,49 @@ export class PoolRules {
       const secondIdx = valid ? Math.max(redIdx, oppIdx) : -1;
       const cushionAtSecond = valid ? hits[secondIdx].cushionsBefore : 0;
       if (valid && cushionAtSecond >= 3) { score = 1; message = '3쿠션 성공! +1'; }
-      else {
-        if (tr.cushionCount < 3) message = `쿠션 ${tr.cushionCount}/3 — 턴 넘김`;
-        else message = '실패 — 턴 넘김';
+      else if (!valid) message = `두 적구 모두 맞히지 못함 — ${tr.cushionCount}쿠션`;
+      else message = `쿠션 ${cushionAtSecond}/3 — 실패`;
+      if (score) this.scores[me] += 1;
+      this.innings[me] += 1;
+      // UMB: one shot per inning — the turn always changes unless the game is won
+      if (this.scores[me] >= this.target) {
+        gameOver = true; winner = me;
+        message = `${this.pname(me)} ${this.scores[me]}점 — 목표 ${this.target}점 달성! 승리`;
+      } else if (this.innings[0] >= this.maxInnings && this.innings[1] >= this.maxInnings) {
+        // match innings limit reached → higher score wins
+        gameOver = true;
+        winner = this.scores[0] === this.scores[1] ? -1 : (this.scores[0] > this.scores[1] ? 0 : 1);
+        message = `이닝 종료 — ${this.scores[0]} : ${this.scores[1]}` + (winner === -1 ? ' 무승부' : ` · ${this.pname(winner)} 승리`);
+      } else {
+        this._switchTurn();
       }
-      if (score) { this.scores[me] += 1; }
-      else this._switchTurn();
     } else {
-      // 4-ball: both reds hit with my cue before touching opponent cue
-      const redHits = hits.filter((h) => h.id === 2 || h.id === 3).map((h) => h.id);
-      const oppIdx = hits.findIndex((h) => h.id === (cueId === 0 ? 1 : 0));
-      const redsBeforeOpp = oppIdx === -1 ? redHits : hits.slice(0, oppIdx).filter((h) => h.id === 2 || h.id === 3).map((h) => h.id);
-      const bothReds = (redsBeforeOpp.includes(2) && redsBeforeOpp.includes(3));
-      if (bothReds) { score = 1; }
-      else if (oppIdx !== -1) { foul = true; score = -1; }
-      if (score > 0) { this.scores[me] += 1; message = '4구 성공! +1'; }
-      else if (foul) { this.scores[me] = Math.max(-5, this.scores[me] - 1); message = '상대 공 먼저 접촉 — 파울 -1'; this._switchTurn(); }
-      else { message = '실패 — 턴 넘김'; this._switchTurn(); }
+      // ---- KBF 4-ball: both reds +1; opponent cue first / miss = -1
+      const oppId = cueId === 0 ? 1 : 0;
+      const oppIdx = hits.findIndex((h) => h.id === oppId);
+      const redSeq = (oppIdx === -1 ? hits : hits.slice(0, oppIdx)).filter((h) => h.id === 2 || h.id === 3).map((h) => h.id);
+      const bothReds = redSeq.includes(2) && redSeq.includes(3);
+      if (bothReds) {
+        score = 1; this.scores[me] += 1; message = '4구 성공! +1';
+      } else if (oppIdx !== -1) {
+        foul = true; score = -1; this.scores[me] -= 1; message = '상대 수구 먼저 접촉 — 파울 -1';
+      } else if (hits.length === 0) {
+        foul = true; score = -1; this.scores[me] -= 1; message = '헛치기 — 파울 -1';
+      } else {
+        message = '한 개만 맞힘 — 턴 넘김';
+      }
+      this.innings[me] += 1;
+      if (this.scores[me] >= this.target) {
+        gameOver = true; winner = me;
+        message = `${this.pname(me)} ${this.scores[me]}점 — 목표 ${this.target}점 달성! 승리`;
+      } else if (score > 0) {
+        // a scorer keeps shooting (KBF 4-ball 연속 타격)
+      } else {
+        this._switchTurn();
+      }
     }
-    // if the cue ball left the table (never happens on carom), clamp
     this.state = 'aim';
-    return { score, foul, turnChanged: this.turn !== me, gameOver: false, winner: -1, message, cueRespawn: false, ballInHand: false, potted: [] };
+    return { score, foul, turnChanged: this.turn !== me, gameOver, winner, message, cueRespawn: false, ballInHand: false, potted: [] };
   }
 
   /** Human-readable HUD state */
@@ -323,11 +523,31 @@ export class PoolRules {
     const names = [this.pname(0), this.pname(1)];
     if (this.mode === '8ball') {
       const g = this.groups.map((x) => x === 'solid' ? '솔리드' : x === 'stripe' ? '스트라이프' : '미정');
-      return { players: [names[0], names[1]], scores: g, turn: this.turn, turnName: names[this.turn], extra: this.phase === 'onEight' ? '8번을 포켓해야 승리!' : (this.openTable ? '오픈 테이블' : '') };
+      let extra = this.openTable ? '오픈 테이블' : '';
+      if (this.phase === 'onEight') {
+        const live = (this.calledPocket !== null && this.calledPocket !== undefined) ? this.calledPocket : this.shotCall;
+        extra = live !== null && live !== undefined ? `8번 콜: ${POCKET_LABELS[live]}` : '8번 콜포켓을 선택하세요';
+      }
+      return { players: [names[0], names[1]], scores: g, turn: this.turn, turnName: names[this.turn], extra };
     }
-    if (this.mode === '9ball') return { players: [names[0], names[1]], scores: ['', ''], turn: this.turn, turnName: names[this.turn], extra: '' };
+    if (this.mode === '9ball') {
+      let extra = '';
+      if (this.pushOutPending) extra = 'PUSH OUT 준비됨';
+      else if (this.pushOutAvailable) extra = 'PUSH OUT 가능 (브레이크 후 첫 샷)';
+      else if (this.foulStreak[this.turn] > 0) extra = `연속 파울 ${this.foulStreak[this.turn]}/3`;
+      return { players: [names[0], names[1]], scores: ['', ''], turn: this.turn, turnName: names[this.turn], extra };
+    }
     if (this.mode === 'practice') return { players: ['연습'], scores: [''], turn: 0, turnName: '연습', extra: '자유롭게 쳐 보세요' };
-    return { players: [names[0], names[1]], scores: [String(this.scores[0]), String(this.scores[1])], turn: this.turn, turnName: names[this.turn], extra: this.mode === '3cushion' ? '3쿠션 이상 후 양 적구 맞추기' : '두 빨간 공 모두 맞추기' };
+    if (this.mode === '3cushion') {
+      return {
+        players: [names[0], names[1]], scores: [String(this.scores[0]), String(this.scores[1])], turn: this.turn, turnName: names[this.turn],
+        extra: `목표 ${this.target}점 · 이닝 ${this.innings[this.turn] + 1}/${this.maxInnings} · 3쿠션 이상 후 양 적구`,
+      };
+    }
+    return {
+      players: [names[0], names[1]], scores: [String(this.scores[0]), String(this.scores[1])], turn: this.turn, turnName: names[this.turn],
+      extra: `목표 ${this.target}점 · 두 빨간 공 모두 맞추기 (+1) · 상대 수구/헛침 (-1)`,
+    };
   }
 }
 
@@ -370,7 +590,7 @@ function runSim(table, snapshot, shot, opts = {}) {
   return res;
 }
 
-/** Choose a shot for the AI (or hint). Returns {angle, power, side, vert}. */
+/** Choose a shot for the AI (or hint). Returns {angle, power, side, vert, callPocket?}. */
 export function chooseAIShot(rules, physics, table) {
   const snap = physics.snapshot();
   const level = rules.aiLevel;
@@ -397,7 +617,7 @@ function choosePocketShot(rules, physics, table, snap, noise, level) {
     targets = targets.filter((b) => b.id === lo);
   }
   if (!targets.length) return { angle: Math.random() * Math.PI * 2, power: 2.5, side: 0, vert: 0.3 };
-  const pockets = table.pockets.map((p) => ({ x: p.x, z: p.z }));
+  const pockets = table.pockets.map((p, i) => ({ x: p.x, z: p.z, i }));
   const cands = [];
   for (const t of targets) {
     for (const pk of pockets) {
@@ -412,7 +632,7 @@ function choosePocketShot(rules, physics, table, snap, noise, level) {
       if (!pathClear(t.x, t.z, pk.x, pk.z, snap, [t.id], r)) continue;
       const score = cutCos * 2 - cd * 0.25 - pd * 0.15;
       const power = Math.min(7.2, Math.max(1.6, 1.3 + cd * 0.75 + pd * 0.55 + (1 - cutCos) * 2.2));
-      cands.push({ angle: Math.atan2(vz, vx), power, score, target: t.id });
+      cands.push({ angle: Math.atan2(vz, vx), power, score, target: t.id, pocket: pk.i });
     }
   }
   cands.sort((a, b) => b.score - a.score);
@@ -437,21 +657,23 @@ function choosePocketShot(rules, physics, table, snap, noise, level) {
       const dx = t.x - cue.x, dz = t.z - cue.z; const d = Math.hypot(dx, dz);
       if (!best || d < best.d) best = { t, d, angle: Math.atan2(dz, dx) };
     }
-    pick = { angle: best.angle, power: Math.min(4.5, 1.4 + best.d * 0.8), target: best.t.id };
+    pick = { angle: best.angle, power: Math.min(4.5, 1.4 + best.d * 0.8), target: best.t.id, pocket: 0 };
   }
-  return { angle: pick.angle + (Math.random() * 2 - 1) * noise, power: pick.power, side: 0, vert: 0.42 };
+  const out = { angle: pick.angle + (Math.random() * 2 - 1) * noise, power: pick.power, side: 0, vert: 0.42 };
+  if (rules.mode === '8ball' && rules.phase === 'onEight') out.callPocket = pick.pocket ?? 0;
+  return out;
 }
 
 function chooseCaromShot(rules, physics, table, snap, noise) {
   const cueId = rules.activeCueId();
   let best = null;
-  const angles = 24, powers = [2.2, 3.0, 3.8];
+  const angles = 24, powers = [3.0, 4.2, 5.6];
   for (let ai = 0; ai < angles; ai++) {
     const angle = (ai / angles) * Math.PI * 2;
     for (const power of powers) {
       for (const vert of [0.45]) {
         const shot = { cueId, angle, power, side: 0, vert };
-        const res = runSim(table, snap, shot, { maxT: 3.2 });
+        const res = runSim(table, snap, shot, { maxT: 3.6 });
         if (!res) continue;
         let sc = 0;
         const ids = res.hitOrder.map((h) => h.id);
@@ -461,7 +683,6 @@ function chooseCaromShot(rules, physics, table, snap, noise) {
           const secondIdx = ids.length >= 2 ? 1 : -1;
           if (hasRed && hasOpp && secondIdx >= 0 && res.hitOrder[secondIdx].cushionsBefore >= 3) sc = 100;
           else sc = res.hitOrder.length * 2 + res.cushions * 0.5;
-          // avoid pocketing... n/a
         } else {
           const oppIdx = res.hitOrder.findIndex((h) => h.id === (cueId === 0 ? 1 : 0));
           const redsBefore = (oppIdx === -1 ? res.hitOrder : res.hitOrder.slice(0, oppIdx)).filter((h) => h.id === 2 || h.id === 3).map((h) => h.id);

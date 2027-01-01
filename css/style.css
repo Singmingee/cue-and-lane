@@ -1,4 +1,11 @@
-/* CUE & LANE v1.1 — onyx / ivory / brass sports-launcher UI */
+@font-face {
+  font-family: "Pretendard Variable";
+  src: url("../assets/fonts/PretendardVariable.woff2") format("woff2-variations"), url("../assets/fonts/PretendardVariable.woff2") format("woff2");
+  font-weight: 45 920; font-style: normal; font-display: swap;
+}
+@font-face { font-family: "Pretendard"; font-weight: 100 900; font-style: normal; font-display: swap; src: local("Pretendard Variable"), local("Pretendard"); }
+
+/* CUE & LANE v1.2 — onyx / ivory / brass launcher, Pretendard typography, key-visual menus */
 :root {
   --onyx: #0c0e11;
   --onyx-2: #12151a;
@@ -16,8 +23,8 @@
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-l: env(safe-area-inset-left, 0px);
   --safe-r: env(safe-area-inset-right, 0px);
-  --font-display: "DIN Condensed", "Avenir Next Condensed", "Helvetica Neue", Helvetica, "Liberation Sans", Arial, sans-serif;
-  --font-body: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Noto Sans CJK KR", "Segoe UI", Roboto, sans-serif;
+  --font-display: "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+  --font-body: "Pretendard Variable", "Pretendard", -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Segoe UI", Roboto, sans-serif;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: var(--onyx); color: var(--ivory); font-family: var(--font-body); user-select: none; -webkit-user-select: none; touch-action: none; }
@@ -294,4 +301,149 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
   #pool-spin { width: 50px; height: 50px; }
   .shot-btn { width: 80px; min-height: 54px; font-size: 19px; }
   .flick-hint { display: none; }
+}
+
+/* ======================= v1.2 — team league / official rules UI ======================= */
+/* the bowling home panel now carries team inputs: let the editorial column scroll on short screens */
+#home-bowl .editorial { max-height: calc(100vh - 150px); overflow-y: auto; touch-action: pan-y; padding-right: 6px; scrollbar-width: thin; }
+#home-bowl .cta-row, #home-pool .cta-row { position: sticky; bottom: 0; padding-top: 10px; padding-bottom: 2px; background: linear-gradient(to top, rgba(9, 11, 14, 0.94) 68%, rgba(9, 11, 14, 0)); }
+#home-pool .editorial { max-height: calc(100vh - 150px); overflow-y: auto; touch-action: pan-y; padding-right: 6px; }
+.team-size-seg { margin-top: 6px; }
+.team-inputs { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.team-row { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.team-in { height: 34px; padding: 0 9px; background: rgba(255, 255, 255, 0.04); border: 1px solid var(--hair); border-radius: 3px; color: var(--ivory); font-family: var(--font-body); font-size: 13px; letter-spacing: 0.02em; outline: none; min-width: 0; }
+.team-in:focus { border-color: var(--brass); background: rgba(212, 162, 89, 0.10); }
+.team-name { width: 58px; font-family: var(--font-display); font-weight: 700; letter-spacing: 0.08em; color: var(--brass-hi); text-align: center; }
+.team-member { flex: 1 1 78px; max-width: 120px; }
+#bowl-team-field .field-label { margin-top: 12px; }
+#bowl-team-net { margin-top: 2px; }
+
+/* pool HUD: target-score tag + push-out button */
+.hud-target { font-family: var(--font-display); font-size: 11px; letter-spacing: 0.16em; color: var(--brass-hi); white-space: nowrap; }
+.hud-target:empty { display: none; }
+#line-btn#pool-pushout, #pool-pushout { padding: 8px 11px; height: 38px; font-size: 11px; letter-spacing: 0.14em; }
+#pool-pushout.selected { color: #10130f; background: var(--brass); border-color: var(--brass); }
+
+/* pool HUD: 8-ball call-pocket strip above the dock */
+.pool-call { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(142px + var(--safe-b)); display: flex; flex-direction: column; align-items: center; gap: 6px; z-index: 4; pointer-events: none; }
+.pool-call > * { pointer-events: auto; }
+.pool-call .dock-label { font-family: var(--font-display); font-size: 11px; letter-spacing: 0.22em; color: var(--brass-hi); text-shadow: 0 1px 6px rgba(0, 0, 0, 0.8); }
+.call-pockets { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; max-width: 92vw; }
+.call-pockets button { padding: 7px 11px; min-height: 34px; background: var(--glass); border: 1px solid var(--hair-strong); border-radius: 3px; color: var(--ivory); font-family: var(--font-body); font-size: 12.5px; font-weight: 700; letter-spacing: 0.02em; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+.call-pockets button.selected { color: #10130f; background: var(--brass); border-color: var(--brass); }
+
+/* game over: team / individual ranking board */
+.ov-board { margin: 12px 0 14px; text-align: left; }
+.rank-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.rank-table th { font-family: var(--font-display); font-size: 10.5px; letter-spacing: 0.18em; color: var(--ivory-faint); font-weight: 600; text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--hair-strong); }
+.rank-table td { padding: 8px 6px; border-bottom: 1px solid var(--hair); vertical-align: middle; }
+.rank-table td:first-child { font-family: var(--font-display); color: var(--brass-hi); font-size: 16px; width: 26px; }
+.rank-table tr.rk-0 td { background: rgba(212, 162, 89, 0.12); }
+.rank-table .rt-team { font-family: var(--font-display); font-weight: 700; letter-spacing: 0.08em; font-size: 15px; color: var(--ivory); white-space: nowrap; }
+.rank-table .rt-mem { color: var(--ivory-dim); font-size: 12px; line-height: 1.5; }
+.rank-table .rt-mem b { color: var(--ivory); font-weight: 700; }
+.rank-table .rt-total { font-family: var(--font-display); font-weight: 700; font-size: 18px; color: var(--brass-hi); text-align: right; font-variant-numeric: tabular-nums; }
+.rank-table th:last-child, .rank-table td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.rank-sub { margin: 10px 0 0; font-size: 11.5px; color: var(--ivory-dim); line-height: 1.6; }
+
+/* room lobby: team assignment rows */
+.room-teams { margin-top: 10px; }
+.room-team-row { display: flex; align-items: center; gap: 10px; padding: 8px 2px; border-bottom: 1px solid var(--hair); }
+.room-team-row .rt-idx { font-family: var(--font-display); font-size: 11px; color: var(--ivory-faint); letter-spacing: 0.12em; }
+.room-team-row .rt-name { flex: 1 1 auto; font-family: var(--font-display); font-size: 15px; letter-spacing: 0.06em; color: var(--ivory); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-team-row .rt-sel { height: 32px; padding: 0 8px; background: rgba(255, 255, 255, 0.05); border: 1px solid var(--hair-strong); border-radius: 3px; color: var(--brass-hi); font-family: var(--font-display); font-size: 12px; letter-spacing: 0.08em; }
+.room-team-row .rt-tag { font-family: var(--font-display); font-size: 13px; color: var(--brass-hi); letter-spacing: 0.08em; }
+
+@media (max-width: 640px) {
+  .team-member { flex: 1 1 64px; max-width: 96px; }
+  .pool-call { bottom: calc(132px + var(--safe-b)); }
+  .call-pockets button { padding: 6px 8px; font-size: 11.5px; }
+}
+
+
+/* =====================================================================================
+   v1.2 — Pretendard Korean typography + key-visual menus (no 3D stage on menu screens)
+   ===================================================================================== */
+/* Korean reads better with tighter tracking than the old condensed Latin tracking */
+.crumb { letter-spacing: 0.04em; font-weight: 600; font-size: 14px; }
+.line-btn { letter-spacing: 0.02em; font-weight: 600; font-size: 13px; }
+.field-label { letter-spacing: 0.08em; font-weight: 600; font-size: 12px; color: var(--ivory-dim); }
+.seg-btn { letter-spacing: 0.01em; font-weight: 600; font-size: 13px; padding: 8px 13px; }
+.kicker { letter-spacing: 0.12em; font-weight: 600; }
+.brand-name { letter-spacing: 0.3em; }
+.mi-no, .dock-label { letter-spacing: 0.1em; }
+.tab b { letter-spacing: 0.01em; }
+.tab span, .mi-sub { letter-spacing: 0.01em; }
+.cta { letter-spacing: 0.02em; font-weight: 700; }
+
+body.stage-hidden #stage-canvas { opacity: 0; }
+#stage-canvas { transition: opacity 0.25s ease; }
+
+/* ---- key visual layer ---- */
+.hero-bg { position: absolute; inset: 0; overflow: hidden; z-index: 0; pointer-events: none !important; }
+.hero-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 44%; filter: saturate(1.03) contrast(1.02); }
+.hero-shade { position: absolute; inset: 0; pointer-events: none; }
+.hub-shade { background:
+  radial-gradient(120% 95% at 82% 8%, rgba(7,8,10,0.0) 0%, rgba(7,8,10,0.30) 58%, rgba(7,8,10,0.82) 100%),
+  linear-gradient(90deg, rgba(7,8,10,0.86) 0%, rgba(7,8,10,0.52) 38%, rgba(7,8,10,0.12) 72%, rgba(7,8,10,0.42) 100%),
+  linear-gradient(0deg, rgba(7,8,10,0.86) 0%, rgba(7,8,10,0.06) 36%),
+  linear-gradient(180deg, rgba(7,8,10,0.5) 0%, rgba(7,8,10,0) 16%); }
+.hero-img.hub-bg { filter: saturate(1.12) contrast(1.04) brightness(1.16); }
+.hero-img.hero-right { filter: saturate(1.06) contrast(1.02) brightness(1.12); }
+.panel-shade { background:
+  linear-gradient(90deg, rgba(7,8,10,0.96) 0%, rgba(7,8,10,0.82) 32%, rgba(7,8,10,0.36) 58%, rgba(7,8,10,0.06) 82%),
+  linear-gradient(0deg, rgba(7,8,10,0.72) 0%, rgba(7,8,10,0) 30%),
+  linear-gradient(180deg, rgba(7,8,10,0.58) 0%, rgba(7,8,10,0) 16%); }
+.hero-right { object-position: 64% 48%; }
+
+/* ---- main menu ---- */
+.hub2 .hub-main { position: absolute; left: calc(clamp(20px, 4vw, 58px) + var(--safe-l)); right: calc(clamp(20px, 4vw, 58px) + var(--safe-r)); top: 50%; transform: translateY(-50%);
+  display: flex; flex-direction: column; gap: clamp(12px, 2.3vh, 22px); max-width: 1080px; }
+.hub-head .kicker { margin: 0 0 6px; color: var(--brass-hi); }
+.hub-brand { margin: 0; font-family: var(--font-display); font-weight: 800; font-size: clamp(38px, 6vw, 80px); letter-spacing: 0.01em; line-height: 1; color: var(--ivory); text-shadow: 0 6px 44px rgba(0,0,0,0.6); }
+.hub-brand em { font-style: normal; color: var(--brass); }
+.hub-lede { margin: 10px 0 0; font-size: clamp(13px, 1.22vw, 16px); color: var(--ivory-dim); letter-spacing: 0; word-break: keep-all; }
+.game-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(10px, 1.3vw, 18px); }
+.game-card { position: relative; height: clamp(170px, 33vh, 290px); border-radius: 12px; overflow: hidden; border: 1px solid var(--hair-strong); padding: 0; text-align: left; background: #0a0c0f;
+  box-shadow: 0 22px 50px rgba(0,0,0,0.5); transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease; }
+.game-card:hover, .game-card:active { transform: translateY(-3px); border-color: var(--brass); box-shadow: 0 28px 62px rgba(0,0,0,0.62); }
+.gc-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transition: transform 0.6s ease; }
+.game-card:hover .gc-img { transform: scale(1.05); }
+.gc-shade { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(6,8,11,0.02) 0%, rgba(6,8,11,0.22) 44%, rgba(6,8,11,0.92) 100%); }
+.gc-body { position: absolute; left: 0; right: 0; bottom: 0; padding: clamp(12px, 1.7vw, 20px) clamp(14px, 1.7vw, 22px);
+  display: grid; grid-template-columns: auto 1fr auto; grid-template-areas: "no name cta" "no sub cta"; column-gap: 12px; row-gap: 3px; align-items: center; color: var(--ivory); }
+.gc-no { grid-area: no; font-family: var(--font-display); font-weight: 700; font-size: 12px; letter-spacing: 0.06em; color: var(--brass-hi); border: 1px solid var(--brass); border-radius: 999px; padding: 3px 9px; align-self: center; }
+.gc-name { grid-area: name; font-family: var(--font-display); font-weight: 800; font-size: clamp(24px, 2.6vw, 38px); letter-spacing: 0.01em; line-height: 1.05; }
+.gc-sub { grid-area: sub; font-size: clamp(11px, 1.02vw, 13.5px); color: var(--ivory-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.gc-cta { grid-area: cta; display: inline-flex; align-items: center; gap: 5px; font-family: var(--font-display); font-weight: 700; font-size: 13.5px; color: #14110c; background: var(--brass-hi); padding: 9px 13px; border-radius: 5px; white-space: nowrap; }
+.gc-cta .ic { width: 15px; height: 15px; }
+.join-bar { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 620px; padding: 11px 14px; background: rgba(10,12,15,0.74); border: 1px solid var(--hair-strong); border-radius: 9px;
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); text-align: left; color: var(--ivory); transition: border-color 0.15s, background 0.15s; }
+.join-bar:hover, .join-bar:active { border-color: var(--brass); background: rgba(16,19,24,0.88); }
+.jb-ico { width: 36px; height: 36px; display: grid; place-items: center; background: rgba(212,162,89,0.16); border: 1px solid rgba(212,162,89,0.5); border-radius: 6px; color: var(--brass-hi); flex: none; }
+.jb-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1 1 auto; }
+.jb-text b { font-family: var(--font-display); font-weight: 700; font-size: 15px; }
+.jb-text small { font-size: 12px; color: var(--ivory-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jb-go { display: inline-flex; align-items: center; gap: 4px; font-family: var(--font-display); font-weight: 600; font-size: 12.5px; color: var(--brass-hi); white-space: nowrap; }
+
+/* ---- pool / bowling home: glass settings panel over the key visual ---- */
+.sub-home .editorial.panel { position: absolute; left: calc(clamp(16px, 3.2vw, 44px) + var(--safe-l)); top: 50%; transform: translateY(-50%); bottom: auto; width: min(540px, 52vw);
+  max-height: calc(100vh - 132px); overflow-y: auto; touch-action: pan-y; padding: 18px 20px 14px; scrollbar-width: thin;
+  background: rgba(9, 11, 14, 0.74); border: 1px solid var(--hair); border-radius: 14px; backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 0 30px 70px rgba(0,0,0,0.55); }
+.sub-home .display-l { font-size: clamp(34px, 4.4vw, 54px); margin: 2px 0 0; }
+.sub-home .panel .cta-row { background: linear-gradient(to top, rgba(9, 11, 14, 0.96) 70%, rgba(9, 11, 14, 0)); padding-bottom: 8px; }
+.sub-home .panel { padding-bottom: 16px; }
+.sub-home .panel .strip .tab { padding: 10px 6px 9px; }
+.sub-home .panel .tab b { font-size: 15px; }
+.sub-home .panel .tab span { font-size: 11px; }
+
+@media (max-width: 760px), (orientation: portrait) {
+  .hub2 .hub-main { top: calc(64px + var(--safe-t)); transform: none; bottom: calc(58px + var(--safe-b)); overflow-y: auto; touch-action: pan-y; gap: 14px; }
+  .hub-brand { font-size: clamp(34px, 10vw, 54px); }
+  .game-cards { grid-template-columns: 1fr; }
+  .game-card { height: clamp(150px, 22vh, 220px); }
+  .gc-cta { padding: 8px 10px; font-size: 12.5px; }
+  .sub-home .editorial.panel { left: calc(10px + var(--safe-l)); right: calc(10px + var(--safe-r)); top: calc(56px + var(--safe-t)); bottom: calc(10px + var(--safe-b)); transform: none; width: auto; max-height: none; }
+  .hero-right { object-position: 60% 30%; }
+  .panel-shade { background: linear-gradient(180deg, rgba(7,8,10,0.86) 0%, rgba(7,8,10,0.66) 40%, rgba(7,8,10,0.9) 100%); }
 }

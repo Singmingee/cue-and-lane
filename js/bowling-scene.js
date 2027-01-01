@@ -1,32 +1,58 @@
 /*
- * CUE & LANE — 3D bowling presentation.
- *  - Real multi-lane alley GLB (Lazanja) aligned 1:1 with the physics lane (GLB lane mesh removed,
- *    our detailed lane built on the exact same centreline / foul line / surface height).
- *  - USBC 13-station LatheGeometry pins (identical stations as the Rapier ConvexHull).
- *  - Real marble bowling ball GLB normalised to r = 0.1085 m.
- *  - Sweep rake + pinsetter + ball-return animations, dynamic camera, CRT scoreboard + big shows.
+ * CUE & LANE v1.2 — 3D bowling presentation on the real 4-lane "Bowling Club" (tiunov.se, CC BY 4.0).
+ *  - The whole club (4 lanes, ball returns, 4 monitors, seating) is the play + home stage.
+ *  - The playable lane L2 is shifted to x = 0 and the club is scaled in X so the lane mesh is EXACTLY
+ *    LANE.width (1.054 m); the pin-deck / back-wall geometry behind the head pin is stretched so the
+ *    deck ends at the USBC 19.16 m (head pin stays at 18.288 m).
+ *  - Static pins of L2 are hidden → our USBC 13-station Lathe pins + Rapier hulls play on the deck.
+ *  - 4 monitors: per-lane material clones. The play-lane monitor shows a crisp CanvasTexture scoreboard
+ *    (classic / team league) and, on a gag outcome, a logo + typography + particle show painted into the
+ *    same canvas (OpenGameArt M_*.png logos — no AI art). setShowMedia(kind, url) swaps in a downloaded
+ *    GIF / image / video for any kind.
+ *  - Camera v1.2: approach (FOV 30/34) → tracking dolly zoom (FOV 24) → impact crossfade (0.30 s, FOV 30→26)
+ *    → 0.30× slow-mo (0.55 s + 0.15 s ramp) → 3D monitor zoom (0.70 s in / 0.65 s out).
  */
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
-import { BowlingPhysics, LANE, BALL_R, pinLatheProfile, pinSpots } from './bowling-physics.js';
+import { BowlingPhysics, LANE, BALL_R, pinLatheProfile, pinSpots, ballSpeed, BOWL_SPEED } from './bowling-physics.js';
 import { BowlingRules, SPARE_STAGES, pinX } from './bowling-rules.js';
 import { CRT_SOUNDS } from './audio.js';
 
-const AL = { x: 7.763, y: 1.44, z: 12.069 }; // alley GLB offset → chosen lane (x=-7.763) lands on x=0, lane top y=0, foul line z=0
-const ZS = LANE.zs;
-// pin-deck relative anchors (all follow LANE.headPinZ / LANE.pitStart after the 60 ft realism stretch)
-const DECK = {
-  rackZ: LANE.headPinZ - 0.35,
-  sweepInZ: LANE.headPinZ - 0.22,
-  sweepOutZ: LANE.pitStart - 0.36,
-  camImpactZ: LANE.headPinZ + 1.05,
-  camImpactTgtZ: LANE.headPinZ - 0.35,
+/* ---------------- Bowling Club model layout (assets/models/bowling_club_layout.json) ---------------- */
+const CLUB = {
+  playLane: 1,                 // 0-based index into the L1..L4 arrays → L2 = the open, centre pair lane
+  laneCentreX: [-2.5692, -0.8435, 0.8436, 2.5692],  // monitor / lane centres in the model frame (L1..L4)
+  laneWidthL2: 0.9413,         // visual lane width of L2 (LED strip to LED strip)
+  laneCX: -0.8391,             // L2 centre x in the model frame
+  headPinZ: -18.288,
+  staticPins: ['Bowling_pin012', 'Bowling_pin010', 'Bowling_pin011', 'Bowling_pin007', 'Bowling_pin008', 'Bowling_pin009', 'Bowling_pin001', 'Bowling_pin002', 'Bowling_pin004', 'Bowling_pin006'],
+  shutters: ['PinDeckShutter_L1', 'PinDeckShutter_L3', 'PinDeckShutter_L4'],
+  monitorY: 1.2479, monitorZ: -17.6244, monitorW: 0.8703, monitorH: 0.555,
+  signY: 1.7817, signZ: -17.6055, signW: 0.8948, signH: 0.2796,
 };
-const MON = { w: 2.06, h: 1.16, y: 2.36, z: LANE.pitStart + 0.20 };   // 3D overhead monitor (big, readable)
-const MON_CAM = { pos: new THREE.Vector3(0.34, MON.y - 0.04, MON.z + 2.78), tgt: new THREE.Vector3(0, MON.y - 0.02, MON.z), fov: 34 };
+const CLUB_SX = LANE.width / CLUB.laneWidthL2;          // 1.11973 → visual lane width == physics LANE.width
+const CLUB_OFFX = -CLUB.laneCX * CLUB_SX;               // shift so lane L2's centre lands on x = 0
+const CLUB_DECK_K = 1.5035;                             // pin deck/back wall stretch behind the head pin
+const DECK = { rackZ: LANE.headPinZ - 0.35, sweepInZ: LANE.headPinZ + 0.145, sweepOutZ: LANE.pitStart - 0.42, setY: 0.46, upY: 1.42 };
+const MON_FOV = 33;
+// Monitor gag show: OpenGameArt "Bowling Game GUI Elements" logos (CC BY 3.0) + Korean typography,
+// scanlines and particles — no AI-generated artwork. setShowMedia(kind, url) swaps in any downloaded
+// GIF / image / video for a kind in one line.
+const SHOW_DEF = {
+  strike: { ko: '스트라이크!', sub: '10핀 모두 쓰러뜨림', img: 'M_Strike.png', accent: '#ffb347', dur: 1.65, media: 'assets/crt/strike.mp4' },
+  double: { ko: '더블!', sub: '2연속 스트라이크', img: 'M_Double.png', accent: '#5fe0c8', dur: 1.75, media: 'assets/crt/double.mp4' },
+  turkey: { ko: '터키!', sub: '3연속 스트라이크', img: 'M_Turkey.png', accent: '#ff7a45', dur: 2.05, media: 'assets/crt/turkey.mp4' },
+  spare: { ko: '스페어!', sub: '2구로 남은 핀 정리', img: 'M_Spare.png', accent: '#ffc46b', dur: 1.50, media: 'assets/crt/spare.mp4' },
+  gutter: { ko: '거터', sub: '아쉽게 옆으로 흘렀다', img: 'M_Gutter.png', accent: '#5aa9ff', dur: 1.35, media: 'assets/crt/gutter.mp4' },
+  split: { ko: '스플릿!', sub: '핀 사이가 갈라졌다', img: null, accent: '#ffe066', dur: 1.45, media: 'assets/crt/split.mp4' },
+};
+
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
 const easeInOut = (t) => t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+const easeInOutCubic = (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+const hexA = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`; };
 
 function canvasTex(w, h, draw) {
   const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h);
@@ -39,32 +65,40 @@ export class BowlingGame {
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(34, 4 / 3, 0.05, 90);
     this.state = 'idle';
-    this.mark2 = null;
     this.RAPIER = null;
     this.ready = false;
     this.bound = false;
     this.pinMeshes = {};
     this.ballMesh = null;
-    this.aim = { x: 0.0, power: 0.78, angle: 0, spin: 0.2 };
+    this.aim = { x: 0.0, power: 0.62, angle: 0, spin: 0.15, z: 0.06 };
     this.pointers = new Map();
-    this.swipe = null;
-    this.timeScale = 1; this.slowmoT = 0; this.slowmoDone = false;
+    this.timeScale = 1; this.slowmo = null; this.slowmoDone = false;
     this.rollTime = 0; this.settleT = 0; this.pinsHitThisRoll = 0;
     this.pinsetter = null;
     this.ballReturn = null;
-    this.camState = 'aim'; this.camFov = 34;
-    this.camView = { pos: new THREE.Vector3(0, 1.35, 2.6), tgt: new THREE.Vector3(0, 0.15, -8) };
+    this.pinHome = {}; for (const s of pinSpots()) this.pinHome[s.id] = { x: s.x, z: s.z };
+    this.camState = 'aim'; this.camFov = 30;
+    this.camView = { pos: new THREE.Vector3(0, 1.58, 2.30), tgt: new THREE.Vector3(0, 0.10, -8.0) };
+    this.zoom = null; this.impactBlend = null; this.impactT = 0; this.shake = 0;
     this.hudState = {};
     this.aimTime = 0; this.aiTimer = 0; this.aiPending = false;
     this.soundThrottle = {};
     this.lastPinSoundT = 0;
-    // ---- v1.1: online multiplayer + 3D home
-    this.multi = null;            // { slot, names } in an online room
-    this.pendingResult = null;    // authoritative result that arrived while the local replay still rolls
+    this.multi = null;
+    this.pendingResult = null;
     this.shotSeq = 0;
-    this.onShot = null;           // (params) => void
-    this.onShotEnd = null;        // (result) => void
+    this.onShot = null;
+    this.onShotEnd = null;
     this.homeT = 0;
+    // v1.2
+    this.show = null;          // { kind, t0, t, dur }
+    this.showMedia = {};       // kind → { type:'video', el, tex } | { type:'image', el }  (setShowMedia slot)
+    this.showImg = {};         // kind → M_*.png logo images
+    this.bannerPlane = null;   // translucent lower-third (Korean result banner) floating just in front of the monitor glass
+    this.playMonMat = null;
+    this.monBox = null;        // world box of the play-lane monitor screen
+    this._foulThisRoll = false;
+    this._lastGutter = 0;
   }
 
   setRapier(RAPIER) { if (RAPIER) this.RAPIER = RAPIER; }
@@ -74,56 +108,190 @@ export class BowlingGame {
     this.RAPIER = RAPIER || null;
     const loader = new GLTFLoader();
     const load = (u) => new Promise((res, rej) => loader.load(u, res, undefined, rej));
-    const [alley, ballGltf] = await Promise.all([load('assets/models/bowling_alley.glb'), load('assets/models/bowling_ball.glb')]);
+    const [club, ballGltf] = await Promise.all([load('assets/models/bowling_club_opt.glb'), load('assets/models/bowling_ball.glb')]);
     this.scene.environment = this.app.envMap;
-    this.scene.environmentIntensity = 0.45;
+    this.scene.environmentIntensity = 0.55;
     this.scene.background = new THREE.Color(0x05070c);
-    // ---- alley GLB (stretched in Z by LANE.zs so the head pin sits at the real USBC 60 ft)
-    this.alley = alley.scene;
-    this.alley.scale.set(1, 1, ZS);
-    this.alley.position.set(AL.x, AL.y, AL.z * ZS);
-    this.alley.traverse((o) => {
-      if (o.isMesh) {
-        o.castShadow = false; o.receiveShadow = false;
-        if (o.material) {
-          o.material.side = THREE.FrontSide; o.material.envMapIntensity = 0.6;
-          const nm = (o.material.name || '') + ' ' + (o.material.map && o.material.map.name || '');
-          if (/PinsAlley/i.test(nm)) { o.material.map = null; o.material.color.set(0x1b2233); o.material.roughness = 0.85; o.material.metalness = 0.0; o.material.needsUpdate = true; }
-        }
-      }
-    });
-    this.scene.add(this.alley);
-    // ---- lighting (warm arcade glow)
-    this.scene.add(new THREE.HemisphereLight(0xfff1dc, 0x2a2320, 0.7));
-    const lights = [
-      [0, 2.35, -2.5 * ZS, 0xffe2b8, 26], [0, 2.35, -8.0 * ZS, 0xffe2b8, 30], [0, 2.3, -12.6 * ZS, 0xfff0d0, 26],
-      [-4.5, 2.3, -6 * ZS, 0xffd7a8, 16], [4.5, 2.3, -6 * ZS, 0xffd7a8, 16],
-    ];
-    for (const [x, y, z, c, i] of lights) { const l = new THREE.PointLight(c, i, 18, 1.8); l.position.set(x, y, z); this.scene.add(l); }
-    // accent neon
-    const neonBlue = new THREE.PointLight(0x4aa8ff, 12, 9, 1.8); neonBlue.position.set(-1.2, 1.6, LANE.pitStart + 0.9); this.scene.add(neonBlue);
-    const neonPink = new THREE.PointLight(0xffb066, 10, 9, 1.8); neonPink.position.set(1.4, 1.6, LANE.pitStart + 1.2); this.scene.add(neonPink);
-    // pin-deck shadow light
-    this.deckSpot = new THREE.SpotLight(0xfff2dd, 30, 7, 0.75, 0.5, 1.6);
-    this.deckSpot.position.set(0, 2.1, LANE.headPinZ + 1.2); this.deckSpot.target.position.set(0, 0, LANE.headPinZ - 0.35);
-    this.deckSpot.castShadow = true; this.deckSpot.shadow.mapSize.set(1024, 1024); this.deckSpot.shadow.camera.near = 0.3; this.deckSpot.shadow.camera.far = 5; this.deckSpot.shadow.bias = -0.0008;
-    this.scene.add(this.deckSpot, this.deckSpot.target);
-    // soft warm wash in front of the monitor so the bezel & masking panel read on every device
-    const monLight = new THREE.PointLight(0xffe6c4, 5.5, 6, 1.6); monLight.position.set(0, MON.y + 0.2, MON.z + 1.5); this.scene.add(monLight);
 
-    this._buildLane();
-    this._buildMasking();
+    this._setupClub(club.scene);
+    this._setupMonitors();
+    this._setupLights();
+
+    this._buildLane();          // procedural lane strip — NOT in this scene: cloned by the hub diorama
     this._buildPinsetter();
     this._buildPins();
     this._buildBall(ballGltf);
+    this._buildShow();
     this.ready = true;
   }
 
-  /* ------------------------- procedural detailed lane ------------------------- */
+  /* ------------------------- 4-lane Bowling Club ------------------------- */
+  _setupClub(root) {
+    this.club = root;
+    root.scale.set(CLUB_SX, 1, 1);
+    root.position.set(CLUB_OFFX, 0, 0);
+    // stretch the pin deck + pit behind the head pin so row 4 (z = -19.080) sits on the deck and the
+    // deck ends at the USBC 19.16 m; everything ahead of the head pin is untouched
+    const z0 = CLUB.headPinZ, K = CLUB_DECK_K;
+    const seen = new Set();
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      const g = o.geometry;
+      if (!g || seen.has(g)) return;
+      seen.add(g);
+      const pos = g.attributes.position, nor = g.attributes.normal;
+      let touched = false;
+      for (let i = 0; i < pos.count; i++) {
+        const z = pos.getZ(i);
+        if (z < z0) { pos.setZ(i, z0 + (z - z0) * K); touched = true; if (nor) { nor.setXYZ(i, nor.getX(i), nor.getY(i), nor.getZ(i) / K); const l = Math.hypot(nor.getX(i), nor.getY(i), nor.getZ(i)) || 1; nor.setXYZ(i, nor.getX(i) / l, nor.getY(i) / l, nor.getZ(i) / l); } }
+      }
+      if (touched) { pos.needsUpdate = true; if (nor) nor.needsUpdate = true; g.computeBoundingBox(); g.computeBoundingSphere(); }
+      o.castShadow = false; o.receiveShadow = false;
+      o.frustumCulled = true;
+      const ms = Array.isArray(o.material) ? o.material : (o.material ? [o.material] : []);
+      for (const m of ms) { m.side = THREE.FrontSide; this._tuneClubMaterial(m); m.needsUpdate = true; }
+    });
+    this.scene.add(root);
+    // hide the static pins of the play lane (our dynamic USBC pins stand there); L1/L3/L4 keep their shutters
+    for (const n of CLUB.staticPins) { const o = root.getObjectByName(n); if (o) o.visible = false; }
+    root.updateMatrixWorld(true);
+    this.clubRoot = root;
+  }
+
+  /** v1.2 PBR balance: matte lanes & walls (no plastic sheen), satin plastic, metal only on hardware. */
+  _tuneClubMaterial(m) {
+    const n = m.name || '';
+    if (n === 'MonitorScreen') return;
+    if (n === 'podsvetka' || n === 'Material_438') { m.envMapIntensity = 0.0; m.roughness = 0.6; return; }   // neon strips keep their own emissive
+    if (n === 'metall') { m.roughness = 0.36; m.metalness = 0.55; m.envMapIntensity = 0.42; return; }        // ball-return rails, trims
+    if (n === 'Material_25' || n === 'Material_154') { m.roughness = 0.52; m.metalness = 0.0; m.envMapIntensity = 0.26; return; } // oiled maple lane / wood floor
+    if (n === 'plast' || n === 'material_8' || n === 'Material_28' || n === 'Material_957' || n === 'Material_191') { m.roughness = 0.58; m.metalness = 0.0; m.envMapIntensity = 0.22; return; } // ball-return plastic, monitor casing
+    m.roughness = Math.max(m.roughness ?? 0.85, 0.82);   // walls, ceiling, seating, trim
+    m.metalness = Math.min(m.metalness ?? 0, 0.04);
+    m.envMapIntensity = 0.18;
+    if (m.map) m.map.anisotropy = 4;
+  }
+
+  _setupMonitors() {
+    this.monCanvas = document.createElement('canvas'); this.monCanvas.width = 1024; this.monCanvas.height = 584;
+    this.monCtx = this.monCanvas.getContext('2d');
+    this.monTex = new THREE.CanvasTexture(this.monCanvas); this.monTex.colorSpace = THREE.SRGBColorSpace;
+    this.monTex.anisotropy = 8; this.monTex.generateMipmaps = false; this.monTex.minFilter = THREE.LinearFilter; this.monTex.magFilter = THREE.LinearFilter;
+    this.monTex.flipY = false;   // the club's MonitorScreen UV runs v: top→bottom (0..1)
+    this.laneMats = [];
+    for (let i = 0; i < 4; i++) {
+      const mesh = this.clubRoot.getObjectByName('MonitorScreen_L' + (i + 1));
+      if (!mesh) { this.laneMats.push(null); continue; }
+      const mat = mesh.material.clone();
+      // display-style: almost all brightness comes from the emissive map so the screen stays crisp
+      mat.color.set(0x0a0a0a); mat.roughness = 0.42; mat.metalness = 0.0;
+      mat.emissive = new THREE.Color(0xffffff); mat.emissiveIntensity = 1.0;
+      mat.toneMapped = false; mat.side = THREE.FrontSide;
+      mesh.material = mat;
+      this.laneMats.push(mat);
+      if (i === CLUB.playLane) {
+        this.playMonMesh = mesh; this.playMonMat = mat;
+        mat.map = this.monTex; mat.emissiveMap = this.monTex; mat.needsUpdate = true;
+        this.monBox = new THREE.Box3().setFromObject(mesh);
+        const c = this.monBox.getCenter(new THREE.Vector3()), s = this.monBox.getSize(new THREE.Vector3());
+        this.monRect = { x: c.x, y: c.y, z: c.z, w: s.x, h: s.y };
+      } else {
+        const tex = this._idleMonitorTex(i);
+        mat.map = tex; mat.emissiveMap = tex; mat.needsUpdate = true;
+      }
+      // black sign box above each monitor — clean "LANE 0X" plate
+      if (!this.laneMats[i].userData) { /* noop */ }
+    }
+    // LANE 01..04 sign plates on the black sign boxes above the monitors
+    for (let i = 0; i < 4; i++) {
+      const mat = this.laneMats[i]; if (!mat) continue;
+      const mesh = this.clubRoot.getObjectByName('MonitorScreen_L' + (i + 1));
+      const box = new THREE.Box3().setFromObject(mesh); const c = box.getCenter(new THREE.Vector3());
+      const tex = this._signTex(i);
+      const sign = new THREE.Mesh(new THREE.PlaneGeometry(CLUB.signW * CLUB_SX * 0.98, CLUB.signH * 0.9),
+        new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+      sign.position.set(c.x, CLUB.signY + 0.005, CLUB.signZ + 0.004);
+      this.scene.add(sign);
+      this.laneSigns = this.laneSigns || []; this.laneSigns.push(sign);
+    }
+    // lower-third banner plane (Pretendard Korean result text over the real clip playing on the glass)
+    const mr = this.monRect;
+    this.bannerCanvas = document.createElement('canvas'); this.bannerCanvas.width = 1024; this.bannerCanvas.height = 584;
+    this.bannerCtx = this.bannerCanvas.getContext('2d');
+    this.bannerTex = new THREE.CanvasTexture(this.bannerCanvas); this.bannerTex.colorSpace = THREE.SRGBColorSpace;
+    this.bannerTex.minFilter = THREE.LinearFilter; this.bannerTex.magFilter = THREE.LinearFilter; this.bannerTex.generateMipmaps = false;
+    this.bannerPlane = new THREE.Mesh(new THREE.PlaneGeometry(mr.w * 0.972, mr.h * 0.965),
+      new THREE.MeshBasicMaterial({ map: this.bannerTex, transparent: true, depthWrite: false, toneMapped: false }));
+    this.bannerPlane.position.set(mr.x, mr.y, mr.z + 0.012);
+    this.bannerPlane.visible = false; this.bannerPlane.renderOrder = 9;
+    this.scene.add(this.bannerPlane);
+  }
+
+  /** Swap the texture shown on the play-lane monitor glass. */
+  _swapMonTex(tex) {
+    if (!this.playMonMat) return;
+    if (this.playMonMat.map !== tex) { this.playMonMat.map = tex; this.playMonMat.emissiveMap = tex; this.playMonMat.needsUpdate = true; }
+  }
+
+  _signTex(i) {
+    return canvasTex(512, 144, (ctx, W, H) => {
+      ctx.fillStyle = '#0b0d10'; ctx.fillRect(0, 0, W, H);
+      const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, 'rgba(255,255,255,0.10)'); g.addColorStop(0.45, 'rgba(255,255,255,0)'); g.addColorStop(1, 'rgba(0,0,0,0.35)');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+      ctx.strokeStyle = 'rgba(212,162,89,0.65)'; ctx.lineWidth = 2; ctx.strokeRect(6, 6, W - 12, H - 12);
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'left'; ctx.fillStyle = 'rgba(243,241,235,0.55)'; ctx.font = '600 22px "Arial Narrow", "Helvetica Neue", Arial, sans-serif';
+      ctx.fillText('CUE & LANE', 22, H / 2 + 2);
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#f3f1eb'; ctx.font = '700 60px "Arial Narrow", "Helvetica Neue", Arial, sans-serif';
+      ctx.fillText('LANE', W - 122, H / 2 + 2);
+      ctx.fillStyle = '#d4a259'; ctx.fillText('0' + (i + 1), W - 22, H / 2 + 2);
+    });
+  }
+
+  _idleMonitorTex(i) {
+    const t0 = canvasTex(512, 292, (ctx, W, H) => {
+      ctx.fillStyle = '#050907'; ctx.fillRect(0, 0, W, H);
+      const g = ctx.createRadialGradient(W / 2, H / 2, 30, W / 2, H / 2, W * 0.62);
+      g.addColorStop(0, '#0c2c20'); g.addColorStop(0.7, '#071711'); g.addColorStop(1, '#020705');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#8dffc4'; ctx.font = '700 44px "Arial Narrow", "Helvetica Neue", Arial, sans-serif';
+      ctx.fillText('CUE & LANE', W / 2, H * 0.34);
+      ctx.fillStyle = '#ffe066'; ctx.font = '700 58px "Arial Narrow", "Helvetica Neue", Arial, sans-serif';
+      ctx.fillText('LANE 0' + (i + 1), W / 2, H * 0.57);
+      ctx.fillStyle = 'rgba(190,255,220,0.65)'; ctx.font = '600 24px "Arial Narrow", Arial, sans-serif';
+      ctx.fillText(i === CLUB.playLane ? 'OPEN PLAY' : 'NEXT UP', W / 2, H * 0.78);
+    });
+    t0.flipY = false;
+    return t0;
+  }
+
+  _setupLights() {
+    // v1.2 PBR / soft-GI rig: warm ceiling bounce + cool ambient bounce, no blown highlights, matte surfaces.
+    this.scene.add(new THREE.HemisphereLight(0xfff0dc, 0x4a3f37, 0.80));
+    const add = (x, y, z, c, i, d = 14) => { const l = new THREE.PointLight(c, i, d, 1.7); l.position.set(x, y, z); this.scene.add(l); return l; };
+    // warm pools down the ceiling, cool bounce from the side walls, a warm fill at the approach
+    add(0, 2.0, -2.0, 0xffe6c6, 4.2); add(0, 2.0, -6.5, 0xffe6c6, 4.6); add(0, 2.0, -11.0, 0xffeddb, 4.6); add(0, 2.0, -15.0, 0xffeddb, 4.2);
+    add(-2.7, 1.95, -7.5, 0xd6e4ff, 2.2); add(2.7, 1.95, -7.5, 0xd6e4ff, 2.2);
+    add(0, 1.95, 1.5, 0xffdfb8, 3.4); add(3.0, 1.9, 3.6, 0xffe8cc, 2.2);
+    // soft key from above: real contact shadows under the ball and the pins on the maple
+    this.keyDir = new THREE.DirectionalLight(0xfff1dd, 1.15);
+    this.keyDir.position.set(1.6, 6.0, 2.0); this.keyDir.target.position.set(0, 0, -9.0);
+    this.keyDir.castShadow = true; this.keyDir.shadow.mapSize.set(1024, 1024);
+    const sc = this.keyDir.shadow.camera; sc.left = -3.2; sc.right = 3.2; sc.top = 14; sc.bottom = -14; sc.near = 0.5; sc.far = 28;
+    this.keyDir.shadow.bias = -0.0006; this.keyDir.shadow.normalBias = 0.02; this.keyDir.shadow.radius = 4;
+    this.scene.add(this.keyDir, this.keyDir.target);
+    // pin-deck accent (no shadow: the directional key already gives the pins their grounded shadow)
+    this.deckSpot = new THREE.SpotLight(0xfff2dd, 12, 7.5, 0.72, 0.65, 1.7);
+    this.deckSpot.position.set(0, 1.88, LANE.headPinZ + 2.6); this.deckSpot.target.position.set(0, 0.1, LANE.headPinZ - 0.4);
+    this.scene.add(this.deckSpot, this.deckSpot.target);
+  }
+
+  /* ------------------------- procedural detailed lane (for the hub diorama) ------------------------- */
   _buildLane() {
     const tex = this.app.textures;
-    const g = this.laneGroup = new THREE.Group(); this.scene.add(g);
-    // maple lane surface: real CC0 wood floor texture, boards running along the lane
+    const g = this.laneGroup = new THREE.Group();
     const laneMap = tex.floor.clone(); laneMap.needsUpdate = true; laneMap.wrapS = laneMap.wrapT = THREE.RepeatWrapping;
     laneMap.center.set(0.5, 0.5); laneMap.rotation = Math.PI / 2; laneMap.repeat.set(1.6, 9);
     const laneN = tex.floorN.clone(); laneN.needsUpdate = true; laneN.wrapS = laneN.wrapT = THREE.RepeatWrapping;
@@ -132,32 +300,23 @@ export class BowlingGame {
     const laneLen = LANE.length, laneW = LANE.width;
     const lane = new THREE.Mesh(new THREE.BoxGeometry(laneW, 0.04, laneLen), laneMat);
     lane.position.set(0, -0.02, -laneLen / 2); lane.receiveShadow = true; g.add(lane);
-    // decals: foul line, arrows, dots, range finders (one crisp canvas drawn across lane, 0..-6.2 m)
     const decalTex = canvasTex(512, 2048, (ctx, W, H) => {
       ctx.clearRect(0, 0, W, H);
-      const zToY = (z) => (z / -6.2) * H; // z=0 → 0 ; z=-6.2 → bottom
-      // foul line at z = -0.02
+      const zToY = (z) => (z / -6.2) * H;
       ctx.fillStyle = '#b8321f'; ctx.fillRect(0, zToY(-0.02) - 5, W, 10);
-      // dots row at z=-1.83 (6 ft): 7 dots
       const xToU = (x) => ((x + laneW / 2) / laneW) * W;
       ctx.fillStyle = 'rgba(60,30,10,0.85)';
       for (const x of [-0.38, -0.25, -0.13, 0, 0.13, 0.25, 0.38]) { ctx.beginPath(); ctx.arc(xToU(x), zToY(-1.85), 7, 0, Math.PI * 2); ctx.fill(); }
-      // arrows at z=-4.6 (15 ft): 7 arrows
       for (const x of [-0.46, -0.31, -0.155, 0, 0.155, 0.31, 0.46]) {
         const cx = xToU(x), cy = zToY(-4.6);
         ctx.beginPath(); ctx.moveTo(cx, cy - 34); ctx.lineTo(cx + 15, cy + 22); ctx.lineTo(cx - 15, cy + 22); ctx.closePath(); ctx.fill();
       }
-      // approach dots at z = +1.2 (behind foul line) — drawn on approach instead
     });
     decalTex.anisotropy = 8;
     const decal = new THREE.Mesh(new THREE.PlaneGeometry(laneW, 6.2), new THREE.MeshBasicMaterial({ map: decalTex, transparent: true, depthWrite: false, opacity: 0.62, color: 0x7a5a3a }));
     decal.rotation.x = -Math.PI / 2; decal.position.set(0, 0.0015, -3.1); decal.renderOrder = 2; g.add(decal);
-    // oil sheen gradient (glossy front, drier back) — subtle transparent overlay
     const sheen = new THREE.Mesh(new THREE.PlaneGeometry(laneW, laneLen), new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.035, roughness: 0.02, metalness: 0.0, envMapIntensity: 2.2, depthWrite: false }));
     sheen.rotation.x = -Math.PI / 2; sheen.position.set(0, 0.001, -laneLen / 2); g.add(sheen);
-
-    // v1.1: gutters·kickbacks·casing — dark walnut / brushed metal / dark rubber (real PBR maps) so the
-    // procedural lane melts into the photoreal alley GLB instead of reading as flat orange/grey boxes.
     const mkWood = (tint, rep) => {
       const m = tex.wood.clone(); m.needsUpdate = true; m.wrapS = m.wrapT = THREE.RepeatWrapping; m.repeat.set(rep[0], rep[1]);
       const n = tex.woodN.clone(); n.needsUpdate = true; n.wrapS = n.wrapT = THREE.RepeatWrapping; n.repeat.set(rep[0], rep[1]);
@@ -171,12 +330,10 @@ export class BowlingGame {
     const D = LANE.gutterDepth;
     const glen = laneLen + 2.9, gz = -laneLen / 2 + 1.15;
     for (const sx of [-1, 1]) {
-      // rubber gutter channel + slim brushed-metal inner lip
       const gut = new THREE.Mesh(new THREE.BoxGeometry(LANE.gutterW, 0.03, glen), rubberMat);
       gut.position.set(sx * (LANE.halfWidth + LANE.gutterW / 2), -D - 0.015, gz); g.add(gut);
       const lip = new THREE.Mesh(new THREE.BoxGeometry(0.014, D + 0.014, glen), metalMat);
       lip.position.set(sx * (LANE.halfWidth + 0.007), -D / 2 - 0.007, gz); g.add(lip);
-      // kickback wall: brushed metal, dark walnut cap, recessed warm LED line
       const kb = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.30, glen), metalMat);
       kb.position.set(sx * (LANE.halfWidth + LANE.gutterW + 0.025), 0.02, gz); g.add(kb);
       const cap = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.024, glen), casingDark);
@@ -184,27 +341,16 @@ export class BowlingGame {
       const led = new THREE.Mesh(new THREE.BoxGeometry(0.010, 0.008, glen - 0.3), ledMat);
       led.position.set(sx * (LANE.halfWidth + LANE.gutterW + 0.025 - 0.02), 0.166, gz); g.add(led);
     }
-    // walnut casing down to the alley floor
     const casing = new THREE.Mesh(new THREE.BoxGeometry(laneW + LANE.gutterW * 2 + 0.10, 0.44, glen), casingMat);
     casing.position.set(0, -0.26, gz); g.add(casing);
-    // vertical walnut fascia in front of the approach (under the foul-line edge)
     const fascia = new THREE.Mesh(new THREE.BoxGeometry(laneW + LANE.gutterW * 2 + 0.14, 0.30, 0.05), casingDark);
     fascia.position.set(0, -0.18, 2.56); g.add(fascia);
-    // approach strip (z 0 .. 2.55) with wood texture
     const appMap = laneMap.clone(); appMap.needsUpdate = true; appMap.repeat.set(1.6, 1.5);
     const appMat = new THREE.MeshStandardMaterial({ map: appMap, normalMap: laneN, color: 0xffe4bd, roughness: 0.2, envMapIntensity: 1.0 });
     const app = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.04, 2.55), appMat);
     app.position.set(0, -0.02, 1.275); app.receiveShadow = true; g.add(app);
     const appCase = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.44, 2.55), casingMat);
     appCase.position.set(0, -0.26, 1.275); g.add(appCase);
-    const appDecal = canvasTex(512, 256, (ctx, W, H) => {
-      ctx.clearRect(0, 0, W, H);
-      ctx.fillStyle = 'rgba(60,30,10,0.85)';
-      for (const x of [-0.38, -0.25, -0.13, 0, 0.13, 0.25, 0.38]) { ctx.beginPath(); ctx.arc(((x + 1) / 2) * W, 26, 7, 0, Math.PI * 2); ctx.fill(); }
-    });
-    const appDec = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 1.0), new THREE.MeshBasicMaterial({ map: appDecal, transparent: true, depthWrite: false }));
-    appDec.rotation.x = -Math.PI / 2; appDec.position.set(0, 0.0015, 2.05); g.add(appDec);
-    // pit: dark curtain + pit floor behind the pin deck
     const pit = new THREE.Mesh(new THREE.BoxGeometry(laneW + 0.5, 0.04, 1.0), new THREE.MeshStandardMaterial({ color: 0x040507, roughness: 0.95 }));
     pit.position.set(0, -0.07, LANE.pitStart - 0.35); g.add(pit);
     const curtainMat = new THREE.MeshStandardMaterial({ color: 0x0a0c10, roughness: 0.92, metalness: 0.0 });
@@ -214,85 +360,45 @@ export class BowlingGame {
       const side = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.78, 1.2), curtainMat);
       side.position.set(sx * (laneW / 2 + 0.22), 0.32, LANE.pitStart - 0.45); g.add(side);
     }
-    // pin deck side boards (dark walnut) beside the pins
     for (const sx of [-1, 1]) {
       const sb = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.42, 1.15), casingDark);
       sb.position.set(sx * (LANE.halfWidth + LANE.gutterW + 0.02), 0.05, LANE.headPinZ - 0.45); g.add(sb);
     }
   }
 
-  _buildMasking() {
-    // v1.1: real-alley masking panel — dark walnut + charcoal, warm indirect LED, minimal LANE 01 sign
-    // (the old yellow/black hazard stripes are gone) and the big 3D overhead monitor that the camera flies to.
-    const tex = this.app.textures;
-    const panelM = (() => {
-      const m = tex.wood.clone(); m.needsUpdate = true; m.wrapS = m.wrapT = THREE.RepeatWrapping; m.repeat.set(3, 1.4);
-      const n = tex.woodN.clone(); n.needsUpdate = true; n.wrapS = n.wrapT = THREE.RepeatWrapping; n.repeat.set(3, 1.4);
-      return new THREE.MeshStandardMaterial({ map: m, normalMap: n, normalScale: new THREE.Vector2(0.6, 0.6), color: 0x2a1f18, roughness: 0.5, metalness: 0.05, envMapIntensity: 0.5 });
-    })();
-    const charcoal = new THREE.MeshStandardMaterial({ color: 0x111418, roughness: 0.5, metalness: 0.3, envMapIntensity: 0.6 });
-    const brassMat = new THREE.MeshStandardMaterial({ color: 0xd4a259, roughness: 0.32, metalness: 0.9, envMapIntensity: 1.2 });
-    const panelW = 3.30, panelH = 1.86, panelY = 1.50, panelZ = LANE.pitStart - 0.03;
-    const panel = new THREE.Mesh(new THREE.BoxGeometry(panelW, panelH, 0.10), panelM);
-    panel.position.set(0, panelY, panelZ); this.scene.add(panel);
-    const band = new THREE.Mesh(new THREE.BoxGeometry(panelW, 0.14, 0.12), charcoal);
-    band.position.set(0, panelY + panelH / 2 - 0.07, panelZ + 0.01); this.scene.add(band);
-    const inlay = new THREE.Mesh(new THREE.BoxGeometry(panelW, 0.012, 0.125), brassMat);
-    inlay.position.set(0, panelY + panelH / 2 - 0.15, panelZ + 0.01); this.scene.add(inlay);
-    // warm indirect LED under the panel edge
-    const led = new THREE.Mesh(new THREE.BoxGeometry(panelW - 0.16, 0.026, 0.026), new THREE.MeshBasicMaterial({ color: 0xffd8a0 }));
-    led.position.set(0, panelY - panelH / 2 + 0.015, panelZ + 0.07); this.scene.add(led);
-    // minimal lane sign
-    const signTex = canvasTex(512, 128, (ctx, W, H) => {
-      ctx.fillStyle = '#0d0f12'; ctx.fillRect(0, 0, W, H);
-      ctx.strokeStyle = 'rgba(212,162,89,0.8)'; ctx.lineWidth = 2; ctx.strokeRect(5, 5, W - 10, H - 10);
-      ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
-      ctx.fillStyle = '#f3f1eb'; ctx.font = '700 58px "Arial Narrow", "Helvetica Neue", Arial, sans-serif'; ctx.fillText('LANE', 30, H / 2 + 2);
-      ctx.fillStyle = '#d4a259'; ctx.fillText('01', 182, H / 2 + 2);
-      ctx.fillStyle = 'rgba(243,241,235,0.55)'; ctx.font = '600 24px "Arial Narrow", Arial, sans-serif'; ctx.textAlign = 'right';
-      ctx.fillText('CUE & LANE', W - 26, H / 2 + 3);
-    });
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.02, 0.255), new THREE.MeshBasicMaterial({ map: signTex }));
-    sign.position.set(-1.02, panelY + 0.60, panelZ + 0.062); this.scene.add(sign);
-    // ---- 3D overhead monitor (1280×720 canvas, crisp on iPad/phone) ----
-    this.monCanvas = document.createElement('canvas'); this.monCanvas.width = 1280; this.monCanvas.height = 720;
-    this.monCtx = this.monCanvas.getContext('2d');
-    this.monTex = new THREE.CanvasTexture(this.monCanvas); this.monTex.colorSpace = THREE.SRGBColorSpace;
-    this.monTex.anisotropy = 8; this.monTex.generateMipmaps = false; this.monTex.minFilter = THREE.LinearFilter;
-    const mon = new THREE.Mesh(new THREE.PlaneGeometry(MON.w, MON.h), new THREE.MeshBasicMaterial({ map: this.monTex, toneMapped: false }));
-    mon.position.set(0, MON.y, MON.z); this.scene.add(mon);
-    // CRT housing behind + raised bezel bars around the glass + brass trim
-    const bezel = new THREE.Mesh(new THREE.BoxGeometry(MON.w + 0.16, MON.h + 0.16, 0.12), charcoal);
-    bezel.position.set(0, MON.y, MON.z - 0.07); this.scene.add(bezel);
-    const bezelMat = new THREE.MeshStandardMaterial({ color: 0x1b1f24, roughness: 0.36, metalness: 0.72, envMapIntensity: 1.0 });
-    const barT = new THREE.Mesh(new THREE.BoxGeometry(MON.w + 0.20, 0.06, 0.08), bezelMat); barT.position.set(0, MON.y + MON.h / 2 + 0.05, MON.z - 0.004); this.scene.add(barT);
-    const barB = new THREE.Mesh(new THREE.BoxGeometry(MON.w + 0.20, 0.09, 0.09), bezelMat); barB.position.set(0, MON.y - MON.h / 2 - 0.062, MON.z - 0.004); this.scene.add(barB);
-    for (const sx of [-1, 1]) {
-      const barS = new THREE.Mesh(new THREE.BoxGeometry(0.07, MON.h + 0.12, 0.08), bezelMat);
-      barS.position.set(sx * (MON.w / 2 + 0.062), MON.y, MON.z - 0.004); this.scene.add(barS);
-    }
-    const trim = new THREE.Mesh(new THREE.BoxGeometry(MON.w + 0.10, 0.012, 0.02), brassMat);
-    trim.position.set(0, MON.y - MON.h / 2 - 0.108, MON.z + 0.02); this.scene.add(trim);
-    this.monitorMesh = mon;
-  }
-
   _buildPinsetter() {
-    const metal = new THREE.MeshStandardMaterial({ color: 0x8a9099, roughness: 0.35, metalness: 0.85 });
-    const brass = new THREE.MeshStandardMaterial({ color: 0xd4a259, roughness: 0.4, metalness: 0.5 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x15181c, roughness: 0.55, metalness: 0.3 });
-    // sweep bar (rake)
+    // realistic pinsetter hardware: a dark rake (sweep bar) + a hooded deck carrying 10 cups
+    const steel = new THREE.MeshStandardMaterial({ color: 0x6f7680, roughness: 0.46, metalness: 0.65, envMapIntensity: 0.4 });
+    const charcoal = new THREE.MeshStandardMaterial({ color: 0x14171b, roughness: 0.72, metalness: 0.25, envMapIntensity: 0.2 });
+    const rubber = new THREE.MeshStandardMaterial({ color: 0x0c0d10, roughness: 0.92, metalness: 0.0, envMapIntensity: 0.1 });
+    const brass = new THREE.MeshStandardMaterial({ color: 0xc79a52, roughness: 0.42, metalness: 0.6, envMapIntensity: 0.5 });
+    // ---- rake: wide dark bar with a rubber paddle, hanger arms reaching back into the machine
     const sw = new THREE.Group();
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.085, 0.05), brass); bar.position.y = 0; sw.add(bar);
-    const pad = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.16, 0.02), dark); pad.position.set(0, -0.09, 0.02); sw.add(pad);
-    for (const sx of [-1, 1]) { const arm = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 1.5), metal); arm.position.set(sx * 0.5, 0, -0.75); sw.add(arm); }
-    sw.position.set(0, 1.25, DECK.sweepInZ); sw.visible = false; sw.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.075, 0.05), charcoal); sw.add(bar);
+    const edge = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.014, 0.054), brass); edge.position.y = 0.042; sw.add(edge);
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.21, 0.022), rubber); pad.position.set(0, -0.105, 0.022); sw.add(pad);
+    const pad2 = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.03, 0.024), rubber); pad2.position.set(0, -0.205, 0.022); sw.add(pad2);
+    for (const sx of [-1, 1]) {
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.035, 1.45), steel); arm.position.set(sx * 0.47, 0.01, -0.73); sw.add(arm);
+      const rod = new THREE.Mesh(new THREE.BoxGeometry(0.03, 1.1, 0.03), steel); rod.position.set(sx * 0.47, 0.55, 0.0); sw.add(rod);
+      const knuckle = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.07, 0.07), steel); knuckle.position.set(sx * 0.47, 0.02, 0.0); sw.add(knuckle);
+    }
+    sw.position.set(0, 1.30, DECK.sweepInZ); sw.visible = false;
+    sw.traverse((o) => { if (o.isMesh) { o.castShadow = true; } });
     this.scene.add(sw); this.sweep = sw;
-    // rack/resetter plate with 10 cups
+    // ---- deck / rack plate with 10 cups + hood
     const rk = new THREE.Group();
-    const plate = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.05, 0.9), metal); rk.add(plate);
+    const hood = new THREE.Mesh(new THREE.BoxGeometry(1.10, 0.09, 1.0), charcoal); hood.position.y = 0.085; rk.add(hood);
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(1.04, 0.03, 0.94), steel); plate.position.y = 0.02; rk.add(plate);
+    const lipF = new THREE.Mesh(new THREE.BoxGeometry(1.10, 0.05, 0.03), charcoal); lipF.position.set(0, 0.04, -0.50); rk.add(lipF);
+    for (const sx of [-1, 1]) { const side = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.08, 1.0), charcoal); side.position.set(sx * 0.55, 0.06, 0); rk.add(side); }
     const spots = pinSpots();
-    for (const s of spots) { const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 0.1, 14), metal); cup.position.set(s.x, -0.06, s.z - DECK.rackZ); rk.add(cup); }
-    rk.position.set(0, 1.25, DECK.rackZ); rk.visible = false; rk.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+    for (const sp of spots) {
+      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.062, 0.085, 16, 1, true), steel); cup.material.side = THREE.DoubleSide;
+      cup.position.set(sp.x, -0.035, sp.z - DECK.rackZ); rk.add(cup);
+    }
+    rk.position.set(0, DECK.upY, DECK.rackZ); rk.visible = false;
+    rk.traverse((o) => { if (o.isMesh) { o.castShadow = true; } });
     this.scene.add(rk); this.rackPlate = rk;
   }
 
@@ -302,10 +408,8 @@ export class BowlingGame {
     geo.computeVertexNormals();
     const tex = canvasTex(256, 256, (ctx, W, H) => {
       ctx.fillStyle = '#f8f5ee'; ctx.fillRect(0, 0, W, H);
-      // vertical gradient shading bands (lathe v runs along height)
       const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#fffdf7'); g.addColorStop(0.5, '#f3efe4'); g.addColorStop(1, '#ddd6c6');
       ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-      // red neck stripes: v in lathe corresponds to point index; profile y: stripes at y=0.276 & 0.298 → v ≈ those
       ctx.fillStyle = '#d92b20';
       ctx.fillRect(0, H * (1 - 0.276 / 0.381) - 5, W, 10);
       ctx.fillRect(0, H * (1 - 0.298 / 0.381) - 5, W, 10);
@@ -338,12 +442,215 @@ export class BowlingGame {
     this.ballMesh = mesh;
   }
 
+  /* ------------------------- monitor gag show (logo + typography + particles) ------------------------- */
+  _buildShow() {
+    for (const k in SHOW_DEF) {
+      const def = SHOW_DEF[k];
+      if (def.img) { const im = new Image(); im.crossOrigin = 'anonymous'; im.src = 'assets/ui/' + def.img; this.showImg[k] = im; }
+      if (def.media) this.setShowMedia(k, def.media);
+    }
+  }
+
+  /**
+   * v1.2 slot: swap any show kind to a downloaded GIF / image / video in one line —
+   *   __app.bowling.setShowMedia('strike', 'assets/crt/my_strike.mp4')  (or a .gif / .png / losing null restores the built-in show)
+   */
+  setShowMedia(kind, url) {
+    if (!SHOW_DEF[kind]) return false;
+    const old = this.showMedia[kind];
+    if (old && old.type === 'video') { try { old.el.pause(); old.el.remove(); } catch (_) {} if (old.tex) old.tex.dispose(); }
+    if (!url) { delete this.showMedia[kind]; return true; }
+    if (/\.(mp4|webm|ogv)(\?|$)/i.test(url)) {
+      const v = document.createElement('video');
+      v.muted = true; v.defaultMuted = true; v.setAttribute('muted', ''); v.setAttribute('playsinline', ''); v.setAttribute('webkit-playsinline', '');
+      v.playsInline = true; v.loop = false; v.preload = 'auto'; v.crossOrigin = 'anonymous'; v.src = url;
+      v.style.cssText = 'position:fixed;left:-4px;top:-4px;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:-1';
+      document.body.appendChild(v);
+      const tex = new THREE.VideoTexture(v);
+      tex.colorSpace = THREE.SRGBColorSpace; tex.generateMipmaps = false;
+      tex.minFilter = THREE.LinearFilter; tex.magFilter = THREE.LinearFilter; tex.flipY = false;   // MonitorScreen UV: v top→bottom
+      this.showMedia[kind] = { type: 'video', el: v, tex };
+    } else {
+      const im = new Image(); im.crossOrigin = 'anonymous'; im.src = url;
+      this.showMedia[kind] = { type: 'image', el: im };
+    }
+    return true;
+  }
+
+  _startShow(kind) {
+    const def = SHOW_DEF[kind]; if (!def) return;
+    this._stopShow();
+    const e = this.showMedia[kind];
+    let usingVideo = false, dur = def.dur;
+    if (e && e.type === 'video' && e.tex) {
+      const v = e.el;
+      // cover-crop the 1.568:1 clip onto the 1.756:1 monitor glass (crop top/bottom, keep centre)
+      const va = (v.videoWidth && v.videoHeight) ? v.videoWidth / v.videoHeight : 1.568;
+      const na = this.monRect.w / this.monRect.h;
+      if (va < na) { const r = va / na; e.tex.repeat.set(1, r); e.tex.offset.set(0, (1 - r) / 2); }
+      else { const r = na / va; e.tex.repeat.set(r, 1); e.tex.offset.set((1 - r) / 2, 0); }
+      try { v.currentTime = 0; } catch (_) {}
+      try { const p = v.play(); if (p && p.catch) p.catch(() => {}); } catch (_) {}
+      usingVideo = true;
+      dur = Math.min(4.7, Math.max(2.7, (isFinite(v.duration) && v.duration > 0 ? v.duration : 3.8) + 0.15));
+      this._swapMonTex(e.tex);
+      this.bannerPlane.visible = true;
+      this._drawBanner(kind, 0);
+    }
+    this.show = { kind, t0: performance.now(), t: 0, dur, usingVideo };
+    if (!usingVideo) this._drawShowFrame(kind, 0);
+    if (usingVideo) setTimeout(() => {
+      if (!this.show || this.show.kind !== kind || !this.show.usingVideo) return;
+      const v = e.el;
+      if (v.error || v.readyState < 2) {   // the clip could not start → built-in typography show instead
+        this.show.usingVideo = false; this.bannerPlane.visible = false; this._swapMonTex(this.monTex); this._drawShowFrame(kind, 0.5);
+      }
+    }, 900);
+  }
+
+  _stopShow() {
+    if (!this.show) return;
+    const med = this.showMedia[this.show.kind];
+    if (med && med.type === 'video') { try { med.el.pause(); } catch (_) {} }
+    this.show = null;
+    if (this.bannerPlane) this.bannerPlane.visible = false;
+    this._swapMonTex(this.monTex);
+  }
+
+  /** Korean result banner (lower third) drawn on the plane just in front of the monitor glass. */
+  _drawBanner(kind, t) {
+    const ctx = this.bannerCtx, W = 1024, H = 584, def = SHOW_DEF[kind]; if (!ctx || !def) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, W, H);
+    ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+    // lower-third band
+    const g = ctx.createLinearGradient(0, H * 0.52, 0, H);
+    g.addColorStop(0, 'rgba(4,6,10,0)'); g.addColorStop(0.45, 'rgba(4,6,10,0.80)'); g.addColorStop(1, 'rgba(4,6,10,0.95)');
+    ctx.fillStyle = g; ctx.fillRect(0, H * 0.52, W, H * 0.48);
+    // accent bar
+    const ab = Math.min(1, t * 5);
+    ctx.fillStyle = def.accent; ctx.globalAlpha = ab;
+    ctx.fillRect(44, H - 150, 7, 104 * ab);
+    ctx.globalAlpha = 1;
+    // Korean headline (Pretendard 800) — pops in
+    const pop = 1 + 0.12 * Math.exp(-10 * t);
+    ctx.save();
+    ctx.translate(66, H - 62);
+    ctx.scale(pop, pop);
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.font = '800 104px "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif';
+    ctx.shadowColor = hexA(def.accent, 0.85); ctx.shadowBlur = 22;
+    const tg = ctx.createLinearGradient(0, -88, 0, 6);
+    tg.addColorStop(0, '#ffffff'); tg.addColorStop(0.5, '#fff0d4'); tg.addColorStop(1, def.accent);
+    ctx.fillStyle = tg; ctx.fillText(def.ko, 0, 0);
+    ctx.restore();
+    // sub line
+    ctx.globalAlpha = Math.min(1, Math.max(0, (t - 0.12) * 5));
+    ctx.font = '600 30px "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", sans-serif';
+    ctx.fillStyle = 'rgba(240,244,250,0.92)'; ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    ctx.fillText(def.sub, 68, H - 24);
+    ctx.globalAlpha = 1;
+    // subtle CRT scanlines across the glass
+    ctx.fillStyle = 'rgba(0,0,0,0.10)';
+    for (let y = 0; y < H; y += 4) ctx.fillRect(0, y, W, 2);
+    this.bannerTex.needsUpdate = true;
+  }
+
+  /** One show frame painted into the monitor canvas (1024×584). */
+  _drawShowFrame(kind, t) {
+    const ctx = this.monCtx, W = this.monCanvas.width, H = this.monCanvas.height;
+    const def = SHOW_DEF[kind]; if (!def) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1; ctx.shadowBlur = 0; ctx.shadowColor = 'transparent';
+    const bg = ctx.createRadialGradient(W / 2, H * 0.46, 30, W / 2, H * 0.5, W * 0.62);
+    bg.addColorStop(0, '#1b2333'); bg.addColorStop(0.55, '#0c1119'); bg.addColorStop(1, '#04060a');
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    const halo = ctx.createRadialGradient(W / 2, H * 0.42, 10, W / 2, H * 0.42, W * 0.42);
+    halo.addColorStop(0, hexA(def.accent, 0.34 * Math.min(1, t * 6))); halo.addColorStop(1, hexA(def.accent, 0));
+    ctx.fillStyle = halo; ctx.fillRect(0, 0, W, H);
+    const med = this.showMedia[kind];
+    const medEl = med && med.el;
+    const medReady = medEl && (med.type === 'video' ? (medEl.readyState >= 2 && medEl.videoWidth > 0) : (medEl.complete && medEl.naturalWidth > 0));
+    if (medReady) {
+      // cover-crop the downloaded media into the monitor glass
+      const mw = med.type === 'video' ? medEl.videoWidth : medEl.naturalWidth, mh = med.type === 'video' ? medEl.videoHeight : medEl.naturalHeight;
+      const sc = Math.max(W / mw, H / mh), dw = mw * sc, dh = mh * sc;
+      ctx.drawImage(medEl, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    } else {
+      // light beams
+      const bt = t * 0.55;
+      for (let i = 0; i < 9; i++) {
+        const a = bt + i * (Math.PI * 2 / 9) + 0.2, len = W * 0.75;
+        const gr = ctx.createLinearGradient(W / 2, H * 0.42, W / 2 + Math.cos(a) * len, H * 0.42 + Math.sin(a) * len * 0.55);
+        gr.addColorStop(0, hexA(def.accent, 0.22 * Math.min(1, t * 5))); gr.addColorStop(1, hexA(def.accent, 0));
+        ctx.strokeStyle = gr; ctx.lineWidth = 26; ctx.beginPath(); ctx.moveTo(W / 2, H * 0.42); ctx.lineTo(W / 2 + Math.cos(a) * len, H * 0.42 + Math.sin(a) * len * 0.55); ctx.stroke();
+      }
+      // logo (OpenGameArt M_*.png) — pops in, then floats
+      const img = this.showImg[kind];
+      if (img && img.complete && img.naturalWidth) {
+        const pop = 1 + 0.22 * Math.exp(-10 * t) + 0.012 * Math.sin(t * 5.0);
+        const lw = W * 0.72 * pop, lh = lw * img.naturalHeight / img.naturalWidth;
+        const ly = H * 0.40 - lh / 2 + Math.sin(t * 2.4) * 5;
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, t * 9);
+        ctx.shadowColor = hexA(def.accent, 0.85); ctx.shadowBlur = 34;
+        ctx.drawImage(img, (W - lw) / 2, ly, lw, lh);
+        ctx.restore();
+      }
+      // Korean headline (Pretendard): the hero for kinds with no logo, the caption otherwise
+      const hero = !def.img;
+      const pop = 1 + 0.16 * Math.exp(-9 * t);
+      ctx.save();
+      ctx.translate(W / 2, hero ? H * 0.44 : H * 0.68);
+      ctx.scale(pop, pop);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const fs = hero ? 150 : 92;
+      ctx.font = `800 ${fs}px "Pretendard", "Pretendard Variable", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif`;
+      ctx.shadowColor = hexA(def.accent, 0.9); ctx.shadowBlur = hero ? 46 : 26;
+      const tg = ctx.createLinearGradient(0, -fs / 2, 0, fs / 2);
+      tg.addColorStop(0, '#ffffff'); tg.addColorStop(0.55, '#ffe9bd'); tg.addColorStop(1, def.accent);
+      ctx.fillStyle = tg; ctx.fillText(def.ko, 0, 0);
+      ctx.restore();
+      ctx.save();
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = '600 32px "Pretendard", "Pretendard Variable", "Apple SD Gothic Neo", sans-serif';
+      ctx.globalAlpha = Math.min(1, Math.max(0, (t - 0.12) * 6));
+      ctx.fillStyle = 'rgba(236,240,246,0.84)';
+      ctx.fillText(def.sub, W / 2, hero ? H * 0.70 : H * 0.88);
+      ctx.restore();
+      // spark / confetti burst (deterministic — same layout every frame)
+      const burst = Math.min(1, t / 0.9);
+      for (let i = 0; i < 90; i++) {
+        const a = (i * 2.399963) % (Math.PI * 2), sp = 180 + (i % 11) * 42;
+        const px = W / 2 + Math.cos(a) * sp * (0.35 + burst) * 1.55, py = H * 0.42 + Math.sin(a) * sp * (0.35 + burst) * 0.85 + 190 * t * t;
+        const life = Math.max(0, 1 - t / (def.dur * 1.05));
+        const sz = (i % 3 === 0) ? 9 : 6;
+        ctx.save(); ctx.translate(px, py); ctx.rotate(t * 3 + i); ctx.globalAlpha = life * (0.55 + 0.4 * ((i % 5) / 5));
+        ctx.fillStyle = i % 4 === 0 ? '#ffffff' : (i % 4 === 1 ? def.accent : (i % 4 === 2 ? '#ffe066' : '#ff9f5a'));
+        ctx.fillRect(-sz / 2, -sz / 2, sz, sz * 1.7);
+        ctx.restore();
+      }
+    }
+    // CRT glass: scanlines + travelling glint + vignette (over downloaded media too)
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = 'rgba(0,0,0,0.16)';
+    for (let y = 0; y < H; y += 4) ctx.fillRect(0, y, W, 2);
+    const gx = ((t * 0.9) % 1.25 - 0.12) * W;
+    const gl = ctx.createLinearGradient(gx - 140, 0, gx + 140, 0);
+    gl.addColorStop(0, 'rgba(255,255,255,0)'); gl.addColorStop(0.5, 'rgba(255,255,255,0.16)'); gl.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = gl; ctx.fillRect(gx - 140, 0, 280, H);
+    const vg = ctx.createRadialGradient(W / 2, H / 2, H * 0.45, W / 2, H / 2, W * 0.62);
+    vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,0.55)');
+    ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+    this.monTex.needsUpdate = true;
+  }
+
   /* ------------------------- lifecycle ------------------------- */
-  /** v1.1: 3D home — the real multi-lane alley, racked pins and marble ball, breathing camera. */
+  /** v1.2 home: the whole 4-lane club, racked pins, ball on the approach, breathing camera. */
   enterHome() {
     this.multi = null; this.pendingResult = null;
     this.rules = null; this.state = 'home'; this.homeT = 0;
     this.pinsetter = null; this.ballReturn = null;
+    this._stopShow();
     const spots = pinSpots(); const hm = {}; for (const s of spots) hm[s.id] = s;
     for (let id = 1; id <= 10; id++) {
       const pm = this.pinMeshes[id];
@@ -353,7 +660,7 @@ export class BowlingGame {
     if (this.sweep) this.sweep.visible = false;
     if (this.rackPlate) this.rackPlate.visible = false;
     this.ballGroup.visible = true;
-    this.ballMesh.position.set(0.15, BALL_R + 0.001, 0.95);
+    this.ballMesh.position.set(0.02, BALL_R + 0.001, 0.34);
     this.ballMesh.quaternion.setFromEuler(new THREE.Euler(0.5, 0.9, 0.2));
     this.camState = 'home';
     this._drawMonitor(false);
@@ -363,15 +670,15 @@ export class BowlingGame {
     const cam = this.camera; const t = this.homeT;
     const w = this.app.width || innerWidth, h = this.app.height || innerHeight;
     const portrait = w < h;
-    const fov = portrait ? 52 : 36;
+    const fov = portrait ? 60 : 44;
     if (Math.abs(cam.fov - fov) > 0.05) { cam.fov = fov; cam.updateProjectionMatrix(); }
     const sway = Math.sin(t * 0.11);
     const breathe = Math.sin(t * 0.07);
-    const pos = new THREE.Vector3(sway * (portrait ? 0.32 : 0.60), 1.16 + Math.sin(t * 0.09) * 0.08, 2.60 + breathe * 0.40);
-    const subj = new THREE.Vector3(sway * 0.36, 0.17, -12.6);
+    const pos = new THREE.Vector3(sway * (portrait ? 0.26 : 0.42), 1.42 + Math.sin(t * 0.09) * 0.06, 3.9 + breathe * 0.30);
+    const subj = new THREE.Vector3(sway * 0.3, 0.72, -14.0);
     const dir = subj.clone().sub(pos).normalize();
     const right = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 1, 0)).normalize();
-    const shift = portrait ? 0 : 0.62;
+    const shift = portrait ? 0 : 0.70;
     const tgt = subj.clone().addScaledVector(right, -shift);
     cam.position.copy(pos); cam.lookAt(tgt);
   }
@@ -384,57 +691,65 @@ export class BowlingGame {
     this.pendingResult = null; this.shotSeq = 0;
     if (!this.physics) this.physics = new BowlingPhysics(this.RAPIER);
     this.physics.clearBall();
-    this.aim = { x: 0.0, power: 0.78, angle: 0, spin: 0.2 };
-    this.timeScale = 1; this.slowmoT = 0; this.slowmoDone = false;
+    this.aim = { x: 0.0, power: 0.62, angle: 0, spin: 0.15, z: 0.06 };
+    this.timeScale = 1; this.slowmo = null; this.slowmoDone = false;
     this.pinsetter = null; this.ballReturn = null;
-    this.camState = 'aim'; this.camFov = 34;
-    this.camView.pos.set(this.aim.x * 0.4, 1.3, 2.75); this.camView.tgt.set(0, 0.05, -3.6);
+    this.camState = 'aim'; this.camFov = this._aimFov();
+    this.camView.pos.set(this.aim.x * 0.60, 1.62, 4.40); this.camView.tgt.set(this.aim.x * 1.0, 0.10, -8.0);
+    this.zoom = null; this.impactBlend = null; this.impactT = 0; this.shake = 0;
     this.state = 'aim';
     this.aiPending = false;
-    this.zoom = null; this.pendingResult = null; this._showOn = false;
+    this._foulThisRoll = false;
+    this._stopShow();
     this._beginBall(true);
   }
 
   stop() {
-    this.app.audio.stopLoop('bowl_roll_loop'); this.app.audio.stopLoop('bowl_machine_loop');
+    this.app.audio.stopLoop('bowl_roll_loop'); this.app.audio.stopLoop('bowl_machine_loop'); this.app.audio.stopLoop('bowl_return_loop');
     if (this.physics) this.physics.clearBall();
+    this._stopShow();
     this.state = 'idle';
     this.zoom = null;
   }
 
-  _standingNow() {
-    return this.rules.standingPins();
-  }
+  _aimFov() { const w = this.app.width || innerWidth, h = this.app.height || innerHeight; return h > w ? 34 : 30; }
 
-  _beginBall(first = false) {
+  _standingNow() { return this.rules.standingPins(); }
+
+  _beginBall(first = false, skipRack = false) {
     const standing = this.rules.standingPins();
     this.physics.resetPinBodies(standing);
     this.physics.clearBall();
     for (let id = 1; id <= 10; id++) {
       const on = standing.includes(id);
-      this.pinMeshes[id].wrap.visible = on;
-      this.pinMeshes[id].wrap.position.set(0, 0, 0);
-      this.pinMeshes[id].wrap.quaternion.identity();
-      this.pinMeshes[id].wrap.scale.setScalar(1);
+      const pm = this.pinMeshes[id];
+      pm.wrap.visible = on;
+      pm.wrap.position.set(this.pinHome[id].x, 0, this.pinHome[id].z);
+      pm.wrap.quaternion.identity(); pm.wrap.scale.setScalar(1);
     }
-    // spawn animation: pins drop in with rack plate
-    this.pinsetter = { kind: 'rack-in', t: 0, dur: 0.75, onDone: () => { this.pinsetter = null; this._afterRackIn(); } };
-    this.rackPlate.visible = true;
+    this.sweep.visible = false; this.rackPlate.visible = false;
     this.state = 'pinsetter';
     this._syncPinsFromPhysics();
     this._updateHud();
     this._drawMonitor();
-    this._drawCRT();
-    this.app.audio.play('bowl_sweep', { volume: 0.45 });
-    this.app.audio.startLoop('bowl_machine_loop', { gain: 0.16, rate: 1 });
-    // ball appears via return rail
     this.ballReturn = { t: 0, dur: 0.9 };
     this.ballGroup.visible = true;
+    this._ballReturnSound();
+    if (skipRack) { this.app.audio.stopLoop('bowl_machine_loop'); this._afterRackIn(); return; }
+    // deck descends from the machine and sets the rack on the deck (0.66 s)
+    this.pinsetter = { kind: 'set', t: 0, set: standing.slice(), onDone: () => { this.pinsetter = null; this._afterRackIn(); } };
+    this.app.audio.play('bowl_sweep', { volume: 0.35 });
+    this.app.audio.startLoop('bowl_machine_loop', { gain: 0.14, rate: 1, wanted: true });
+  }
+
+  _ballReturnSound() {
+    this.app.audio.startLoop('bowl_return_loop', { gain: 0.10, rate: 0.70, cutoff: 900, wanted: true });
+    setTimeout(() => { try { this.app.audio.stopLoop('bowl_return_loop', 0.35); } catch (_) {} }, 950);
   }
 
   _afterRackIn() {
     this.app.audio.stopLoop('bowl_machine_loop');
-    if (this.state !== 'pinsetter') return;   // a roll that started meanwhile must not be clobbered
+    if (this.state !== 'pinsetter') return;
     this._startAIM();
   }
 
@@ -447,6 +762,7 @@ export class BowlingGame {
 
   _updateHud() {
     const r = this.rules; if (!r) return;
+    const team = r.isTeam;
     const hud = {
       mode: this.mode, state: this.state,
       x: this.aim.x, power: this.aim.power, angle: this.aim.angle, spin: this.aim.spin,
@@ -457,6 +773,10 @@ export class BowlingGame {
       players: r.players, turn: r.turn, names: r.names || null,
       myTurn: this._myTurn(), canThrow: this._canThrow(),
       totals: this.mode === 'classic' ? r.totals() : [],
+      averages: this.mode === 'classic' ? r.runningAverages() : [],
+      isTeam: team, teamNames: team ? r.teamNames : null, teamCount: r.teamCount,
+      teamTotals: team ? r.teamTotals() : null, teamAverages: team ? r.teamAverages() : null,
+      turnTeam: team ? r.teamOf[r.turn] : -1, teamSize: team ? r.teamOf.filter((t) => t === r.teamOf[r.turn]).length : 0,
     };
     this.hudState = hud;
     this.app.onHud && this.app.onHud(hud);
@@ -473,37 +793,39 @@ export class BowlingGame {
     }
     const np = r.players;
     const fs = r.rolls.map((rr) => BowlingRules.frameScores(rr));
-    return {
+    const st = {
       mode: 'classic', players: Array.from({ length: np }, (_, i) => r.playerName(i)), rolls: r.rolls, frameScores: fs,
-      totals: r.gameTotals ? r.gameTotals() : r.totals(),
-      grandTotals: r.totals(), game: (r.gameIndex | 0) + 1, games: r.games || 1,
+      totals: r.totals(), grandTotals: r.totals(), averages: r.runningAverages(),
+      game: (r.gameIndex | 0) + 1, games: r.games || 1,
       frame: r.frame, turnPlayer: r.turn, turn: r.turn, turnName: r.playerName(), message: this.hudMessage || '', done: r.done,
     };
+    if (r.isTeam) {
+      st.teams = r.teamRanking();
+      st.turnTeam = r.teamOf[r.turn];
+    }
+    return st;
   }
 
-  /** The 3D overhead monitor: live CRT scoreboard + the gag show animation drawn onto the same glass. */
-  _drawMonitor(show = false) {
+  /** The 3D play-lane monitor: crisp CanvasTexture scoreboard (classic / team league / spare / idle). */
+  _drawMonitor() {
     if (!this.monCanvas || !this.monCtx) return;
+    if (this.show) return;   // the gag show owns the monitor while it runs
     const ctx = this.monCtx, W = this.monCanvas.width, H = this.monCanvas.height;
     if (!this.rules) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.fillStyle = '#04100b'; ctx.fillRect(0, 0, W, H);
       ctx.fillStyle = '#0c3527'; ctx.fillRect(14, 14, W - 28, H - 28);
       ctx.fillStyle = '#bfeedd'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.font = '700 118px "Arial Narrow", "Helvetica Neue", Arial, sans-serif'; ctx.fillText('CUE & LANE', W / 2, H * 0.40);
-      ctx.fillStyle = '#d8a454'; ctx.font = '700 62px "Arial Narrow", "Helvetica Neue", Arial, sans-serif'; ctx.fillText('BOWLING  /  LANE 01', W / 2, H * 0.62);
-      ctx.fillStyle = 'rgba(191,238,221,0.7)'; ctx.font = '600 34px "Arial Narrow", Arial, sans-serif'; ctx.fillText('TEN-PIN  ·  OPEN PLAY', W / 2, H * 0.78);
+      ctx.font = '700 150px "Arial Narrow", "Helvetica Neue", Arial, sans-serif'; ctx.fillText('CUE & LANE', W / 2, H * 0.40);
+      ctx.fillStyle = '#d8a454'; ctx.font = '700 84px "Arial Narrow", "Helvetica Neue", Arial, sans-serif'; ctx.fillText('BOWLING  /  LANE 02', W / 2, H * 0.62);
+      ctx.fillStyle = 'rgba(191,238,221,0.7)'; ctx.font = '600 46px "Arial Narrow", Arial, sans-serif'; ctx.fillText('TEN-PIN  ·  OPEN PLAY', W / 2, H * 0.79);
       this.monTex.needsUpdate = true; return;
     }
     ctx.setTransform(W / 660, 0, 0, H / 400, 0, 0);
-    try { this.app.crt.drawScoreTo(ctx, this._crtState()); } catch (e) { /* never break the game for a draw error */ }
-    if (show && this.app.crt.anim) {
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      this.app.crt.renderShowTo(ctx, W, H);
-    }
+    try { this.app.crt.drawScoreTo(ctx, this._crtState()); } catch (e) { console.warn('[bowling] monitor draw failed', e); }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     this.monTex.needsUpdate = true;
   }
-  _drawCRT() { this._drawMonitor(false); }
 
   /* ------------------------- input: drag to move · flick up to throw ------------------------- */
   attachInput(el) {
@@ -520,50 +842,49 @@ export class BowlingGame {
       const tx = e.clientX - p.sx, ty = e.clientY - p.sy;
       if (!p.mode && p.moved > 10) p.mode = Math.abs(tx) > Math.abs(ty) * 1.1 ? 'move' : 'flick';
       if (p.mode === 'move' && this._canThrow()) {
-        // walk the ball left / right along the approach
+        // walk the ball left / right along the approach (and up/down: forward past the foul line = foul)
         this.aim.x = clamp(this.aim.x + dx * 0.0017, -0.40, 0.40);
+        this.aim.z = clamp(this.aim.z - dy * 0.0012, -0.06, 0.55);
         this._updateHud();
       }
-      if (p.samples.length > 14) p.samples.shift();
       p.samples.push({ x: e.clientX, y: e.clientY, t: performance.now() });
+      while (p.samples.length > 12) p.samples.shift();
     });
     const up = (e) => {
       const p = this.pointers.get(e.pointerId); this.pointers.delete(e.pointerId);
       if (!p) return;
       const now = performance.now();
-      if (p.mode === 'flick' && this._canThrow()) {
-        const dur = Math.max(24, now - p.t0);
-        const dyTotal = p.sy - e.clientY, dxTotal = e.clientX - p.sx;
-        if (dyTotal < 36) return;                         // must be an upward flick
-        const vUp = dyTotal / dur;                        // px / ms  → ball speed
-        const power = clamp((vUp - 0.22) / 1.5, 0.08, 1);
-        // swipe tilt = launch angle (deg)
-        const angleDeg = clamp((dxTotal / Math.max(1, dyTotal)) * 7.5, -3.5, 3.5);
-        // curve = horizontal speed late in the swipe minus early → hook
+      const dur = Math.max(1, now - p.t0);
+      const dyTotal = p.sy - e.clientY, dxTotal = e.clientX - p.sx;
+      const upward = p.mode === 'flick' || (p.mode === 'move' && dyTotal > 24);
+      if (upward && this._canThrow() && dyTotal >= 24 && dur >= 60) {
+        // v1.2 flick algorithm: power = 0.5·length + 0.5·speed, angle = lateral speed ratio, spin = curve
         const s = p.samples || [];
-        let curve = 0;
-        if (s.length >= 4) {
-          const mid = Math.floor(s.length / 2);
-          const v1 = (s[mid].x - s[0].x) / Math.max(8, s[mid].t - s[0].t);
-          const v2 = (s[s.length - 1].x - s[mid].x) / Math.max(8, s[s.length - 1].t - s[mid].t);
-          curve = v2 - v1;
-        }
-        const spin = clamp(-curve * 4.5, -0.9, 0.9);      // bending right at the end → right hook (−spin)
-        this._doThrow({ x: this.aim.x, speed: 4.6 + power * 4.4, angleDeg, spin });
+        let old = s[0]; for (const q of s) if (now - q.t <= 110) { old = q; break; }
+        const dtWin = Math.max(16, now - old.t);
+        const vUp = ((old.y - e.clientY) / dtWin) * 1000;           // px/s upward
+        const vX = ((e.clientX - old.x) / dtWin) * 1000;
+        const L = dyTotal;
+        const power = clamp(0.5 * (L / 150) + 0.5 * (vUp / 900), 0.05, 1);
+        const angleDeg = clamp((vX / Math.max(vUp, 1)) * 2.2, -3.5, 3.5);
+        const mid = s[Math.floor(s.length / 2)] || { x: p.sx };
+        const spinC = clamp((e.clientX - mid.x) / (0.18 * Math.max(40, L)), -0.6, 0.6);
+        const spin = clamp(this.aim.spin - spinC, -0.9, 0.9);       // swipe bending right → right hook (+x) → negative spin
+        this._doThrow({ x: this.aim.x, z: this.aim.z, speed: ballSpeed(power), angleDeg, spin });
       }
     };
     el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
   }
 
   uiSetAim(delta) { if (!this._myTurn()) return; Object.assign(this.aim, delta); this._updateHud(); }
-  uiThrow() { if (!this._canThrow()) return; this._doThrow({ x: this.aim.x, speed: 4.6 + this.aim.power * 4.4, angleDeg: 0, spin: this.aim.spin }); }
+  uiThrow() { if (!this._canThrow()) return; this._doThrow({ x: this.aim.x, z: this.aim.z, speed: ballSpeed(this.aim.power), angleDeg: 0, spin: this.aim.spin }); }
   /** Timing-gauge throw: power/spin locked by the player's taps (no sliders). */
   uiThrowGauge(power, spin) {
     if (!this._canThrow()) return;
     const p = clamp(power, 0.05, 1);
     this.aim.power = p; this.aim.spin = clamp(spin, -0.9, 0.9); this.aim.angle = 0;
     this._updateHud();
-    this._doThrow({ x: this.aim.x, speed: 4.6 + p * 4.4, angleDeg: 0, spin: this.aim.spin });
+    this._doThrow({ x: this.aim.x, z: this.aim.z, speed: ballSpeed(p), angleDeg: 0, spin: this.aim.spin });
   }
 
   /* ------------------------- throw & roll ------------------------- */
@@ -571,17 +892,19 @@ export class BowlingGame {
     this.state = 'rolling';
     this.rollTime = 0; this.settleT = 0; this.pinsHitThisRoll = 0;
     this.deckTime = 0; this._stillT = 0; this._soundCount = 0; this._lastGutter = 0;
-    this.slowmoDone = false; this.timeScale = 1; this.slowmoT = 0;
-    this.zoom = null;
+    this.slowmoDone = false; this.slowmo = null; this.timeScale = 1;
+    this.zoom = null; this.impactBlend = null; this.impactT = 0; this.shake = 0;
     this.rollShot = shot;
+    // foul-line check: releasing on / past the foul line (z <= 0) is a foul delivery (USBC)
+    this._foulThisRoll = (shot.z !== undefined ? shot.z : 0.06) <= 0;
     this.physics.launchBall(shot);
     this.camState = 'follow';
     this.ballReturn = null;
     this.app.audio.play('pool_cue', { volume: 0.30, rate: 1.15 });
-    this.app.audio.startLoop('bowl_roll_loop', { gain: 0.30, rate: 0.8, wanted: true });
+    this.app.audio.startLoop('bowl_roll_loop', { gain: 0.30, rate: 0.8, cutoff: 4200, wanted: true });
     if (!remote && this.multi) {
       this.shotSeq = (this.rules.rollCount ? this.rules.rollCount() : 0) + 1;
-      this.onShot && this.onShot({ seq: this.shotSeq, by: this.multi.slot, x: shot.x, speed: shot.speed, angleDeg: shot.angleDeg, spin: shot.spin });
+      this.onShot && this.onShot({ seq: this.shotSeq, by: this.multi.slot, x: shot.x, z: shot.z, speed: shot.speed, angleDeg: shot.angleDeg, spin: shot.spin });
     }
     this._updateHud();
   }
@@ -594,22 +917,24 @@ export class BowlingGame {
     const n = standing.length;
     let shot;
     if (n === 10 || (this.mode === 'classic' && this.rules.ballInFrame === 0 && n === 10)) {
-      // strike ball: pocket hit (right of head pin, slight entry angle, hook)
-      const base = { x: 0.105, speed: 8.05, angleDeg: 0, spin: 0.30 };
+      // strike ball: stance 0.22 m right, 0.12 hook → the ball enters the 1-3 pocket at ≈ +0.057 m (2.25 in)
+      // from the head pin with a 4–6° entry angle (calibrated by simulation for the 30 rad/s side spin)
+      const base = { x: 0.22, speed: 8.40, angleDeg: 0, spin: 0.12 };
       shot = {
-        x: clamp(base.x + (Math.random() * 2 - 1) * 0.035 * noise, -0.30, 0.30),
+        x: clamp(base.x + (Math.random() * 2 - 1) * 0.030 * noise, -0.36, 0.36),
         speed: base.speed + (Math.random() * 2 - 1) * 0.20 * noise,
         angleDeg: base.angleDeg + (Math.random() * 2 - 1) * 0.35 * noise,
-        spin: clamp(base.spin + (Math.random() * 2 - 1) * 0.10 * noise, -0.9, 0.9),
+        spin: clamp(base.spin + (Math.random() * 2 - 1) * 0.08 * noise, -0.9, 0.9),
       };
     } else {
       const cx = standing.reduce((s, id) => s + pinX(id), 0) / Math.max(1, n);
       const zToPins = 18.288;
       const x0 = clamp(cx + (Math.random() * 2 - 1) * 0.04 * noise, -0.36, 0.36);
       const ang = Math.atan2(cx - x0, zToPins) * 180 / Math.PI + (Math.random() * 2 - 1) * 0.35 * noise;
-      shot = { x: x0, speed: 7.7 + (Math.random() * 2 - 1) * 0.2 * noise, angleDeg: ang, spin: 0 };
+      shot = { x: x0, speed: 7.9 + (Math.random() * 2 - 1) * 0.2 * noise, angleDeg: ang, spin: 0 };
     }
-    this.aim.x = shot.x; this.aim.angle = shot.angleDeg; this.aim.power = clamp((shot.speed - 4.6) / 4.4, 0.05, 1); this.aim.spin = shot.spin;
+    shot.z = 0.06;
+    this.aim.x = shot.x; this.aim.angle = shot.angleDeg; this.aim.power = clamp((shot.speed - BOWL_SPEED.base) / BOWL_SPEED.span, 0.05, 1); this.aim.spin = shot.spin;
     this._updateHud();
     this._doThrow(shot);
   }
@@ -618,9 +943,9 @@ export class BowlingGame {
   applyRemoteShot(p) {
     if (!p) return;
     this.shotSeq = p.seq;
-    this.aim.x = p.x; this.aim.power = clamp((p.speed - 4.6) / 4.4, 0.05, 1); this.aim.angle = p.angleDeg; this.aim.spin = p.spin;
+    this.aim.x = p.x; this.aim.power = clamp((p.speed - BOWL_SPEED.base) / BOWL_SPEED.span, 0.05, 1); this.aim.angle = p.angleDeg; this.aim.spin = p.spin; this.aim.z = p.z ?? 0.06;
     this._updateHud();
-    this._doThrow({ x: p.x, speed: p.speed, angleDeg: p.angleDeg, spin: p.spin }, true);
+    this._doThrow({ x: p.x, z: p.z ?? 0.06, speed: p.speed, angleDeg: p.angleDeg, spin: p.spin }, true);
     this.shotSeq = p.seq;
   }
 
@@ -653,13 +978,26 @@ export class BowlingGame {
     if (this.state === 'home') { this.homeT += dt; this._updateHomeCamera(); return; }
     dt = Math.min(dt, 0.05);
     this.aimTime += dt;
+    // CGI show timer: when the 4 s video ends, the scoreboard comes back
+    if (this.show) {
+      this.show.t = (performance.now() - this.show.t0) / 1000;
+      if (this.show.t >= this.show.dur) { this._stopShow(); this._drawMonitor(); }
+      else if (this.show.usingVideo) this._drawBanner(this.show.kind, this.show.t);
+      else this._drawShowFrame(this.show.kind, this.show.t);
+    }
     if (this.pinsetter) this._updatePinsetter(dt);
     if (this.ballReturn) this._updateBallReturn(dt);
     if (this.aiPending && this.state === 'aim' && !this.pinsetter) {
       this.aiTimer -= dt;
       if (this.aiTimer <= 0) { this.aiPending = false; this._scheduleAI(); }
     }
-    if (this.slowmoT > 0) { this.slowmoT -= dt; this.timeScale = this.slowmoT > 0 ? 0.45 : 1; } else this.timeScale = 1;
+    // slow-mo: 0.30× for 0.55 s, then a 0.15 s ramp back to 1.0
+    if (this.slowmo) {
+      const sm = this.slowmo; sm.t += dt;
+      if (sm.t < sm.hold) this.timeScale = 0.30;
+      else if (sm.t < sm.hold + sm.ramp) this.timeScale = lerp(0.30, 1, (sm.t - sm.hold) / sm.ramp);
+      else { this.timeScale = 1; this.slowmo = null; }
+    } else this.timeScale = 1;
     if (this.state === 'rolling' || this.state === 'impact') {
       const pdt = dt * this.timeScale;
       this.rollTime += dt;
@@ -676,10 +1014,15 @@ export class BowlingGame {
         return;
       }
       const bs = this.physics.ballState;
-      if (!bs.inPit && !bs.inGutter) this.app.audio.updateLoop('bowl_roll_loop', { gain: clamp(0.06 + bs.speed / 20, 0.05, 0.5), rate: clamp(0.6 + bs.speed / 13, 0.55, 1.55) });
-      else this.app.audio.updateLoop('bowl_roll_loop', { gain: 0.04, rate: 0.6 });
-      if (this.camState === 'follow' && bs.z < LANE.headPinZ + 1.6) this.camState = 'impact';
-      // ---- v1.1 soft-lock fix: layered settle detection + hard timeout ----
+      const s = clamp((-bs.z) / 18.288, 0, 1);
+      if (bs.inGutter) {
+        this.app.audio.updateLoop('bowl_roll_loop', { gain: 0.12, rate: 0.55, cutoff: 700 });
+      } else if (!bs.inPit) {
+        this.app.audio.updateLoop('bowl_roll_loop', { gain: clamp(0.06 + bs.speed / 20, 0.05, 0.5) * (1 - 0.35 * s), rate: clamp(0.62 + bs.speed / 13, 0.55, 1.55), cutoff: lerp(4200, 1200, s) });
+      } else this.app.audio.updateLoop('bowl_roll_loop', { gain: 0.04, rate: 0.6, cutoff: 900 });
+      // impact switch 2.2 m before the head pin (≈0.27 s early) with a 0.30 s crossfade
+      if (this.camState === 'follow' && bs.z < LANE.headPinZ + 2.2) this._toImpact();
+      // ---- layered settle detection + hard timeout ----
       if (bs.z < LANE.headPinZ + 2.2 || bs.inPit || bs.inGutter) this.deckTime += dt; else this.deckTime = 0;
       let motion = 0;
       try {
@@ -689,21 +1032,23 @@ export class BowlingGame {
       if (motion < 0.12) this._stillT += dt; else this._stillT = 0;
       let settled = true;
       try { settled = this.physics.isSettled(); } catch (_) { settled = true; }
-      const calm = settled || this._stillT > 0.7;     // jitter watchdog
+      const calm = settled || this._stillT > 0.7;
       if (this.rollTime > 1.1 && calm && (bs.inPit || bs.inGutter || bs.z < LANE.headPinZ + 0.2 || bs.speed < 0.4)) this.settleT += dt; else this.settleT = 0;
       if (this.settleT > 0.7) this._finishRoll();
-      else if (this.deckTime > 4.2 || this.rollTime > 8.0) this._finishRoll(true);   // guaranteed settlement
+      else if (this.deckTime > 4.2 || this.rollTime > 8.0) this._finishRoll(true);
     }
     if (!this.pinsetter) this._syncPinsFromPhysics();
     if (this.state === 'aim' && !this.ballReturn && this.ballGroup.visible) {
-      this.ballMesh.position.set(this.aim.x, BALL_R + 0.001, 0.06);
+      this.ballMesh.position.set(this.aim.x, BALL_R + 0.001, this.aim.z);
       this.ballMesh.quaternion.identity();
     }
-    // monitor glass: show the gag animation while it runs, then restore the scoreboard
-    const showOn = !!(this.app.crt && this.app.crt.anim);
-    if (showOn) { this._drawMonitor(true); this._showOn = true; }
-    else if (this._showOn) { this._showOn = false; this._drawMonitor(false); }
     this._updateCamera(dt);
+  }
+
+  _toImpact() {
+    if (this.camState === 'impact') return;
+    this.camState = 'impact'; this.impactT = 0;
+    this.impactBlend = { t: 0, dur: 0.30, fromPos: this.camera.position.clone(), fromTgt: this.camView.tgt.clone(), fromFov: this.camera.fov };
   }
 
   _handleEvents(dt) {
@@ -712,18 +1057,26 @@ export class BowlingGame {
       if (e.type === 'pinHit') {
         this.pinsHitThisRoll++;
         const now = performance.now();
-        if (!this.slowmoDone && e.speed > 2.2) { this.slowmoDone = true; this.slowmoT = 0.7; this.camState = 'impact'; }
+        if (!this.slowmoDone && e.speed > 2.2) {
+          this.slowmoDone = true;
+          this.slowmo = { t: 0, hold: 0.55, ramp: 0.15 };
+          this._toImpact();
+          this.shake = 0.006;
+        }
         if (now - this.lastPinSoundT > 38) {
           this.lastPinSoundT = now;
           const v = clamp(e.speed / 9, 0.25, 1);
-          if (this.pinsHitThisRoll <= 2) a.play('bowl_pin_hit', { volume: 0.55 + v * 0.45, rate: clamp(0.9 + Math.random() * 0.2, 0.9, 1.2) });
-          else a.play('bowl_pin_knock', { volume: 0.35 + v * 0.35, rate: 0.95 + Math.random() * 0.25 });
+          const rr = this._soundCount % 3;
+          if (this.pinsHitThisRoll <= 2) a.play('bowl_pin_hit', { volume: 0.60 + 0.40 * v, rate: 0.92 + Math.random() * 0.16 });
+          else if (rr === 0) a.play('bowl_pin_knock', { volume: 0.35 + 0.35 * v, rate: 0.95 + Math.random() * 0.25 });
+          else if (rr === 1) a.play('bowl_pins_fx', { volume: 0.7, rate: 0.95 + Math.random() * 0.15 });
+          else a.play('hit_plate', { volume: clamp(0.15 + 0.15 * e.speed, 0.1, 0.4), rate: 0.85 + Math.random() * 0.4 });
           if (this.pinsHitThisRoll === 3) a.play('bowl_pins_fx', { volume: 0.7 });
           this._soundCount = (this._soundCount || 0) + 1;
         }
       } else if (e.type === 'gutter' && e.speed > 0.4) {
         const now = performance.now();
-        if (now - (this._lastGutter || 0) > 600) { this._lastGutter = now; a.play('bowl_gutter', { volume: 0.7 }); }
+        if (now - (this._lastGutter || 0) > 600) { this._lastGutter = now; a.play('bowl_gutter', { volume: 0.75 }); }
       } else if (e.type === 'pinPin') {
         const now = performance.now();
         if (now - this.lastPinSoundT > 60 && e.speed > 0.3) {
@@ -770,28 +1123,29 @@ export class BowlingGame {
       fallen = this.physics.fallenPinIds();
       standingAfter = standingBefore.filter((id) => !fallen.includes(id));
     } catch (e) { console.error('[bowling] settle read failed', e); }
-    const pinsDown = fallen.length;
+    const foul = !!this._foulThisRoll; this._foulThisRoll = false;
+    const pinsDown = foul ? 0 : fallen.length;
     try {
       if (this.multi) {
         if (this._myTurn()) {
-          const out = this.rules.recordRoll(pinsDown, { standingAfter });
+          const out = this.rules.recordRoll(pinsDown, { standingAfter: foul ? this.rules.standingPins() : standingAfter, foul });
           const kind = this._pickShowKind(out, pinsDown, standingAfter);
           const res = {
-            seq: this.shotSeq, pins: pinsDown, fallen, standing: standingAfter, kind,
-            out: { strike: !!out.strike, spare: !!out.spare, gutter: !!out.gutter, frameOver: !!out.frameOver, gameOver: !!out.gameOver, gameEnd: !!out.gameEnd, message: out.message || '' },
+            seq: this.shotSeq, pins: pinsDown, foul, fallen, standing: standingAfter, kind,
+            out: { strike: !!out.strike, spare: !!out.spare, gutter: !!out.gutter, foul: !!out.foul, frameOver: !!out.frameOver, gameOver: !!out.gameOver, gameEnd: !!out.gameEnd, message: out.message || '' },
             rules: this.rules.serialize(),
           };
           this.onShotEnd && this.onShotEnd(res);
-          this._presentOutcome(out, fallen, standingAfter, kind);
+          this._presentOutcome(out, fallen, foul ? this.rules.standingPins() : standingAfter, kind);
         } else {
           this.state = 'await';
           if (this.pendingResult) { const pr = this.pendingResult; this.pendingResult = null; this._applyRemoteResult(pr); }
         }
         return;
       }
-      const out = this.rules.recordRoll(pinsDown, { standingAfter });
-      const kind = this._pickShowKind(out, pinsDown, standingAfter);
-      this._presentOutcome(out, fallen, standingAfter, kind);
+      const out = this.rules.recordRoll(pinsDown, { standingAfter: foul ? this.rules.standingPins() : standingAfter, foul });
+      const kind = foul ? null : this._pickShowKind(out, pinsDown, standingAfter);
+      this._presentOutcome(out, fallen, foul ? this.rules.standingPins() : standingAfter, kind);
     } catch (e) {
       console.error('[bowling] finish roll failed — recovering', e);
       this.state = 'aim'; this.camState = 'aim'; this.zoom = null; this.hudMessage = '';
@@ -806,7 +1160,7 @@ export class BowlingGame {
       kind = streak >= 3 ? 'turkey' : streak === 2 ? 'double' : 'strike';
     } else if (out.spare) kind = 'spare';
     else if (out.gutter) kind = 'gutter';
-    else if (this.rules.mode === 'classic' && pinsDown > 0 && standingAfter.length > 0 && BowlingRules.isSplit(standingAfter)) kind = 'split';
+    else if (out.split || (this.rules.mode === 'classic' && pinsDown > 0 && standingAfter.length > 0 && BowlingRules.isSplit(standingAfter))) kind = 'split';
     return kind;
   }
 
@@ -815,43 +1169,45 @@ export class BowlingGame {
     if (out.pins === undefined) out.pins = fallen.length;
     this.lastOutcome = out;
     this.hudMessage = out.message || '';
-    this._drawMonitor(false);
+    this._drawMonitor();
     let showDur = 0;
     if (kind) {
-      this.app.crt.play(kind);
-      showDur = this.app.crt.durationOf(kind);
+      this._startShow(kind);          // real downloaded clip on the monitor glass (VideoTexture) + Korean banner
+      showDur = this.show ? this.show.dur : SHOW_DEF[kind].dur;
       const list = CRT_SOUNDS[kind] || [];
-      list.forEach((n, i) => setTimeout(() => { a.play(n, { volume: 0.85 }); if (n === 'ann_strike') a.play(kind === 'turkey' ? 'bowl_fanfare' : 'bowl_strike', { volume: 0.8 }); }, i * 350));
+      list.forEach((n, i) => setTimeout(() => { a.play(n, { volume: 0.85 }); if (n === 'ann_strike') a.play(kind === 'turkey' ? 'bowl_fanfare' : 'bowl_strike', { volume: 0.8 }); }, i * 300));
     } else if (out.pins > 0) {
-      if (!this._soundCount) a.play('bowl_pin_hit', { volume: 0.75 });   // guarantee a pin sound whenever a pin went down
+      if (!this._soundCount) a.play('bowl_pin_hit', { volume: 0.75 });
       a.play('pool_clack_med', { volume: 0.35 });
     }
     this._updateHud();
-    const frameOver = !!out.frameOver;
     this.state = 'pinsetter';
+    // full pinsetter cycle (2.12 s): pick up standing pins → rake drops → sweeps dead wood into the pit
+    // → rake rises → deck lowers the next rack → deck rises
     this.pinsetter = {
-      kind: frameOver ? 'sweep-all' : 'sweep-fallen', t: 0, dur: frameOver ? 2.2 : 1.7,
-      fallen: (fallen || []).slice(), keep: (standingAfter || []).slice(), frameOver,
+      kind: 'full', t: 0, fallen: (fallen || []).slice(), next: this.rules.standingPins().slice(),
       onDone: () => { this.pinsetter = null; this._afterSettle(out); },
     };
     try { this.physics.removePins(fallen || []); } catch (_) {}
-    a.play('bowl_sweep', { volume: 0.55 });
+    for (const id of (fallen || [])) { const pm = this.pinMeshes[id]; if (pm) pm.wrap.visible = true; }
+    a.play('bowl_sweep', { volume: 0.35 });
     a.startLoop('bowl_machine_loop', { gain: 0.14, rate: 1, wanted: true });
-    // camera flies to the real 3D overhead monitor for the score + gag show, then eases back
-    this._startMonitorZoom(Math.max(1.75, showDur + 1.15));
+    // camera flies to the 3D monitor for the score + CGI show, then eases back
+    this._startMonitorZoom(kind ? Math.max(1.60, showDur + 0.35) : 1.30);
     this._updateHud();
   }
 
   _startMonitorZoom(hold) {
     const cam = this.camera;
-    this.camState = 'aim';   // base view to return to after the zoom
-    this.zoom = { phase: 'in', t: 0, hold, fromPos: cam.position.clone(), fromTgt: this.camView.tgt.clone(), fromFov: cam.fov };
+    this.camState = 'aim';
+    this.impactBlend = null;
+    this.zoom = { phase: 'in', t: 0, hold, fromPos: cam.position.clone(), fromTgt: this.camView.tgt.clone(), fromFov: cam.fov, fromPosTgt: this.camView.pos.clone() };
   }
 
   _afterSettle(out) {
     try { this.app.audio.stopLoop('bowl_machine_loop'); } catch (_) {}
     this.hudMessage = out.message || '';
-    this._drawMonitor(this._showOn); this._updateHud();
+    this._drawMonitor(); this._updateHud();
     if (out.gameOver) {
       this.state = 'over';
       try {
@@ -860,129 +1216,180 @@ export class BowlingGame {
         const t = this.rules.totals();
         let message = '';
         if (this.rules.mode === 'spare') message = `스페어 챌린지 ${t[0]}/5 성공`;
-        else if (this.rules.players > 1) message = Array.from({ length: this.rules.players }, (_, i) => `${this.rules.playerName(i)} ${t[i]}`).join('   ·   ');
+        else if (this.rules.isTeam) {
+          const rank = this.rules.teamRanking();
+          message = rank.map((r, i) => `${i + 1}위 ${r.name} ${r.total}점 (평균 ${r.avg})`).join('   ·   ');
+        } else if (this.rules.players > 1) message = Array.from({ length: this.rules.players }, (_, i) => `${this.rules.playerName(i)} ${t[i]}`).join('   ·   ');
         else message = this.rules.games > 1 ? `${this.rules.games}게임 총점 ${t[0]}점 · 평균 ${this.rules.averages()[0]}` : `최종 점수 ${t[0]}점`;
         this.app.onGameOver && this.app.onGameOver({
-          mode: this.mode, winner: this.rules.winner, message, score: t[0], totals: t,
+          mode: this.mode, winner: this.rules.winner, winnerTeam: this.rules.winnerTeam, message, score: t[0], totals: t,
           names: this.multi ? this.multi.names : null, games: this.rules.games,
+          isTeam: this.rules.isTeam, teamRanking: this.rules.isTeam ? this.rules.teamRanking() : null, individualRanking: this.rules.individualRanking(),
         });
       } catch (e) { console.error('[bowling] game over handling failed', e); }
       return;
     }
-    this._beginBall();
+    this._beginBall(false, true);
   }
 
   /* ------------------------- pinsetter animation ------------------------- */
   _updatePinsetter(dt) {
-    const ps = this.pinsetter; ps.t += dt; const k = clamp(ps.t / ps.dur, 0, 1);
+    const ps = this.pinsetter; ps.t += dt; const t = ps.t;
     const sw = this.sweep, rk = this.rackPlate;
-    if (ps.kind === 'rack-in') {
-      rk.visible = true; sw.visible = false;
-      const e = easeInOut(k);
-      const y = lerp(1.05, 0.44, e);
-      rk.position.set(0, y, DECK.rackZ);
-      const drop = lerp(0.30, 0, e);
-      for (let id = 1; id <= 10; id++) { const pm = this.pinMeshes[id]; if (pm.wrap.visible) { pm.wrap.position.set(pm.wrap.position.x, drop, pm.wrap.position.z); pm.wrap.quaternion.identity(); } }
-      if (k > 0.9) rk.visible = false;
-      if (k >= 1) { ps.onDone(); }
+    const setPins = (ids, y) => { for (const id of ids) { const pm = this.pinMeshes[id]; if (!pm) continue; pm.wrap.visible = true; pm.wrap.position.set(this.pinHome[id].x, Math.max(0, y), this.pinHome[id].z); pm.wrap.quaternion.identity(); } };
+    if (ps.kind === 'set') {
+      const kd = clamp(t / 0.30, 0, 1), ku = clamp((t - 0.30) / 0.30, 0, 1);
+      rk.visible = t < 0.62;
+      if (t < 0.30) { const y = lerp(DECK.upY, DECK.setY, easeInOut(kd)); rk.position.set(0, y, DECK.rackZ); setPins(ps.set, y - DECK.setY); }
+      else { const y = lerp(DECK.setY, DECK.upY, easeInOut(ku)); rk.position.set(0, y, DECK.rackZ); setPins(ps.set, 0); }
+      if (t >= 0.62) { rk.visible = false; ps.onDone(); }
       return;
-    }    const sweepIn = clamp(k / 0.22, 0, 1);
-    const sweepThrough = clamp((k - 0.22) / 0.33, 0, 1);
-    const sweepUp = clamp((k - 0.55) / 0.25, 0, 1);
-    sw.visible = true; rk.visible = false;
-    const barY = lerp(1.2, 0.13, easeInOut(sweepIn)) + easeInOut(sweepUp) * 1.05;
-    const barZ = lerp(DECK.sweepInZ, DECK.sweepOutZ, easeInOut(sweepThrough));
-    sw.position.set(0, barY, barZ);
-    if (sweepThrough > 0) {
-      for (const id of ps.fallen) {
-        const pm = this.pinMeshes[id]; if (!pm || !pm.wrap.visible) continue;
-        pm.wrap.position.z = LANE.pitStart + 0.06 - sweepThrough * 0.55;
-        pm.wrap.position.y = -sweepThrough * 0.35;
-        pm.wrap.rotation.x = -sweepThrough * 1.2;
-        if (sweepThrough > 0.8) pm.wrap.visible = false;
-      }
     }
-    if (ps.keep && ps.keep.length && k > 0.58 && k < 0.95) {
+    // ---- full cycle (2.12 s) ----
+    const pinY = (id) => this.pinMeshes[id] && this.pinMeshes[id].wrap;
+    if (t < 0.30) {
+      // ① the deck picks the standing pins up out of the rake's way
       rk.visible = true;
-      const kk = (k - 0.58) / 0.37;
-      const lift = Math.sin(kk * Math.PI) * 0.16;
-      rk.position.set(0, 0.44 + lift, DECK.rackZ);
-      for (const id of ps.keep) {
-        const pm = this.pinMeshes[id];
-        const pp = this.physics.pins.find((p) => p.id === id);
-        if (!pm || !pp) continue;
-        pm.wrap.position.set(pp.home.x, lift, pp.home.z);
-        pm.wrap.quaternion.identity();
+      const k = t / 0.30;
+      if (k < 0.5) { const y = lerp(DECK.upY, DECK.setY, easeInOut(k / 0.5)); rk.position.set(0, y, DECK.rackZ); }
+      else { const y = lerp(DECK.setY, DECK.upY, easeInOut((k - 0.5) / 0.5)); rk.position.set(0, y, DECK.rackZ); setPins(ps.next, y - DECK.setY); }
+      sw.visible = false;
+    } else if (t < 0.54) {
+      // ② the dark rake drops down in front of the pin deck
+      rk.visible = false; sw.visible = true;
+      const k = easeInOut((t - 0.30) / 0.24);
+      sw.position.set(0, lerp(1.30, 0.135, k), DECK.sweepInZ);
+    } else if (t < 0.96) {
+      // ③ the rake pushes the fallen pins back into the pit
+      const k = easeInOut((t - 0.54) / 0.42);
+      const z = lerp(DECK.sweepInZ, DECK.sweepOutZ, k);
+      sw.position.set(0, 0.135, z);
+      for (const id of ps.fallen) {
+        const pm = this.pinMeshes[id]; if (!pm) continue;
+        pm.wrap.visible = k < 0.88;
+        pm.wrap.position.set(pm.wrap.position.x * 0.9, -k * 0.26, Math.min(pm.wrap.position.z - 0.0, z + 0.055));
+        pm.wrap.rotation.x = -k * 1.35;
       }
-    } else if (ps.keep && ps.keep.length && k >= 0.95) {
-      rk.visible = false;
-      for (const id of ps.keep) {
-        const pm = this.pinMeshes[id]; const pp = this.physics.pins.find((p) => p.id === id);
-        if (!pm || !pp) continue;
-        pm.wrap.position.set(pp.home.x, 0, pp.home.z); pm.wrap.quaternion.identity();
-      }
+    } else if (t < 1.16) {
+      // ④ the rake lifts back up into the machine
+      const k = easeInOut((t - 0.96) / 0.20);
+      sw.position.set(0, lerp(0.135, 1.36, k), DECK.sweepOutZ);
+      sw.visible = t < 1.14;
+      for (const id of ps.fallen) { const pm = this.pinMeshes[id]; if (pm) pm.wrap.visible = false; }
+    } else if (t < 1.82) {
+      // ⑤ the deck descends with the next rack (pins hang in the cups)
+      sw.visible = false; rk.visible = true;
+      const k = easeInOut((t - 1.16) / 0.66);
+      const y = lerp(DECK.upY, DECK.setY, k);
+      rk.position.set(0, y, DECK.rackZ);
+      setPins(ps.next, y - DECK.setY);
+    } else {
+      // ⑥ the deck rises leaving the pins standing on the deck
+      sw.visible = false;
+      const k = easeInOut(clamp((t - 1.82) / 0.30, 0, 1));
+      const y = lerp(DECK.setY, DECK.upY, k);
+      rk.visible = t < 2.08; rk.position.set(0, y, DECK.rackZ);
+      setPins(ps.next, 0);
+      if (t >= 2.12) { rk.visible = false; ps.onDone(); }
     }
-    if (k > 0.86) sw.visible = false;
-    if (k >= 1) ps.onDone();
   }
 
   _updateBallReturn(dt) {
     const br = this.ballReturn; br.t += dt; const k = clamp(br.t / br.dur, 0, 1);
     const e = easeInOut(k);
-    const sx = lerp(0.55, this.aim.x, e), sz = lerp(1.55, 0.06, e);
+    // v1.2: the ball comes off the ball-return rack on the bowler's right (BallReturn_2 sits at x≈+0.94)
+    const sx = lerp(0.86, this.aim.x, e), sz = lerp(0.58, this.aim.z, e), sy = BALL_R + 0.001 + Math.sin(k * Math.PI) * 0.06 + (1 - e) * 0.30;
     this.ballGroup.visible = true;
-    this.ballMesh.position.set(sx, BALL_R + 0.001 + Math.sin(k * Math.PI) * 0.01, sz);
+    this.ballMesh.position.set(sx, sy, sz);
     this.ballMesh.quaternion.setFromEuler(new THREE.Euler(-k * Math.PI * 2, 0, 0));
     if (k >= 1) { this.ballReturn = null; }
   }
 
-  /* ------------------------- camera ------------------------- */
+  /* ------------------------- camera (v1.2 broadcast rig) ------------------------- */
+  _monitorCamPose() {
+    const r = this.monRect || { x: 0, y: 1.248, z: -17.624, w: 0.97, h: 0.555 };
+    const aspect = this.camera.aspect || 4 / 3;
+    const tf = Math.tan((MON_FOV * Math.PI / 180) / 2);
+    const dW = (r.w / 0.92) / (2 * tf * aspect);
+    const dH = (r.h / 0.92) / (2 * tf);
+    const d = Math.max(dW, dH);
+    return {
+      pos: new THREE.Vector3(r.x + 0.015, r.y + 0.02, r.z + d),
+      tgt: new THREE.Vector3(r.x, r.y, r.z),
+      fov: MON_FOV,
+    };
+  }
+
   _updateCamera(dt) {
     const cam = this.camera;
-    let goalPos, goalTgt, goalFov = 40;
+    const portrait = (this.app.height || innerHeight) > (this.app.width || innerWidth);
+    const aimFov = portrait ? 34 : 30;
     const bs = this.physics ? this.physics.ballState : { x: 0, z: 0 };
+    let goalPos, goalTgt, goalFov, k, kf;
     if (this.camState === 'follow') {
       const hasBall = !!this.physics.ball;
-      const z = hasBall ? Math.max(bs.z, LANE.headPinZ + 2.0) : 0; const bx = hasBall ? bs.x : 0;
-      goalPos = new THREE.Vector3(bx * 0.45, 0.6, z + 2.35);
-      goalTgt = new THREE.Vector3(bx * 0.5, 0.12, z - 3.2);
-    } else if (this.camState === 'impact' && this.zoom) {
-      goalPos = new THREE.Vector3(1.22, 0.52, DECK.camImpactZ);
-      goalTgt = new THREE.Vector3(0, 0.17, DECK.camImpactTgtZ);
+      const z = hasBall ? bs.z : 0; const bx = hasBall ? bs.x : 0;
+      const s = clamp((-z - 3) / 14.5, 0, 1);
+      const D = lerp(3.20, 1.35, s), H = lerp(0.95, 0.48, s);
+      goalPos = new THREE.Vector3(bx * 0.55, H, z + D);
+      goalTgt = new THREE.Vector3(bx * 0.70, 0.10, z - 6.0);
+      goalFov = lerp(30, 24, s);
+      k = 1 - Math.exp(-dt * 9.0); kf = 1 - Math.exp(-dt * 8.0);
     } else if (this.camState === 'impact') {
-      goalPos = new THREE.Vector3(1.22, 0.52, DECK.camImpactZ);
-      goalTgt = new THREE.Vector3(0, 0.17, DECK.camImpactTgtZ);
+      this.impactT += dt;
+      const punch = clamp(this.impactT / 0.5, 0, 1);
+      goalPos = new THREE.Vector3(0.95, 0.62, LANE.headPinZ + 1.85);
+      goalTgt = new THREE.Vector3(0, 0.20, LANE.headPinZ - 0.30);
+      goalFov = lerp(30, 26, punch);
+      k = 1 - Math.exp(-dt * 6.5); kf = 1 - Math.exp(-dt * 6.5);
     } else {
-      goalPos = new THREE.Vector3(this.aim.x * 0.5, 1.3, 2.75);
-      goalTgt = new THREE.Vector3(this.aim.x * 0.45, 0.05, -3.6);
+      // APPROACH v1.2 (FOV 30/34, eye height 1.62): pulled back to z=4.40 so the ball on the approach
+      // (z=0.06) stays in frame at the bottom edge while the 18 m lane compresses behind it
+      goalPos = new THREE.Vector3(this.aim.x * 0.60, 1.62, 4.40);
+      goalTgt = new THREE.Vector3(this.aim.x * 1.0, 0.10, -8.0);
+      goalFov = aimFov;
+      k = 1 - Math.exp(-dt * 5.0); kf = 1 - Math.exp(-dt * 6.0);
     }
-    const k = 1 - Math.exp(-dt * (this.camState === 'follow' ? 7.5 : 4.2));
     this.camView.pos.lerp(goalPos, k); this.camView.tgt.lerp(goalTgt, k);
-    this.camFov = lerp(this.camFov, goalFov, k);
-    let pos = this.camView.pos, tgt = this.camView.tgt, fov = this.camFov;
-    // ---- 3D overhead monitor zoom (ease-in-out in → hold → out) ----
+    this.camFov = lerp(this.camFov, goalFov, kf);
+    let pos = this.camView.pos.clone(), tgt = this.camView.tgt.clone(), fov = this.camFov;
+    // 0.30 s crossfade into the impact pose
+    if (this.impactBlend) {
+      const b = this.impactBlend; b.t += dt;
+      const e = easeInOut(clamp(b.t / b.dur, 0, 1));
+      pos = b.fromPos.clone().lerp(pos, e); tgt = b.fromTgt.clone().lerp(tgt, e); fov = lerp(b.fromFov, fov, e);
+      if (b.t >= b.dur) this.impactBlend = null;
+    }
+    // ---- 3D monitor zoom: 0.70 s in (easeInOutCubic) → hold → 0.65 s out (easeOutCubic) ----
     const z = this.zoom;
     if (z) {
       z.t += dt;
-      const inDur = 0.85, outDur = 0.85;
-      const mPos = MON_CAM.pos, mTgt = MON_CAM.tgt, mFov = MON_CAM.fov;
+      const inDur = 0.70, outDur = 0.65;
+      const m = this._monitorCamPose();
       if (z.phase === 'in') {
-        const e = easeInOut(clamp(z.t / inDur, 0, 1));
-        pos = z.fromPos.clone().lerp(mPos, e); tgt = z.fromTgt.clone().lerp(mTgt, e); fov = lerp(z.fromFov, mFov, e);
+        const e = easeInOutCubic(clamp(z.t / inDur, 0, 1));
+        pos = z.fromPos.clone().lerp(m.pos, e); tgt = z.fromTgt.clone().lerp(m.tgt, e); fov = lerp(z.fromFov, m.fov, e);
         if (z.t >= inDur) { z.phase = 'hold'; z.t = 0; }
       } else if (z.phase === 'hold') {
-        pos = mPos.clone(); tgt = mTgt.clone(); fov = mFov;
+        pos = m.pos.clone(); tgt = m.tgt.clone(); fov = m.fov;
         if (z.t >= z.hold) { z.phase = 'out'; z.t = 0; }
       } else {
-        const e = easeInOut(clamp(z.t / outDur, 0, 1));
-        pos = mPos.clone().lerp(this.camView.pos, e); tgt = mTgt.clone().lerp(this.camView.tgt, e); fov = lerp(mFov, this.camFov, e);
+        const e = easeOutCubic(clamp(z.t / outDur, 0, 1));
+        pos = m.pos.clone().lerp(this.camView.pos, e); tgt = m.tgt.clone().lerp(this.camView.tgt, e); fov = lerp(m.fov, this.camFov, e);
         if (z.t >= outDur) this.zoom = null;
       }
+    }
+    // impact camera shake (0.006 m · e^(−18 t))
+    if (this.shake > 0.0002) {
+      const s = this.shake;
+      pos.x += (Math.random() * 2 - 1) * s; pos.y += (Math.random() * 2 - 1) * s;
+      this.shake *= Math.exp(-18 * dt);
+      if (this.shake < 0.0002) this.shake = 0;
     }
     if (Math.abs(cam.fov - fov) > 0.02) { cam.fov = fov; cam.updateProjectionMatrix(); }
     cam.position.copy(pos);
     cam.lookAt(tgt);
   }
 
-  resize(w, h, dpr) { this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); }
+  resize(w, h) { this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); }
 }

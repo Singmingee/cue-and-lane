@@ -29,7 +29,7 @@ export class HubStage {
     const pool = this.app.pool, bowl = this.app.bowling;
     const tex = this.app.textures;
     this.scene.environment = this.app.envMap;
-    this.scene.environmentIntensity = 0.85;
+    this.scene.environmentIntensity = 0.95;
     this.scene.background = this.app.envMap;
     this.scene.backgroundBlurriness = 0.68;
     this.scene.backgroundIntensity = 0.45;
@@ -37,7 +37,8 @@ export class HubStage {
     // ---- dark arcade floor (CC0 wood floor texture, tinted charcoal) so the diorama is grounded
     const fMap = tex.floor.clone(); fMap.needsUpdate = true; fMap.wrapS = fMap.wrapT = THREE.RepeatWrapping; fMap.repeat.set(5, 5);
     const fN = tex.floorN.clone(); fN.needsUpdate = true; fN.wrapS = fN.wrapT = THREE.RepeatWrapping; fN.repeat.set(5, 5);
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(26, 26), new THREE.MeshStandardMaterial({ map: fMap, normalMap: fN, color: 0x3a332c, roughness: 0.72, metalness: 0.05, envMapIntensity: 0.55 }));
+    // v1.2: deeper charcoal floor + slightly lower roughness → richer contrast against the lit felt & lane
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(26, 26), new THREE.MeshStandardMaterial({ map: fMap, normalMap: fN, color: 0x2b2521, roughness: 0.64, metalness: 0.06, envMapIntensity: 0.45 }));
     floor.rotation.x = -Math.PI / 2; floor.position.set(1.5, -0.021, -3); this.scene.add(floor);
 
     // ---- pool table hero
@@ -99,7 +100,10 @@ export class HubStage {
       sp.target.position.set(0, FELT_Y - 0.2, z);
       this.scene.add(sp, sp.target);
     }
-    this.scene.add(new THREE.HemisphereLight(0xfff2dd, 0x141210, 0.42));
+    this.scene.add(new THREE.HemisphereLight(0xfff2dd, 0x141210, 0.36));
+    // soft editorial rim: cool back light + warm front fill so the table and lane separate from the floor
+    const rim = new THREE.PointLight(0xbcd4ff, 6, 14, 1.8); rim.position.set(5.5, 2.6, -5.5); this.scene.add(rim);
+    const front = new THREE.PointLight(0xffd9b0, 4.5, 12, 1.8); front.position.set(-3.2, 1.4, 3.6); this.scene.add(front);
     // pin deck wash + lane fill
     const pinSpot = new THREE.SpotLight(0xfff0d8, 26, 9, 0.52, 0.55, 1.5);
     pinSpot.position.set(PIN_TARGET.x - 0.9, 2.4, PIN_TARGET.z + 2.6);
