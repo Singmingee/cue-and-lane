@@ -2,54 +2,202 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-  <title>CUE &amp; LANE — 3D 볼링 · 3D 당구</title>
-  <style>
-    :root { color-scheme: dark; }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      min-height: 100vh;
-      display: grid;
-      place-items: center;
-      background: radial-gradient(circle at 50% 35%, #1d3528 0%, #0b110e 65%, #060807 100%);
-      color: #f3efe6;
-      font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Segoe UI", sans-serif;
-      text-align: center;
-      padding: 24px;
-    }
-    .card {
-      max-width: 440px;
-      width: 100%;
-      padding: 40px 28px;
-      border: 1px solid rgba(212, 175, 106, 0.28);
-      border-radius: 18px;
-      background: rgba(12, 18, 15, 0.72);
-      backdrop-filter: blur(10px);
-    }
-    .eyebrow {
-      font-size: 11px;
-      letter-spacing: 0.26em;
-      color: #d4af6a;
-      margin-bottom: 12px;
-    }
-    h1 {
-      font-size: 32px;
-      font-weight: 700;
-      letter-spacing: 0.08em;
-      margin-bottom: 10px;
-    }
-    p {
-      font-size: 14px;
-      line-height: 1.65;
-      color: rgba(243, 239, 230, 0.72);
-    }
-  </style>
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+  <meta name="theme-color" content="#0a0d14" />
+  <title>CUE &amp; LANE — 3D 당구 · 볼링 오락실</title>
+  <link rel="stylesheet" href="css/style.css" />
+  <script type="importmap">
+  { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/jsm/" } }
+  </script>
 </head>
 <body>
-  <main class="card">
-    <div class="eyebrow">3D BILLIARDS &amp; BOWLING</div>
-    <h1>CUE &amp; LANE</h1>
-    <p>실사 3D 당구 · 볼링 라운지 준비 중입니다.</p>
-  </main>
+  <canvas id="stage-canvas"></canvas>
+
+  <!-- ============ LOBBY ============ -->
+  <section id="lobby" class="screen lobby-screen">
+    <div class="lobby-inner">
+      <div class="lobby-neon" aria-hidden="true"></div>
+      <p class="eyebrow">3D BILLIARDS &amp; BOWLING ARCADE</p>
+      <h1 class="logo">CUE <span>&amp;</span> LANE</h1>
+      <p class="tagline">일반 오락실 감성의 실사 3D 당구 · 볼링</p>
+      <div class="cards">
+        <button class="big-card pool-card" id="btn-pool">
+          <div class="card-emoji">🎱</div>
+          <div class="card-title">3D 당구</div>
+          <div class="card-sub">8볼 · 9볼 · 3쿠션 · 4구 · 프리 연습</div>
+          <div class="card-cta">플레이 →</div>
+        </button>
+        <button class="big-card bowl-card" id="btn-bowl">
+          <div class="card-emoji">🎳</div>
+          <div class="card-title">3D 볼링</div>
+          <div class="card-sub">클래식 10프레임 · 스페어 챌린지 · CRT 쇼!</div>
+          <div class="card-cta">플레이 →</div>
+        </button>
+      </div>
+      <div class="lobby-foot">
+        <button class="ghost-btn" id="btn-mute">🔊 소리 켜짐</button>
+        <button class="ghost-btn" id="btn-help">❓ 도움말 · 크레딧</button>
+      </div>
+      <p class="version">v1.0 · 실녹음 CC0 / CC BY 3.0·4.0 에셋 · three.js + Rapier3D</p>
+    </div>
+  </section>
+
+  <!-- ============ POOL MENU ============ -->
+  <section id="pool-menu" class="screen menu-screen hidden">
+    <div class="menu-panel">
+      <h2 class="menu-title">🎱 3D 당구</h2>
+      <p class="menu-label">모드 선택</p>
+      <div class="opt-grid" id="pool-modes">
+        <button class="opt-btn selected" data-mode="8ball"><b>8볼</b><span>8-Ball · 솔리드/스트라이프</span></button>
+        <button class="opt-btn" data-mode="9ball"><b>9볼</b><span>9-Ball · 최저 번호 먼저</span></button>
+        <button class="opt-btn" data-mode="3cushion"><b>3쿠션</b><span>캐롬 · 3쿠션 후 양 적구</span></button>
+        <button class="opt-btn" data-mode="4ball"><b>4구</b><span>캐롬 · 두 빨간 공 맞추기</span></button>
+        <button class="opt-btn" data-mode="practice"><b>프리 연습</b><span>자유롭게 무한 샷 · 가이드</span></button>
+      </div>
+      <p class="menu-label">상대</p>
+      <div class="opt-row" id="pool-opponents">
+        <button class="opt-btn small selected" data-opp="ai-medium">🤖 AI 보통</button>
+        <button class="opt-btn small" data-opp="ai-easy">🤖 AI 쉬움</button>
+        <button class="opt-btn small" data-opp="ai-hard">🤖 AI 어려움</button>
+        <button class="opt-btn small" data-opp="2p">👥 2인 로컬</button>
+        <button class="opt-btn small" data-opp="solo">🎯 혼자</button>
+      </div>
+      <div class="menu-actions">
+        <button class="ghost-btn" id="pool-menu-back">← 로비</button>
+        <button class="primary-btn" id="pool-menu-start">시작!</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ BOWLING MENU ============ -->
+  <section id="bowl-menu" class="screen menu-screen hidden">
+    <div class="menu-panel">
+      <h2 class="menu-title">🎳 3D 볼링</h2>
+      <p class="menu-label">모드 선택</p>
+      <div class="opt-grid" id="bowl-modes">
+        <button class="opt-btn selected" data-mode="classic"><b>클래식 10프레임</b><span>실제 점수 계산 · 스트라이크/스페어/터키</span></button>
+        <button class="opt-btn" data-mode="spare"><b>스페어 챌린지</b><span>6-10 · 3-10 · 5-7 · 4-7-10 · 7-10 스플릿 5단계</span></button>
+      </div>
+      <p class="menu-label" id="bowl-opp-label">상대</p>
+      <div class="opt-row" id="bowl-opponents">
+        <button class="opt-btn small selected" data-opp="ai-medium">🤖 AI 보통</button>
+        <button class="opt-btn small" data-opp="ai-easy">🤖 AI 쉬움</button>
+        <button class="opt-btn small" data-opp="ai-hard">🤖 AI 어려움</button>
+        <button class="opt-btn small" data-opp="2p">👥 2인 로컬</button>
+        <button class="opt-btn small" data-opp="solo">🎯 혼자</button>
+      </div>
+      <div class="menu-actions">
+        <button class="ghost-btn" id="bowl-menu-back">← 로비</button>
+        <button class="primary-btn" id="bowl-menu-start">시작!</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ POOL SCREEN ============ -->
+  <section id="screen-pool" class="screen game-screen hidden">
+    <div class="hud-top">
+      <button class="round-btn" id="pool-back" aria-label="로비">←</button>
+      <div class="score-pill" id="pool-pill">
+        <span class="pill-mode" id="pool-mode-name">8볼</span>
+        <span class="pill-players" id="pool-players"></span>
+        <span class="pill-turn" id="pool-turn"></span>
+      </div>
+      <div class="hud-top-right">
+        <button class="round-btn" id="pool-cam" title="시점 전환">📷</button>
+        <button class="round-btn" id="pool-mute" title="음소거">🔊</button>
+      </div>
+    </div>
+    <div class="banner" id="pool-msg"></div>
+    <div class="pool-bottom">
+      <div class="spin-wrap">
+        <canvas id="pool-spin" width="200" height="200"></canvas>
+        <span class="mini-label">당점</span>
+      </div>
+      <div class="power-wrap">
+        <div class="power-row">
+          <span class="mini-label">파워</span>
+          <input type="range" id="pool-power" min="5" max="100" value="55" />
+          <span id="pool-power-val">55%</span>
+        </div>
+        <div class="hint" id="pool-hint">화면 드래그 = 조준 · 탭 = 조준점 · 두 손가락/우클릭 드래그 = 시점 회전</div>
+      </div>
+      <button class="shoot-btn" id="pool-shoot"><span>SHOOT</span><small>길게 눌러 파워</small></button>
+    </div>
+  </section>
+
+  <!-- ============ BOWLING SCREEN ============ -->
+  <section id="screen-bowling" class="screen game-screen hidden">
+    <div class="hud-top bowl-top">
+      <button class="round-btn" id="bowl-back" aria-label="로비">←</button>
+      <div class="crt-frame" id="crt-panel">
+        <div class="crt-inner"><canvas id="crt-score" width="660" height="400"></canvas></div>
+      </div>
+      <div class="hud-top-right">
+        <button class="round-btn" id="bowl-mute" title="음소거">🔊</button>
+      </div>
+    </div>
+    <div class="banner" id="bowl-msg"></div>
+    <div class="bowl-bottom">
+      <div class="bowl-sliders">
+        <label class="slider-row"><span>위치</span><input type="range" id="bowl-x" min="-40" max="40" value="0" /></label>
+        <label class="slider-row"><span>파워</span><input type="range" id="bowl-power" min="10" max="100" value="78" /></label>
+        <label class="slider-row"><span>방향</span><input type="range" id="bowl-angle" min="-40" max="40" value="0" /></label>
+        <label class="slider-row"><span>훅</span><input type="range" id="bowl-spin" min="-90" max="90" value="20" /></label>
+      </div>
+      <button class="shoot-btn bowl-throw" id="bowl-throw"><span>THROW</span><small>또는 화면 위로 스와이프!</small></button>
+    </div>
+    <div class="hint bowl-hint" id="bowl-hint">화면 위로 스와이프 = 투구 · 좌우 드래그 = 위치 이동</div>
+  </section>
+
+  <!-- ============ CRT BIG SHOW ============ -->
+  <div id="crt-big">
+    <canvas id="crt-big-canvas" width="1000" height="560"></canvas>
+  </div>
+
+  <!-- ============ GAME OVER OVERLAY ============ -->
+  <div id="overlay" class="overlay hidden">
+    <div class="overlay-card">
+      <div class="overlay-emoji" id="ov-emoji">🏆</div>
+      <h2 id="ov-title">게임 종료</h2>
+      <p id="ov-sub"></p>
+      <div class="overlay-actions">
+        <button class="primary-btn" id="ov-again">다시 하기</button>
+        <button class="ghost-btn" id="ov-lobby">로비로</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ HELP / CREDITS ============ -->
+  <div id="help-modal" class="overlay hidden">
+    <div class="overlay-card help-card">
+      <h2>❓ 플레이 방법 · 크레딧</h2>
+      <div class="help-body">
+        <h3>🎱 3D 당구</h3>
+        <ul>
+          <li><b>조준</b>: 화면을 좌우로 드래그하거나, 당구대를 탭해 그 방향으로 조준합니다.</li>
+          <li><b>파워</b>: <b>SHOOT</b> 버튼을 길게 눌러 차지(또는 파워 슬라이더) 후 떼면 샷!</li>
+          <li><b>당점</b>: 왼쪽 미니 공을 드래그해 위/아래(밀기·끌기)와 좌우(사이드 English)를 줍니다.</li>
+          <li><b>시점</b>: 📷 버튼으로 3D ↔ 탑뷰 전환. 두 손가락 드래그(데스크톱은 우클릭 드래그)로 오빗 회전.</li>
+          <li><b>규칙</b>: 8볼(그룹 배정·8번 마무리), 9볼(최저 번호 먼저·9번 포켓), 3쿠션(3쿠션 이상 후 양 적구), 4구(두 빨간 공), 프리 연습. 파울 시 볼인핸드 — 큐볼을 놓을 곳을 탭!</li>
+        </ul>
+        <h3>🎳 3D 볼링</h3>
+        <ul>
+          <li><b>투구</b>: 화면을 <b>위로 스와이프</b>(세게·길게 = 파워, 좌우 = 방향) 하거나 아래 슬라이더 + <b>THROW</b> 버튼.</li>
+          <li><b>위치</b>: 화면 좌우 드래그 또는 위치 슬라이더. <b>훅</b>으로 커브 볼!</li>
+          <li><b>모드</b>: 클래식 10프레임(싱글/AI/2인 로컬) · 스페어 챌린지 5단계.</li>
+        </ul>
+        <h3>에셋 크레딧 (CC BY 4.0 · 저작자 표기)</h3>
+        <p class="credit-line">3D 모델 (Sketchfab, CC BY 4.0): "Pool Table Traditional" by <b>fizyman</b> · "Billiard Balls" by <b>György Pejović</b> · "Pool table light" by <b>Iristhepie</b> · "Bowling Alley Mozilla Hubs Room" by <b>Lazanja</b> · "Bowling Ball" by <b>MSerdar Tekin</b></p>
+        <p class="credit-line">그래픽/보이스 (OpenGameArt): "Bowling Game GUI Elements" by <b>brightretro</b> (CC BY 3.0) · "Announcer Voice Pack (Sports, Female)" by <b>Aimee Smith</b> (CC BY 4.0)</p>
+        <p class="credit-line">CC0: Poly Haven "Billiard Hall" (Greg Zaal) · ambientCG (Fabric086, Wood067, WoodFloor051, Carpet012) · Grab3D bowling-alley · Carve · Freesound 실녹음 CC0 · Kenney (Impact/Interface/UI/Digital Audio, Particle Pack) · OpenVFX</p>
+        <p class="credit-line">엔진: three.js 0.188.0 (MIT) · @dimforge/rapier3d-compat 0.21.0 (Apache-2.0)</p>
+      </div>
+      <div class="overlay-actions"><button class="primary-btn" id="help-close">닫기</button></div>
+    </div>
+  </div>
+
+  <div id="loading" class="loading"><div class="loading-box"><div class="spinner"></div><span id="loading-text">로딩 중…</span></div></div>
+
+  <script type="module" src="js/main.js"></script>
 </body>
 </html>

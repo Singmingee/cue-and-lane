@@ -1,0 +1,801 @@
+/*
+ * CUE & LANE — 3D pool presentation: real pool-table GLB, real billiard-ball GLBs,
+ * analytic physics alignment, aiming guides, cue animation, cameras, touch input.
+ */
+import * as THREE from 'three';
+import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
+import { PoolPhysics, makePocketTable, makeCaromTable } from './pool-physics.js';
+import { PoolRules, chooseAIShot, POOL_MODES, isSolid, isStripe } from './pool-rules.js';
+
+export const FELT_Y = 0.7614; // measured felt surface height of pool_table.glb (metres)
+export const R_POOL = 0.028575;
+export const R_CAROM = 0.03075;
+
+// Pocket table geometry measured from pool_table.glb (cushion nose rectangle ±0.584 × ±1.144)
+export const POCKET_TABLE = makePocketTable({
+  hx: 0.584, hz: 1.144, r: R_POOL,
+  cornerGapLong: 0.085, cornerGapShort: 0.085, sideGap: 0.063, jawR: 0.008,
+  cornerPocketOut: 0.02, cornerPocketR: 0.095, sidePocketOut: 0.022, sidePocketR: 0.048,
+});
+export const CAROM_TABLE = makeCaromTable({ hx: 0.71, hz: 1.42, r: R_CAROM, jawR: 0.025 });
+
+const TAU = Math.PI * 2;
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+function makeCanvasTex(w, h, draw) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+
+export class PoolGame {
+  constructor(app) {
+    this.app = app; // { renderer, audio, onHud, onBanner, onGameOver, getUI }
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(44, 4 / 3, 0.05, 60);
+    this.clock = 0;
+    this.state = 'idle';
+    this.mode = null;
+    this.balls = [];        // {id, mesh, placed...}
+    this.templates = null;  // ball GLB templates
+    this.caromTemplates = null;
+    this.aim = 0;           // radians in xz plane: dir = (cos, sin) → (x, z)
+    this.power = 0.5;
+    this.spin = { side: 0, vert: 0 };
+    this.cameraMode = '3d'; // '3d' | 'top'
+    this.orbit = { az: 0, el: 0.62, dist: 2.9, dragging: false };
+    this.camView = { pos: new THREE.Vector3(), tgt: new THREE.Vector3() };
+    this.pointers = new Map();
+    this.guideGroup = new THREE.Group();
+    this.sinking = [];
+    this.aiTimer = 0; this.aiPending = false;
+    this.powerHeld = false; this.powerHoldT = 0;
+    this.cueAnim = null;
+    this.ready = false;
+    this._bound = false;
+  }
+
+  async init() {
+    const R = this.app.renderer;
+    this.scene.environment = this.app.envMap;
+    this.scene.background = this.app.envMap;
+    this.scene.backgroundBlurriness = 0.0;
+    this.scene.environmentIntensity = 0.72;
+    // ---- load GLBs in parallel
+    const loader = new GLTFLoader();
+    const load = (u) => new Promise((res, rej) => loader.load(u, res, undefined, rej));
+    const [table, light, ballsGltf] = await Promise.all([
+      load('assets/models/pool_table.glb'),
+      load('assets/models/pool_table_light.glb'),
+      load('assets/models/billiard_balls.glb'),
+    ]);
+    // ---- pocket table (real GLB, felt plane at y = FELT_Y)
+    this.pocketTableGroup = table.scene;
+    this.pocketTableGroup.traverse((o) => {
+      if (o.isMesh) {
+        o.castShadow = true; o.receiveShadow = true;
+        if (o.material) { o.material.envMapIntensity = 0.9; if (o.material.map) { o.material.alphaTest = 0.5; o.material.transparent = false; o.material.needsUpdate = true; } }
+      }
+    });
+    this.scene.add(this.pocketTableGroup);
+    // pendant lamp (Iristhepie) above the table: long axis along Z
+    this.lamp = light.scene;
+    this.lamp.rotation.y = Math.PI / 2;
+    this.lamp.position.set(0, FELT_Y + 1.47, 0);
+    this.lamp.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; } });
+    this.scene.add(this.lamp);
+    // ---- lights
+    const warm = 0xffe6c0;
+    this.spotLights = [];
+    for (const z of [-0.62, 0, 0.62]) {
+      const sp = new THREE.SpotLight(warm, 15, 4.4, 0.86, 0.6, 1.5);
+      sp.position.set(0.0, FELT_Y + 1.06, z);
+      sp.target.position.set(0, FELT_Y, z);
+      sp.castShadow = z === 0;
+      if (z === 0) { sp.shadow.mapSize.set(1024, 1024); sp.shadow.bias = -0.0008; sp.shadow.camera.near = 0.2; sp.shadow.camera.far = 3.5; }
+      this.scene.add(sp); this.scene.add(sp.target);
+      this.spotLights.push(sp);
+    }
+    const hemi = new THREE.HemisphereLight(0xfff2dd, 0x2a2018, 0.42);
+    this.scene.add(hemi);
+    // ---- ball templates from billiard_balls.glb (named 1..15)
+    this.templates = {};
+    ballsGltf.scene.updateMatrixWorld(true);
+    ballsGltf.scene.traverse((o) => {
+      if (!o.isMesh) return;
+      const m = /^(\d+)_Material/.exec(o.name || '');
+      if (!m) return;
+      const id = parseInt(m[1], 10);
+      const g = o.geometry.clone();
+      g.computeBoundingBox();
+      const bb = g.boundingBox; const c = bb.getCenter(new THREE.Vector3());
+      const size = bb.getSize(new THREE.Vector3());
+      g.translate(-c.x, -c.y, -c.z);
+      const radius = Math.max(size.x, size.y, size.z) / 2;
+      g.computeBoundingSphere();
+      const mat = o.material.clone();
+      mat.envMapIntensity = 1.0; mat.roughness = 0.22; mat.metalness = 0.0;
+      if ('clearcoat' in mat) { mat.clearcoat = 1.0; mat.clearcoatRoughness = 0.06; }
+      this.templates[id] = { geometry: g, material: mat, radius };
+    });
+    // ---- procedural balls (cue ball + carom balls)
+    this.cueBallTex = makeCanvasTex(512, 256, (ctx, w, h) => {
+      ctx.fillStyle = '#f6f2e8'; ctx.fillRect(0, 0, w, h);
+      const dots = [[0.16, 0.5], [0.38, 0.34], [0.38, 0.66], [0.62, 0.5], [0.84, 0.34], [0.84, 0.66]];
+      ctx.fillStyle = '#c9261c';
+      for (const [u, v] of dots) { ctx.beginPath(); ctx.arc(u * w, v * h, 9, 0, TAU); ctx.fill(); }
+    });
+    this.plainTex = {};
+    for (const [k, col] of [['white', '#f7f3e6'], ['yellow', '#f2c81f'], ['red', '#c9251b']]) {
+      this.plainTex[k] = makeCanvasTex(64, 64, (ctx, w, h) => {
+        const g = ctx.createRadialGradient(w * 0.4, h * 0.4, 2, w * 0.5, h * 0.5, w * 0.7);
+        g.addColorStop(0, '#ffffff'); g.addColorStop(0.35, col); g.addColorStop(1, col);
+        ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+      });
+    }
+    // ---- carom table (procedural, textured with CC0 felt & wood)
+    this.caromGroup = this._buildCaromTable();
+    this.scene.add(this.caromGroup);
+    // ---- cue stick
+    this.cue = this._buildCue();
+    this.scene.add(this.cue);
+    // ---- guides
+    this._buildGuides();
+    this.scene.add(this.guideGroup);
+    // ---- ball sprite pool
+    this.ballRoot = new THREE.Group(); this.scene.add(this.ballRoot);
+    this.ready = true;
+  }
+
+  _buildCaromTable() {
+    const g = new THREE.Group();
+    const tex = this.app.textures;
+    const T = CAROM_TABLE;
+    const W = 2 * T.hx, L = 2 * T.hz;
+    const feltMap = tex.felt.clone(); feltMap.needsUpdate = true; feltMap.wrapS = feltMap.wrapT = THREE.RepeatWrapping; feltMap.repeat.set(5, 10);
+    const feltN = tex.feltN.clone(); feltN.needsUpdate = true; feltN.wrapS = feltN.wrapT = THREE.RepeatWrapping; feltN.repeat.set(5, 10);
+    const feltMat = new THREE.MeshStandardMaterial({ map: feltMap, normalMap: feltN, color: 0x2f6ea8, roughness: 0.92, metalness: 0.0, normalScale: new THREE.Vector2(0.5, 0.5) });
+    const cushionMat = new THREE.MeshStandardMaterial({ map: feltMap, normalMap: feltN, color: 0x2a6396, roughness: 0.9 });
+    const woodMap = tex.wood.clone(); woodMap.needsUpdate = true; woodMap.wrapS = woodMap.wrapT = THREE.RepeatWrapping; woodMap.repeat.set(2, 2);
+    const woodN = tex.woodN.clone(); woodN.needsUpdate = true; woodN.wrapS = woodN.wrapT = THREE.RepeatWrapping; woodN.repeat.set(2, 2);
+    const woodMat = new THREE.MeshStandardMaterial({ map: woodMap, normalMap: woodN, color: 0x7a4a26, roughness: 0.42, metalness: 0.05 });
+    const darkWood = new THREE.MeshStandardMaterial({ map: woodMap, normalMap: woodN, color: 0x4a2a14, roughness: 0.5 });
+    const add = (geo, mat, x, y, z, cast = true) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = cast; m.receiveShadow = true; g.add(m); return m; };
+    // bed
+    add(new THREE.BoxGeometry(W + 0.1, 0.04, L + 0.1), feltMat, 0, -0.02, 0, false);
+    // cushions: 6 pieces, inner faces at ±hx / ±hz, 4.5 cm high
+    const ch = 0.045, cw = 0.05;
+    for (const sx of [-1, 1]) {
+      add(new THREE.BoxGeometry(cw, ch, L), cushionMat, sx * (T.hx + cw / 2), ch / 2, 0);
+    }
+    for (const sz of [-1, 1]) {
+      add(new THREE.BoxGeometry(W, ch, cw), cushionMat, 0, ch / 2, sz * (T.hz + cw / 2));
+    }
+    // wooden rail frame (top)
+    const railW = 0.17, railH = 0.085, railTop = 0.035;
+    for (const sx of [-1, 1]) add(new THREE.BoxGeometry(railW, railH, L + (railW + cw) * 2), woodMat, sx * (T.hx + cw + railW / 2), railTop + railH / 2 - 0.01, 0);
+    for (const sz of [-1, 1]) add(new THREE.BoxGeometry(W + cw * 2, railH, railW), woodMat, 0, railTop + railH / 2 - 0.01, sz * (T.hz + cw + railW / 2));
+    // apron / body
+    add(new THREE.BoxGeometry(W + (cw + railW) * 2, 0.2, L + (cw + railW) * 2), darkWood, 0, -0.13, 0);
+    // legs
+    const legH = 0.62;
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      add(new THREE.BoxGeometry(0.16, legH, 0.16), darkWood, sx * (T.hx - 0.08), -0.23 - legH / 2, sz * (T.hz - 0.12));
+    }
+    add(new THREE.BoxGeometry(W - 0.1, 0.08, L - 0.1), darkWood, 0, -0.26, 0);
+    // sights (diamond inlays) on the rails
+    const sightMat = new THREE.MeshStandardMaterial({ color: 0xf3ead2, roughness: 0.4 });
+    const sight = new THREE.BoxGeometry(0.018, 0.004, 0.018);
+    for (let k = -3; k <= 3; k++) {
+      if (k === 0) continue;
+      const z = k * (T.hz / 4);
+      for (const sx of [-1, 1]) add(sight.clone(), sightMat, sx * (T.hx + cw + railW / 2), railTop + railH - 0.008, z, false);
+    }
+    for (let k = -2; k <= 2; k++) {
+      if (k === 0) continue;
+      const x = k * (T.hx / 3);
+      for (const sz of [-1, 1]) add(sight.clone(), sightMat, x, railTop + railH - 0.008, sz * (T.hz + cw + railW / 2), false);
+    }
+    g.position.y = FELT_Y;
+    return g;
+  }
+
+  _buildCue() {
+    const g = new THREE.Group();
+    const tex = this.app.textures;
+    const map = tex.wood.clone(); map.needsUpdate = true; map.wrapS = map.wrapT = THREE.RepeatWrapping; map.repeat.set(1, 3);
+    const woodM = new THREE.MeshStandardMaterial({ map, color: 0xc89a5b, roughness: 0.32, metalness: 0.05 });
+    const darkM = new THREE.MeshStandardMaterial({ map, color: 0x3b2414, roughness: 0.35 });
+    const tipM = new THREE.MeshStandardMaterial({ color: 0x2a4f8a, roughness: 0.8 });
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.0072, 0.014, 1.45, 20), woodM);
+    shaft.rotation.x = Math.PI / 2; shaft.position.z = -0.725;
+    const butt = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.0165, 0.42, 20), darkM);
+    butt.rotation.x = Math.PI / 2; butt.position.z = -1.66;
+    const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.0062, 0.0072, 0.02, 16), tipM);
+    tip.rotation.x = Math.PI / 2; tip.position.z = -0.008;
+    shaft.castShadow = butt.castShadow = tip.castShadow = true;
+    g.add(shaft, butt, tip);
+    g.userData.len = 1.45;
+    return g;
+  }
+
+  _buildGuides() {
+    const mkLine = (color, opacity = 0.9) => {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3 * 64), 3));
+      const mat = new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthTest: false });
+      const l = new THREE.Line(geo, mat); l.frustumCulled = false; l.renderOrder = 5; return l;
+    };
+    this.guideCue = mkLine(0xffffff, 0.85);
+    this.guideObj = mkLine(0xffe066, 0.95);
+    this.guideCueAfter = mkLine(0x7fd1ff, 0.75);
+    this.ghost = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.22, depthWrite: false }));
+    this.ghost.renderOrder = 4;
+    this.aimDot = new THREE.Mesh(new THREE.SphereGeometry(0.012, 12, 8), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    this.guideGroup.add(this.guideCue, this.guideObj, this.guideCueAfter, this.ghost, this.aimDot);
+  }
+
+  /* -------------------- game lifecycle -------------------- */
+  start(mode, opts = {}) {
+    this.mode = mode;
+    this.kind = POOL_MODES[mode].kind;
+    this.table = this.kind === 'carom' ? CAROM_TABLE : POCKET_TABLE;
+    this.r = this.table.r;
+    this.rules = new PoolRules(mode, opts);
+    this.physics = new PoolPhysics(this.table);
+    this.rules.setup(this.physics, this.table);
+    this.pocketTableGroup.visible = this.kind === 'pocket';
+    this._updateLampVisibility();
+    this.caromGroup.visible = this.kind === 'carom';
+    // ball meshes
+    this._clearBallMeshes();
+    this.balls = [];
+    for (const b of this.physics.balls) this._spawnBallMesh(b);
+    // state
+    this.state = 'aim';
+    this.aim = -Math.PI / 2; // toward -z (down the length of both tables)
+    this.power = 0.55;
+    this.spin = { side: 0, vert: 0 };
+    this.orbit.az = 0; this.orbit.el = 0.7; this.orbit.dist = this.kind === 'carom' ? 3.2 : 2.75;
+    this.sinking = [];
+    this.aiPending = false; this.aiTimer = 0;
+    this.cueAnim = null;
+    this.ballInHand = false;
+    this.aimDirty = true;
+    this.guide = null;
+    this.state = 'aim';
+    this.audioAmbience && this.audioAmbience();
+    this._resetCameraBehindCue(true);
+    this._syncHud();
+    this.app.audio.chalk && this.app.audio.chalk();
+    if (this.rules.isAI()) this._scheduleAI();
+  }
+
+  stop() {
+    this._clearBallMeshes();
+    if (this.app.audio.stopLoop) this.app.audio.stopLoop('poolAmb');
+  }
+
+  _clearBallMeshes() {
+    for (const bm of this.balls) if (bm.mesh) this.ballRoot.remove(bm.mesh);
+    for (const s of this.sinking) if (s.mesh) this.ballRoot.remove(s.mesh);
+    this.balls = []; this.sinking = [];
+  }
+
+  _ballMeshFor(b) {
+    // returns {mesh, geometryRadius?}
+    let mesh;
+    if (this.kind === 'carom') {
+      const geo = new THREE.SphereGeometry(R_CAROM, 48, 32);
+      const texKey = b.id === 0 ? 'white' : b.id === 1 ? 'yellow' : 'red';
+      const mat = new THREE.MeshPhysicalMaterial({ map: this.plainTex[texKey], roughness: 0.12, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.04 });
+      mesh = new THREE.Mesh(geo, mat);
+    } else if (b.id === 0) {
+      const geo = new THREE.SphereGeometry(R_POOL, 48, 32);
+      const mat = new THREE.MeshPhysicalMaterial({ map: this.cueBallTex, roughness: 0.14, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.05 });
+      mesh = new THREE.Mesh(geo, mat);
+    } else {
+      const tpl = this.templates[b.id];
+      mesh = new THREE.Mesh(tpl.geometry, tpl.material);
+      const s = R_POOL / tpl.radius;
+      mesh.scale.setScalar(s);
+    }
+    mesh.castShadow = true; mesh.receiveShadow = true;
+    return mesh;
+  }
+
+  _spawnBallMesh(b) {
+    const mesh = this._ballMeshFor(b);
+    mesh.position.set(b.x, FELT_Y + this.r, b.z);
+    // random initial orientation so numbers are not all aligned
+    if (b.id !== 0) mesh.quaternion.setFromEuler(new THREE.Euler(Math.random() * TAU, Math.random() * TAU, Math.random() * TAU));
+    this.ballRoot.add(mesh);
+    this.balls.push({ id: b.id, mesh, sunk: false });
+  }
+
+  _resetCameraBehindCue(instant = false) {
+    // camera azimuth = opposite of aim direction (behind the cue ball)
+    const cue = this.physics.getBall(this.rules.activeCueId());
+    if (!cue) return;
+    const targetPos = new THREE.Vector3(cue.x, FELT_Y + 0.16, cue.z);
+    const back = 1.05;
+    const dirX = Math.cos(this.aim), dirZ = Math.sin(this.aim);
+    const want = new THREE.Vector3(cue.x - dirX * back, FELT_Y + 0.62, cue.z - dirZ * back);
+    if (instant) { this.camView.pos.copy(want); this.camView.tgt.copy(targetPos); }
+    this.camGoal = { pos: want, tgt: targetPos };
+  }
+
+  /* -------------------- aim guide prediction -------------------- */
+  _computeGuide() {
+    const cueId = this.rules.activeCueId();
+    const cue = this.physics.getBall(cueId);
+    if (!cue || !cue.active) { this.guide = null; return; }
+    const sim = new PoolPhysics(this.table);
+    sim.balls = this.physics.snapshot();
+    const speed = 1.2 + this.power * 6.5;
+    const dx = Math.cos(this.aim), dz = Math.sin(this.aim);
+    sim.strike(cueId, dx, dz, speed, this.spin.side, 0.42 + this.spin.vert * 0.85);
+    const ev = { hits: [], cushions: [], pockets: [], ballsHit: [] };
+    const pts = [[cue.x, cue.z]];
+    const dt = 1 / 240;
+    let t = 0, stages = 0, objInfo = null, cushionInfo = null;
+    let prevCuePos = [cue.x, cue.z];
+    let afterHitPt = null;
+    const cueAfter = [];
+    let objLine = null;
+    let lastT = -1;
+    let firstBallHit = false;
+    const maxStages = 3;
+    for (let i = 0; i < 240 * 1.6; i++) {
+      sim.step(dt, ev); t += dt;
+      const c = sim.getBall(cueId);
+      if (stages === 0) {
+        pts.push([c.x, c.z]);
+      } else if (stages === 1 && cueAfter.length < 30) {
+        cueAfter.push([c.x, c.z]);
+      }
+      let event = false;
+      if (ev.hits.length && stages === 0) {
+        event = true; stages = 1;
+        const h = ev.hits[0]; const otherId = h.a === cueId ? h.b : h.a;
+        firstBallHit = true;
+        objInfo = { id: otherId, x: h.x, z: h.z, ghostX: c.x, ghostZ: c.z };
+        afterHitPt = [c.x, c.z];
+        // object ball prediction: simulate its path only
+        const o = sim.getBall(otherId);
+        const odx = o.vx, odz = o.vz; const ol = Math.hypot(odx, odz) || 1;
+        objLine = { x0: o.x, z0: o.z, dx: odx / ol, dz: odz / ol };
+        // continue sim for cue deflect / object path limited
+      } else if (ev.cushions.length && stages === 0) {
+        event = true; stages = 1;
+        cushionInfo = { nx: ev.cushions[0].nx, nz: ev.cushions[0].nz, x: c.x, z: c.z };
+      }
+      if (stages >= 1) {
+        // after first event: collect up to 0.45 s of cue deflection path then stop
+        if (t - lastT > 0.45 && lastT > 0) break;
+        if (lastT < 0) lastT = t;
+      }
+      if (!sim.moving()) break;
+    }
+    if (!firstBallHit && cushionInfo && cueAfter.length === 0) {
+      // direct cushion: the rest of pts is the bounce path (already appended to pts while stages==0 only)
+      // re-run: use pts as straight part + append current cue pos segment
+      const c = sim.getBall(cueId);
+      pts.push([c.x, c.z]);
+    }
+    this.guide = { pts, cueAfter, objInfo, objLine, cushionInfo };
+  }
+
+  _updateGuideMeshes() {
+    const g = this.guide;
+    const showGuides = this.state === 'aim' && !this.rules.isAI() && !this.ballInHand;
+    this.guideGroup.visible = showGuides && !!g;
+    if (!showGuides || !g) return;
+    const y = FELT_Y + 0.004;
+    const setLine = (line, arr) => {
+      const pos = line.geometry.attributes.position;
+      const n = Math.min(arr.length, 64);
+      for (let i = 0; i < n; i++) pos.setXYZ(i, arr[i][0], y, arr[i][1]);
+      pos.needsUpdate = true; line.geometry.setDrawRange(0, n);
+    };
+    setLine(this.guideCue, g.pts);
+    const cueAfter = g.cueAfter.length ? g.cueAfter : [];
+    setLine(this.guideCueAfter, cueAfter);
+    if (g.objLine) {
+      const L = 0.55;
+      setLine(this.guideObj, [[g.objLine.x0, g.objLine.z0], [g.objLine.x0 + g.objLine.dx * L, g.objLine.z0 + g.objLine.dz * L]]);
+      this.guideObj.visible = true;
+    } else this.guideObj.visible = false;
+    if (g.objInfo) {
+      const gr = R_POOL * 2 * (this.r / R_POOL);
+      this.ghost.visible = true;
+      this.ghost.position.set(g.objInfo.ghostX, FELT_Y + this.r, g.objInfo.ghostZ);
+      this.ghost.scale.setScalar(this.r * 1.0);
+    } else if (g.cushionInfo) {
+      this.ghost.visible = true;
+      this.ghost.position.set(g.cushionInfo.x, FELT_Y + this.r, g.cushionInfo.z);
+      this.ghost.scale.setScalar(this.r * 1.0);
+    } else this.ghost.visible = false;
+  }
+
+  /* -------------------- HUD sync -------------------- */
+  _syncHud() {
+    const h = this.rules.hud();
+    this.app.onHud({
+      mode: this.mode, modeName: POOL_MODES[this.mode].name,
+      players: h.players, scores: h.scores, turn: h.turn, turnName: h.turnName, extra: h.extra,
+      power: this.power, spin: this.spin, state: this.state, isAI: this.rules.isAI(), ballInHand: this.ballInHand,
+      cameraMode: this.cameraMode,
+    });
+  }
+
+  /* -------------------- input from DOM buttons -------------------- */
+  setPower(v) { this.power = clamp(v, 0.05, 1); this.aimDirty = true; this._syncHud(); }
+  setSpin(side, vert) { this.spin.side = clamp(side, -0.5, 0.5); this.spin.vert = clamp(vert, -0.5, 0.5); this.aimDirty = true; this._syncHud(); }
+  toggleCamera() { this.cameraMode = this.cameraMode === '3d' ? 'top' : '3d'; this.aimDirty = true; this._updateLampVisibility(); this._syncHud(); }
+  _updateLampVisibility() { if (this.lamp) this.lamp.visible = this.kind === 'pocket' && this.cameraMode !== 'top'; }
+  beginCharge() { if (this.state !== 'aim' || this.rules.isAI() || this.ballInHand) return; this.powerHeld = true; this.powerHoldT = 0; this.powerAtDown = this.power; }
+  endCharge() {
+    if (!this.powerHeld) return; this.powerHeld = false;
+    if (this.state !== 'aim' || this.rules.isAI() || this.ballInHand) return;
+    if (this.powerHoldT < 0.09) this.power = 0.5; // quick tap
+    this.power = clamp(this.power, 0.08, 1);
+    this.shoot();
+  }
+
+  shoot() {
+    if (this.state !== 'aim' || this.ballInHand) return;
+    const cueId = this.rules.activeCueId();
+    const cue = this.physics.getBall(cueId);
+    if (!cue || !cue.active) return;
+    this.state = 'striking';
+    this.rules.beginShot();
+    const speed = 0.85 + this.power * 7.65;
+    const dx = Math.cos(this.aim), dz = Math.sin(this.aim);
+    const vert = 0.42 + this.spin.vert * 0.85;
+    this.cueAnim = { t: 0, power: this.power, fired: false, speed, dx, dz, vert, side: this.spin.side, cueId };
+    this.aimDirty = true;
+    this._syncHud();
+    // sound: cue tip strike
+    const a = this.app.audio;
+    if (this.mode !== 'carom') a.play(this.power > 0.86 ? 'pool_break' : 'pool_cue', { volume: 0.45 + this.power * 0.55, rate: 0.94 + this.power * 0.12 });
+    else a.play('pool_cue', { volume: 0.5 + this.power * 0.5, rate: 0.95 + this.power * 0.1 });
+  }
+
+  _scheduleAI() {
+    this.aiPending = true;
+    this.aiTimer = 0.75 + Math.random() * 0.5;
+    this.app.onHud && this.app.onBanner('🤖 AI 생각 중...', 0.9);
+  }
+
+  _doAIShoot() {
+    this.aiPending = false;
+    const shot = chooseAIShot(this.rules, this.physics, this.table);
+    this.aim = shot.angle;
+    this.power = clamp((shot.power - 0.85) / 7.65, 0.12, 1);
+    const side = shot.side ?? 0; const vert = (shot.vert ?? 0.42);
+    this.spin.side = side; this.spin.vert = clamp((vert - 0.42) / 0.85, -0.5, 0.5);
+    this.aimDirty = true;
+    this.cueAnim = { t: 0, power: this.power, fired: false, speed: 0.85 + this.power * 7.65, dx: Math.cos(this.aim), dz: Math.sin(this.aim), vert, side, cueId: this.rules.activeCueId() };
+    this.state = 'striking';
+    this.rules.beginShot();
+    this.app.audio.play(this.power > 0.86 ? 'pool_break' : 'pool_cue', { volume: 0.45 + this.power * 0.55 });
+    this._syncHud();
+  }
+
+  /* -------------------- pointer input -------------------- */
+  attachInput(el) {
+    if (this._bound) return;
+    this._bound = true;
+    el.addEventListener('pointerdown', (e) => {
+      el.setPointerCapture && el.setPointerCapture(e.pointerId);
+      const p = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), button: e.button };
+      this.pointers.set(e.pointerId, p);
+      if (this.pointers.size >= 2 || e.button === 2) { this.orbit.dragging = true; this.orbitPrev = { x: e.clientX, y: e.clientY }; }
+    });
+    el.addEventListener('pointermove', (e) => {
+      const p = this.pointers.get(e.pointerId); if (!p) return;
+      const dx = e.clientX - p.x, dy = e.clientY - p.y;
+      p.x = e.clientX; p.y = e.clientY;
+      if (this.orbit.dragging) {
+        // orbit camera (2-finger or right mouse)
+        this.orbitAzUser = (this.orbitAzUser ?? 0) + dx * 0.006;
+        this.orbitElUser = clamp((this.orbitElUser ?? 0) + dy * 0.004, -0.45, 0.55);
+        return;
+      }
+      if (this.state === 'aim' && !this.rules.isAI() && !this.ballInHand) {
+        // drag on canvas = fine aim
+        this.aim += dx * 0.0028 * (this.cameraMode === 'top' && el.clientWidth > el.clientHeight ? 1 : 1);
+        // clamp vertical drag use: small dy also fine tunes? ignore
+        this.aimDirty = true;
+        p.moved = (p.moved ?? 0) + Math.abs(dx) + Math.abs(dy);
+      }
+    });
+    const up = (e) => {
+      const p = this.pointers.get(e.pointerId);
+      this.pointers.delete(e.pointerId);
+      if (this.pointers.size < 2) this.orbit.dragging = false;
+      if (!p) return;
+      const dt = performance.now() - p.t;
+      const moved = p.moved ?? Math.hypot(e.clientX - p.sx, e.clientY - p.sy);
+      if (moved < 8 && dt < 350) this._handleTap(e.clientX, e.clientY, el);
+    };
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  _handleTap(cx, cy, el) {
+    if (this.rules.isAI() || this.state === 'rolling' || this.state === 'striking') return;
+    const rect = el.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((cx - rect.left) / rect.width) * 2 - 1, -((cy - rect.top) / rect.height) * 2 + 1);
+    const ray = new THREE.Raycaster(); ray.setFromCamera(ndc, this.camera);
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -FELT_Y);
+    const pt = new THREE.Vector3();
+    if (!ray.ray.intersectPlane(plane, pt)) return;
+    const cueId = this.rules.activeCueId();
+    const cue = this.physics.getBall(cueId);
+    if (this.ballInHand) {
+      if (this._validCueSpot(pt.x, pt.z, cueId)) {
+        this.physics.place(cueId, pt.x, pt.z);
+        const bm = this.balls.find((b) => b.id === cueId);
+        if (bm) { bm.mesh.visible = true; bm.mesh.position.set(pt.x, FELT_Y + this.r, pt.z); }
+        this.ballInHand = false; this.rules.ballInHand = false;
+        this.state = 'aim'; this.aimDirty = true; this._resetCameraBehindCue(false); this._syncHud();
+        this.app.audio.play('pool_chalk', { volume: 0.4 });
+      }
+      return;
+    }
+    if (this.state === 'aim' && cue && cue.active) {
+      const dx = pt.x - cue.x, dz = pt.z - cue.z;
+      if (Math.hypot(dx, dz) > 0.04) { this.aim = Math.atan2(dz, dx); this.aimDirty = true; if (this.cameraMode === '3d') this._resetCameraBehindCue(false); }
+    }
+  }
+
+  _validCueSpot(x, z, cueId) {
+    const T = this.table; const r = this.r;
+    if (Math.abs(x) > T.hx - r - 0.005 || Math.abs(z) > T.hz - r - 0.005) return false;
+    for (const p of T.pockets) if (Math.hypot(x - p.x, z - p.z) < p.R + r) return false;
+    for (const b of this.physics.balls) {
+      if (!b.active || b.id === cueId) continue;
+      if (Math.hypot(x - b.x, z - b.z) < 2 * r + 0.004) return false;
+    }
+    return true;
+  }
+
+  /* -------------------- per-frame update -------------------- */
+  update(dt) {
+    if (!this.ready || this.state === 'idle') return;
+    dt = Math.min(dt, 0.05);
+    this.clock += dt;
+    // power charging (hold)
+    if (this.powerHeld && this.state === 'aim') {
+      this.powerHoldT += dt;
+      this.power = clamp(0.06 + this.powerHoldT / 1.25, 0.06, 1);
+      this.app.onHud && this.app.onHud({ power: this.power, charging: true });
+    }
+    // AI scheduling
+    if (this.aiPending) {
+      this.aiTimer -= dt;
+      if (this.aiTimer <= 0 && this.state === 'aim' && !this.ballInHand) this._doAIShoot();
+    }
+    // cue strike animation
+    if (this.state === 'striking' && this.cueAnim) {
+      const ca = this.cueAnim; ca.t += dt;
+      const pullT = 0.28, thrustT = 0.07;
+      if (ca.t < pullT) ca.pull = (ca.t / pullT) * (0.12 + 0.30 * ca.power);
+      else if (ca.t < pullT + thrustT) ca.pull = (0.12 + 0.30 * ca.power) * (1 - (ca.t - pullT) / thrustT);
+      else {
+        ca.pull = 0;
+        if (!ca.fired) {
+          ca.fired = true;
+          this.physics.strike(ca.cueId, ca.dx, ca.dz, ca.speed, ca.side, ca.vert);
+          this.state = 'rolling';
+          this._syncHud();
+        }
+      }
+    }
+    // physics while rolling
+    if (this.state === 'rolling') {
+      const ev = this._ev || (this._ev = { hits: [], cushions: [], pockets: [], ballsHit: [] });
+      this.physics.step(dt, ev);
+      this.rules.ingest(ev);
+      this._playPoolSounds(ev);
+      if (!this.physics.moving()) this._finishShot();
+    }
+    // sinking animations
+    for (let i = this.sinking.length - 1; i >= 0; i--) {
+      const s = this.sinking[i]; s.t += dt;
+      s.mesh.position.y -= dt * 0.9;
+      s.mesh.position.x += (s.tx - s.mesh.position.x) * Math.min(1, dt * 6);
+      s.mesh.position.z += (s.tz - s.mesh.position.z) * Math.min(1, dt * 6);
+      s.mesh.rotation.x += dt * 4;
+      if (s.t > 0.55) { s.mesh.visible = false; this.sinking.splice(i, 1); }
+    }
+    // sync meshes with physics
+    for (const bm of this.balls) {
+      const b = this.physics.getBall(bm.id);
+      if (!b) continue;
+      const m = bm.mesh;
+      if (!b.active) {
+        if (!bm.sunk) {
+          bm.sunk = true;
+          const pk = this.table.pockets[b.pocketIndex];
+          if (pk) { this.sinking.push({ mesh: m, t: 0, tx: pk.x, tz: pk.z }); }
+          else m.visible = false;
+        }
+        continue;
+      }
+      bm.sunk = false;
+      m.visible = true;
+      m.position.set(b.x, FELT_Y + this.r, b.z);
+      const w = Math.hypot(b.wx, b.wy, b.wz);
+      if (w > 1e-4) {
+        const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(b.wx / w, b.wy / w, b.wz / w), w * dt);
+        m.quaternion.premultiply(q);
+      }
+    }
+    // aim guide
+    if (this.aimDirty && this.state === 'aim' && !this.rules.isAI() && !this.ballInHand) {
+      this.aimDirty = false;
+      this._computeGuide();
+    }
+    this._updateGuideMeshes();
+    this._updateCueMesh(dt);
+    this._updateCamera(dt);
+  }
+
+  _playPoolSounds(ev) {
+    const a = this.app.audio; if (!a) return;
+    let n = 0;
+    for (const h of ev.hits) {
+      if (n++ > 4) break;
+      const sp = h.speed;
+      const name = sp > 2.6 ? 'pool_clack_strong' : sp > 0.9 ? 'pool_clack_med' : 'pool_clack_weak';
+      a.play(name, { volume: clamp(0.25 + sp / 6, 0.2, 1), rate: clamp(0.9 + Math.random() * 0.18 + sp * 0.02, 0.85, 1.25) });
+    }
+    for (const c of ev.cushions) {
+      if (n++ > 7) break;
+      if (c.speed < 0.12) continue;
+      a.play('pool_cushion', { volume: clamp(0.2 + c.speed / 4.5, 0.15, 0.85), rate: clamp(0.92 + Math.random() * 0.16, 0.85, 1.15) });
+    }
+    for (const p of ev.pockets) {
+      a.play('pool_pocket', { volume: 0.8, rate: 0.95 + Math.random() * 0.1 });
+    }
+  }
+
+  _finishShot() {
+    const out = this.rules.endShot(this.physics, this.table);
+    this.strikeReturn = out;
+    // ball in hand / cue respawn
+    const cueId = this.rules.activeCueId();
+    const cue = this.physics.getBall(cueId);
+    if (out.cueRespawn) {
+      const bm = this.balls.find((b) => b.id === cueId);
+      this.physics.place(cueId, 0, this.table.hz * 0.56);
+      if (bm) { bm.mesh.visible = true; }
+    }
+    if (out.ballInHand || out.cueRespawn) {
+      this.ballInHand = true;
+      this.rules.ballInHand = true;
+      if (this.rules.isAI() || this.rules.mode === 'practice') {
+        // AI / practice auto placement
+        this._autoPlaceCue();
+        this.ballInHand = false; this.rules.ballInHand = false;
+      } else {
+        this.app.onBanner('🎯 큐볼을 놓을 위치를 탭하세요', 2.0);
+      }
+    }
+    if (out.message) this.app.onBanner(out.message, out.gameOver ? 0 : 2.2);
+    this.state = 'aim';
+    this.cueAnim = null;
+    this.aimDirty = true;
+    this._resetCameraBehindCue(false);
+    this._syncHud();
+    if (out.gameOver) {
+      this.state = 'over';
+      this.app.onGameOver && this.app.onGameOver({ winner: out.winner, message: out.message, mode: this.mode });
+      return;
+    }
+    if (this.rules.isAI()) this._scheduleAI();
+  }
+
+  _autoPlaceCue() {
+    const cueId = this.rules.activeCueId();
+    const T = this.table; const r = this.r;
+    const z0 = T.hz * 0.56;
+    for (let ring = 0; ring < 6; ring++) {
+      const rr = ring * 0.09;
+      for (let a = 0; a < 12; a++) {
+        const ang = (a / 12) * TAU;
+        const x = Math.cos(ang) * rr, z = z0 - 0.25 + Math.sin(ang) * rr;
+        if (this._validCueSpot(x, z, cueId)) {
+          this.physics.place(cueId, x, z);
+          const bm = this.balls.find((b) => b.id === cueId);
+          if (bm) bm.mesh.visible = true;
+          return;
+        }
+      }
+    }
+    this.physics.place(cueId, 0, z0);
+  }
+
+  _updateCueMesh(dt) {
+    const cueId = this.rules.activeCueId();
+    const cue = this.physics.getBall(cueId);
+    const show = cue && cue.active && (this.state === 'aim' || this.state === 'striking') && !this.ballInHand && !(this.state === 'aim' && this.rules.isAI() && this.aiPending);
+    this.cue.visible = !!show;
+    if (!show) return;
+    const dx = Math.cos(this.aim), dz = Math.sin(this.aim);
+    let pull = 0.02 + (this.power - 0.5) * 0.07;
+    if (this.cueAnim) pull = this.cueAnim.pull ?? 0;
+    else if (this.powerHeld) pull = (this.power - 0.5) * 0.09 + 0.03;
+    // tip is at local z=0; cue extends toward -z. We want cue pointing along aim direction toward ball.
+    const g = this.cue;
+    g.position.set(cue.x - dx * (this.r + 0.02 + pull), FELT_Y + this.r + 0.016 + (this.cueAnim ? 0 : 0), cue.z - dz * (this.r + 0.02 + pull));
+    g.rotation.set(0, Math.atan2(dx, dz) + Math.PI, 0);
+    g.rotation.x = 0;
+    // slight downward tilt toward ball center
+    const elev = 0.035;
+    g.rotateX(-elev);
+  }
+
+  _updateCamera(dt) {
+    const cam = this.camera;
+    const T = this.table;
+    if (this.cameraMode === 'top') {
+      const w = this.app.width, h = this.app.height;
+      const landscape = w >= h;
+      const halfLen = T.hz + 0.28, halfWid = T.hx + 0.35;
+      const fovV = (this.baseFov || 44) * Math.PI / 180;
+      const aspect = w / h;
+      // fit along screen-y (vertical view extent) & screen-x
+      const fitH = (landscape ? halfWid : halfLen) / Math.tan(fovV / 2) + 0.15;
+      const fitW = (landscape ? halfLen : halfWid) / (Math.tan(fovV / 2) * aspect) + 0.15;
+      const height = Math.max(fitH, fitW, 1.2);
+      if (cam.fov !== this.baseFov) { cam.fov = this.baseFov; cam.updateProjectionMatrix(); }
+      cam.position.set(0, FELT_Y + height, 0.0001);
+      if (landscape) cam.up.set(-1, 0, 0); else cam.up.set(0, 0, -1);
+      cam.lookAt(0, FELT_Y, 0);
+      cam.up.set(0, 1, 0); // reset after lookAt for next perspective mode
+      return;
+    }
+    cam.up.set(0, 1, 0);
+    if (Math.abs(cam.fov - this.baseFov) > 0.01) { cam.fov = this.baseFov; cam.updateProjectionMatrix(); }
+    // 3D: behind-cue aim view (default) or overview while rolling, plus user orbit offsets
+    let goalPos, goalTgt;
+    const cue = this.physics.getBall(this.rules.activeCueId()) || this.physics.getBall(0);
+    if (this.state === 'aim' && !this.orbit.dragging && cue && cue.active && !(this.rules.isAI() && this.aiPending)) {
+      const dirX = Math.cos(this.aim), dirZ = Math.sin(this.aim);
+      // azimuth = aim direction + user orbit offset
+      const az = this.aim + (this.orbitAzUser ?? 0);
+      const pf = this.portrait ? 1.32 : 1;
+      const dist = (this.kind === 'carom' ? 1.9 : 1.42) * pf, hgt = (this.kind === 'carom' ? 1.02 : 0.86) * (this.portrait ? 1.12 : 1);
+      goalPos = new THREE.Vector3(cue.x - Math.cos(az) * dist, FELT_Y + hgt, cue.z - Math.sin(az) * dist);
+      goalTgt = new THREE.Vector3(cue.x + dirX * 0.75, FELT_Y + 0.06, cue.z + dirZ * 0.75);
+    } else {
+      const az = (this.aim + Math.PI) + (this.orbitAzUser ?? 0);
+      const el = clamp(0.5 + (this.orbitElUser ?? 0), 0.35, 1.25);
+      const dist = (this.kind === 'carom' ? 3.05 : 2.4) * (this.portrait ? 1.28 : 1);
+      goalPos = new THREE.Vector3(Math.cos(az) * Math.cos(el) * dist, FELT_Y + Math.sin(el) * dist, Math.sin(az) * Math.cos(el) * dist);
+      goalTgt = new THREE.Vector3(0, FELT_Y + 0.05, 0);
+      if (this.orbit.dragging) {
+        goalPos = new THREE.Vector3(Math.cos(az + Math.PI) * Math.cos(el) * dist, FELT_Y + Math.sin(el) * dist + 0.4, Math.sin(az + Math.PI) * Math.cos(el) * dist);
+      }
+    }
+    const k = 1 - Math.exp(-dt * 6.5);
+    this.camView.pos.lerp(goalPos, k);
+    this.camView.tgt.lerp(goalTgt, k);
+    cam.position.copy(this.camView.pos);
+    cam.lookAt(this.camView.tgt);
+  }
+
+  resize(w, h, dpr) {
+    this.camera.aspect = w / h;
+    this.portrait = w < h;
+    this.baseFov = this.portrait ? 66 : 44;
+    if (this.cameraMode !== 'top') this.camera.fov = this.baseFov;
+    this.camera.updateProjectionMatrix();
+  }
+}
