@@ -14,17 +14,17 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
-import { BowlingPhysics, LANE, BALL_R, pinLatheProfile, pinSpots, ballSpeed, BOWL_SPEED, OIL_PATTERNS, oilLane, hookArcX } from './bowling-physics.js?v=1.9';
-import { BowlingRules, SPARE_STAGES, pinX } from './bowling-rules.js?v=1.9';
-import { CRT_SOUNDS, JINGLE_VOL, panFromX, hapticPatternFor } from './audio.js?v=1.9';
-import { BALL_SKINS, findSkin } from './skins.js?v=1.9';
-import { RETRO_POOLS, pickRetroClip, FunnyPicker, RETRO_FADE_SEC } from './funny-anims.js?v=1.9';
-import { bowlingAIShot } from './bowling-ai.js?v=1.9';
+import { BowlingPhysics, LANE, BALL_R, pinLatheProfile, pinSpots, ballSpeed, BOWL_SPEED, OIL_PATTERNS, oilLane, hookArcX } from './bowling-physics.js?v=1.9.5';
+import { BowlingRules, SPARE_STAGES, pinX } from './bowling-rules.js?v=1.9.5';
+import { CRT_SOUNDS, JINGLE_VOL, panFromX, hapticPatternFor } from './audio.js?v=1.9.5';
+import { BALL_SKINS, findSkin } from './skins.js?v=1.9.5';
+import { RETRO_POOLS, pickRetroClip, FunnyPicker, RETRO_FADE_SEC } from './funny-anims.js?v=1.9.5';
+import { bowlingAIShot } from './bowling-ai.js?v=1.9.5';
 import { EffectComposer } from '../vendor/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from '../vendor/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from '../vendor/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from '../vendor/jsm/postprocessing/OutputPass.js';
-import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=1.9';
+import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=1.9.5';
 
 /* ---------------- Bowling Club model layout (assets/models/bowling_club_layout.json) ---------------- */
 const CLUB = {
@@ -62,7 +62,7 @@ const SHOW_DEF = {
 // v1.9 — every outcome plays ONE one-shot retro clip from the exact pool that matches it (js/funny-anims.js ·
 // 34 Brunswick Frameworx MP4s in assets/crt/retro/). loop = false → the clip ends on its held last frame and
 // the monitor fades to black (0.45 s) then back to the score board. setShowMedia(kind, url) still overrides.
-const FUNNY_VER = '?v=1.9';
+const FUNNY_VER = '?v=1.9.5';
 const RETRO_ZOOM_MAX = 6.2;   // monitor zoom hold cap (s) — the clip itself may run a bit longer; tap skips
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));

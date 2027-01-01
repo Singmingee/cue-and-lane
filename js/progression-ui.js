@@ -2,11 +2,11 @@
  * CUE & LANE v1.6 — DOM UI for solo progression: daily reward · battle pass · boss battles ·
  * What's New popup. Pure DOM (no three.js); talks to the account store for persistence.
  */
-import { store } from './account.js?v=1.9';
+import { store } from './account.js?v=1.9.5';
 import {
   DAILY_REWARDS, PASS_MAX_LEVEL, PASS_REWARDS, BOSSES, BOSS_SPORTS, BOSS_MAX_STAGE, TITLES,
   dailyState, passInfo, missionState, bossList, bossNext, titleName,
-} from './progression.js?v=1.9';
+} from './progression.js?v=1.9.5';
 
 const $ = (id) => document.getElementById(id);
 const show = (el) => el && el.classList.remove('hidden');
@@ -36,17 +36,21 @@ export function refreshProgressUI() {
       dEl.classList.toggle('ready', ds.canClaim);
       dEl.querySelector('.feat-sub').textContent = ds.canClaim ? `오늘 보상 ${ds.nextReward} 코인 받기` : `오늘 완료 · ${ds.streak}일 연속`;
       dEl.querySelector('.feat-meta').textContent = ds.canClaim ? `DAY ${ds.nextDay}/7` : `연속 ${ds.streak}일`;
+      // v1.9.5: slim ticket progress bar (4px brass) = days filled in this 7-day cycle
+      const dbar = dEl.querySelector('.feat-bar i'); if (dbar) { const done = ds.claimedToday ? ds.cycle + 1 : (ds.streak ? ds.cycle : 0); dbar.style.width = Math.max(5, Math.round(Math.max(0, Math.min(7, done)) / 7 * 100)) + '%'; }
     }
     const pEl = $(pre + '-feat-pass');
     if (pEl) {
       pEl.querySelector('.feat-sub').textContent = `Lv.${pi.level} · ${fmt(pi.xp)} XP`;
       pEl.querySelector('.feat-meta').textContent = pi.claimable ? `받을 보상 ${pi.claimable}` : (title ? `칭호 · ${title}` : `다음 Lv.${Math.min(PASS_MAX_LEVEL, pi.level + 1)}`);
-      const bar = pEl.querySelector('.feat-bar i'); if (bar) bar.style.width = Math.max(0, Math.min(100, pi.pct)) + '%';
+      const bar = pEl.querySelector('.feat-bar i'); if (bar) bar.style.width = Math.max(5, Math.min(100, pi.pct)) + '%';
+      pEl.classList.toggle('ready', !!pi.claimable);
     }
     const bEl = $(pre + '-feat-boss');
     if (bEl) {
       bEl.querySelector('.feat-sub').textContent = bn ? `다음 보스 · ${bn.name}` : '전 단계 클리어!';
       bEl.querySelector('.feat-meta').textContent = `${cleared}/${BOSS_MAX_STAGE}`;
+      const bbar = bEl.querySelector('.feat-bar i'); if (bbar) bbar.style.width = Math.max(5, Math.round(Math.max(0, Math.min(BOSS_MAX_STAGE, cleared)) / BOSS_MAX_STAGE * 100)) + '%';
     }
   }
   // title chips in lobbies / hub
@@ -140,7 +144,7 @@ function openModal(id) { show($(id)); hooks.audio && hooks.audio.play('ui_click'
 
 /* ------------------------------ What's New (once per version) ------------------------------ */
 export const SEEN_VER_KEY = 'cl_seen_ver';
-export const APP_VERSION = '1.9';
+export const APP_VERSION = '1.9.5';
 export function maybeShowWhatsNew() {
   const m = $('whatsnew-modal'); if (!m) return false;
   let seen = ''; try { seen = localStorage.getItem(SEEN_VER_KEY) || ''; } catch (_) {}

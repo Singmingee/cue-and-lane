@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
   <meta name="theme-color" content="#0c0e11" />
   <title>CUE &amp; LANE — 3D 당구 · 볼링</title>
-  <link rel="stylesheet" href="css/style.css?v=1.9" />
+  <link rel="stylesheet" href="css/style.css?v=1.9.5" />
   <script type="importmap">
   { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/jsm/" } }
   </script>
@@ -30,7 +30,7 @@
     <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4M5 5h12l-2.6 4L17 13H5"/></symbol>
     <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.2" r="3.6"/><path d="M4.6 20c0-3.6 3.3-6 7.4-6s7.4 2.4 7.4 6"/></symbol>
     <symbol id="i-bag" viewBox="0 0 24 24"><path d="M5 8h14l-1.2 12H6.2z"/><path d="M9 8V6.6a3 3 0 016 0V8"/></symbol>
-    <symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><circle cx="12" cy="12" r="4.6"/><path d="M12 4.4v2.2M12 17.4v2.2"/></symbol>
+    <symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><circle cx="12" cy="12" r="6.2" stroke-dasharray="1.2 1.6"/><path d="M12 8.1l1.3 2.6 2.9.4-2.1 2 .5 2.9-2.6-1.4-2.6 1.4.5-2.9-2.1-2 2.9-.4z"/></symbol>
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5.5" y="10.5" width="13" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 017 0v2.5"/></symbol>
     <symbol id="i-ball" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="9.4" cy="9.4" r="2.6"/><path d="M12.5 10.5h.01M9 13.4h.01"/></symbol>
     <symbol id="i-brand" viewBox="0 0 64 64">
@@ -102,15 +102,20 @@
   <!-- ============ v1.5 당구 서브 홈 — 1단계 로비(큼지막한 메인 버튼) → 2단계 모드 선택(중앙 대형 카드) ============ -->
   <section id="home-pool" class="screen home-screen sub-v15 hidden">
     <div class="lobby-layer pool-theme" id="pool-lobby-layer">
-      <div class="lobby-bg"><img src="assets/img/poster_pool.jpg" alt="" aria-hidden="true" /><span class="lobby-veil"></span></div>
+      <div class="lobby-bg">
+        <img class="lbg-wide" src="assets/img/lobby_pool.jpg" alt="" aria-hidden="true" draggable="false" />
+        <img class="lbg-tall" src="assets/img/lobby_pool_tall.jpg" alt="" aria-hidden="true" draggable="false" />
+        <img class="lbg-tab" src="assets/img/lobby_pool_tab.jpg" alt="" aria-hidden="true" draggable="false" />
+        <span class="lobby-veil"></span>
+      </div>
       <header class="lobby-top">
-        <span class="lobby-mode-pill"><svg class="ic"><use href="#i-target"/></svg>CUE &amp; LANE · BILLIARDS</span>
+        <button type="button" class="lobby-home-back" id="pool-home-back"><svg class="ic"><use href="#i-arrow-left"/></svg><span>메인</span></button>
         <div class="lobby-top-right">
           <button type="button" class="presence-badge hidden" id="presence-pool" aria-label="현재 접속자 보기" aria-haspopup="dialog"><i></i><b>0명 접속 중</b></button>
-          <button class="line-btn lobby-tool js-gfx" id="pool-gfx"><svg class="ic"><use href="#i-gfx"/></svg><span class="js-gfx-label">그래픽 높음</span></button>
-          <button class="line-btn lobby-tool js-sound" id="pool-home-sound" aria-pressed="true" aria-label="소리 켜기/끄기"><svg class="ic"><use href="#i-sound"/></svg><span class="js-sound-label">소리 켜짐</span></button>
-          <button class="line-btn lobby-tool js-help" id="pool-home-help"><svg class="ic"><use href="#i-info"/></svg><span>도움말</span></button>
-          <button class="lobby-home-back" id="pool-home-back"><svg class="ic"><use href="#i-arrow-left"/></svg><span>메인</span></button>
+          <button type="button" class="lobby-profile" id="pool-home-account" title="로그인 · 전적"><svg class="ic"><use href="#i-user"/></svg><span id="pool-account-label">로그인</span></button>
+          <button type="button" class="line-btn lobby-tool js-gfx" id="pool-gfx"><svg class="ic"><use href="#i-gfx"/></svg><span class="js-gfx-label">그래픽 높음</span></button>
+          <button type="button" class="line-btn lobby-tool js-sound" id="pool-home-sound" aria-pressed="true" aria-label="소리 켜기/끄기"><svg class="ic"><use href="#i-sound"/></svg><span class="js-sound-label">소리 켜짐</span></button>
+          <button type="button" class="line-btn lobby-tool js-help" id="pool-home-help"><svg class="ic"><use href="#i-info"/></svg><span>도움말</span></button>
         </div>
       </header>
       <div class="lobby-main">
@@ -121,15 +126,14 @@
             <p class="lobby-sub">8볼 · 9볼 · 3쿠션 · 4구 · 프리 연습</p>
             <div class="lobby-meta">
               <span class="coin-inline"><svg class="ic"><use href="#i-coin"/></svg><b id="pool-coin-val">0</b></span>
-              <span class="lobby-best"><small>내 최고 기록</small><b id="pool-lobby-best">아직 기록 없음</b></span>
+              <span class="lobby-best"><small>최고 기록</small><b id="pool-lobby-best">아직 기록 없음</b></span>
               <span class="lobby-title-chip js-title-chip hidden"></span>
             </div>
           </div>
           <nav class="lobby-menu" aria-label="당구 메뉴">
             <button class="lobby-big primary" id="pool-play-btn"><svg class="ic"><use href="#i-play"/></svg><span>플레이</span><small>종목을 고르고 바로 시작</small></button>
-            <button class="lobby-big" id="pool-home-skin"><svg class="ic"><use href="#i-bag"/></svg><span>스킨 상점</span><small>큐대 스킨</small></button>
-            <button class="lobby-big" id="pool-lobby-multi"><svg class="ic"><use href="#i-users"/></svg><span>친구 멀티</span><small>방 만들기 · 코드로 참가</small></button>
-            <button class="lobby-big" id="pool-home-account"><svg class="ic"><use href="#i-user"/></svg><span id="pool-account-label">내 계정</span><small>로그인 · 전적</small></button>
+            <button class="lobby-big lobby-mini" id="pool-home-skin"><svg class="ic"><use href="#i-bag"/></svg><span>스킨 상점</span><small>큐대 스킨</small></button>
+            <button class="lobby-big lobby-mini" id="pool-lobby-multi"><svg class="ic"><use href="#i-users"/></svg><span>친구 멀티</span><small>방 만들기 · 코드 참가</small></button>
           </nav>
         </section>
         <section class="lobby-features" aria-label="당구 진행 콘텐츠">
@@ -145,7 +149,7 @@
           </button>
           <button class="feat-card feat-boss" id="pool-feat-boss">
             <span class="feat-ico"><svg class="ic"><use href="#i-shield"/></svg></span>
-            <span class="feat-body"><span class="feat-name">보스전</span><span class="feat-sub">다음 보스 · 루키</span></span>
+            <span class="feat-body"><span class="feat-name">보스전</span><span class="feat-sub">다음 보스 · 루키</span><span class="feat-bar"><i></i></span></span>
             <span class="feat-meta">0/5</span>
           </button>
         </section>
@@ -236,15 +240,20 @@
   <!-- ============ v1.5 볼링 서브 홈 — 1단계 로비 → 2단계 모드 선택(게임 수는 아래 옵션 줄로) ============ -->
   <section id="home-bowl" class="screen home-screen sub-v15 hidden">
     <div class="lobby-layer bowl-theme" id="bowl-lobby-layer">
-      <div class="lobby-bg"><img src="assets/img/poster_bowl.jpg" alt="" aria-hidden="true" /><span class="lobby-veil"></span></div>
+      <div class="lobby-bg">
+        <img class="lbg-wide" src="assets/img/lobby_bowl.jpg" alt="" aria-hidden="true" draggable="false" />
+        <img class="lbg-tall" src="assets/img/lobby_bowl_tall.jpg" alt="" aria-hidden="true" draggable="false" />
+        <img class="lbg-tab" src="assets/img/lobby_bowl_tab.jpg" alt="" aria-hidden="true" draggable="false" />
+        <span class="lobby-veil"></span>
+      </div>
       <header class="lobby-top">
-        <span class="lobby-mode-pill"><svg class="ic"><use href="#i-ball"/></svg>CUE &amp; LANE · BOWLING</span>
+        <button type="button" class="lobby-home-back" id="bowl-home-back"><svg class="ic"><use href="#i-arrow-left"/></svg><span>메인</span></button>
         <div class="lobby-top-right">
           <button type="button" class="presence-badge hidden" id="presence-bowl" aria-label="현재 접속자 보기" aria-haspopup="dialog"><i></i><b>0명 접속 중</b></button>
-          <button class="line-btn lobby-tool js-gfx" id="bowl-gfx"><svg class="ic"><use href="#i-gfx"/></svg><span class="js-gfx-label">그래픽 높음</span></button>
-          <button class="line-btn lobby-tool js-sound" id="bowl-home-sound" aria-pressed="true" aria-label="소리 켜기/끄기"><svg class="ic"><use href="#i-sound"/></svg><span class="js-sound-label">소리 켜짐</span></button>
-          <button class="line-btn lobby-tool js-help" id="bowl-home-help"><svg class="ic"><use href="#i-info"/></svg><span>도움말</span></button>
-          <button class="lobby-home-back" id="bowl-home-back"><svg class="ic"><use href="#i-arrow-left"/></svg><span>메인</span></button>
+          <button type="button" class="lobby-profile" id="bowl-home-account" title="로그인 · 전적"><svg class="ic"><use href="#i-user"/></svg><span id="bowl-account-label">로그인</span></button>
+          <button type="button" class="line-btn lobby-tool js-gfx" id="bowl-gfx"><svg class="ic"><use href="#i-gfx"/></svg><span class="js-gfx-label">그래픽 높음</span></button>
+          <button type="button" class="line-btn lobby-tool js-sound" id="bowl-home-sound" aria-pressed="true" aria-label="소리 켜기/끄기"><svg class="ic"><use href="#i-sound"/></svg><span class="js-sound-label">소리 켜짐</span></button>
+          <button type="button" class="line-btn lobby-tool js-help" id="bowl-home-help"><svg class="ic"><use href="#i-info"/></svg><span>도움말</span></button>
         </div>
       </header>
       <div class="lobby-main">
@@ -255,15 +264,14 @@
             <p class="lobby-sub">10프레임 · 스페어 챌린지 · 팀전 리그</p>
             <div class="lobby-meta">
               <span class="coin-inline"><svg class="ic"><use href="#i-coin"/></svg><b id="bowl-coin-val">0</b></span>
-              <span class="lobby-best"><small>내 최고 기록</small><b id="bowl-lobby-best">아직 기록 없음</b></span>
+              <span class="lobby-best"><small>최고 기록</small><b id="bowl-lobby-best">아직 기록 없음</b></span>
               <span class="lobby-title-chip js-title-chip hidden"></span>
             </div>
           </div>
           <nav class="lobby-menu" aria-label="볼링 메뉴">
             <button class="lobby-big primary" id="bowl-play-btn"><svg class="ic"><use href="#i-play"/></svg><span>플레이</span><small>모드를 고르고 바로 시작</small></button>
-            <button class="lobby-big" id="bowl-home-skin"><svg class="ic"><use href="#i-bag"/></svg><span>스킨 상점</span><small>볼링공 스킨</small></button>
-            <button class="lobby-big" id="bowl-lobby-multi"><svg class="ic"><use href="#i-users"/></svg><span>친구 멀티</span><small>방 만들기 · 코드로 참가</small></button>
-            <button class="lobby-big" id="bowl-home-account"><svg class="ic"><use href="#i-user"/></svg><span id="bowl-account-label">내 계정</span><small>로그인 · 전적</small></button>
+            <button class="lobby-big lobby-mini" id="bowl-home-skin"><svg class="ic"><use href="#i-bag"/></svg><span>스킨 상점</span><small>볼링공 스킨</small></button>
+            <button class="lobby-big lobby-mini" id="bowl-lobby-multi"><svg class="ic"><use href="#i-users"/></svg><span>친구 멀티</span><small>방 만들기 · 코드 참가</small></button>
           </nav>
         </section>
         <section class="lobby-features" aria-label="볼링 진행 콘텐츠">
@@ -279,7 +287,7 @@
           </button>
           <button class="feat-card feat-boss" id="bowl-feat-boss">
             <span class="feat-ico"><svg class="ic"><use href="#i-shield"/></svg></span>
-            <span class="feat-body"><span class="feat-name">보스전</span><span class="feat-sub">다음 보스 · 루키</span></span>
+            <span class="feat-body"><span class="feat-name">보스전</span><span class="feat-sub">다음 보스 · 루키</span><span class="feat-bar"><i></i></span></span>
             <span class="feat-meta">0/5</span>
           </button>
         </section>
@@ -656,7 +664,7 @@
         </ul>
         <h3>계정 · 코인 · 스킨</h3>
         <ul>
-          <li><b>계정</b> — <b>내 계정/로그인</b>에서 아이디·비밀번호로 가입/로그인. 비밀번호는 <b>솔트 SHA-256 해시</b>로만 저장되고 코인·스킨·전적이 다른 기기와 동기화됩니다.</li>
+          <li><b>계정</b> — <b>프로필/로그인</b>에서 아이디·비밀번호로 가입/로그인. 비밀번호는 <b>클라우드 DB에 솔트 SHA-256 해시</b>로 저장되고(원문 저장 안 함, 이 기기에는 세션만 남음), 코인·스킨·전적이 다른 기기와 동기화됩니다. 실제 서비스용 비밀번호는 쓰지 마세요.</li>
           <li><b>코인</b> — 당구 승리·목표 달성, 볼링 게임 완료·스트라이크/스페어·스페어 챌린지 클리어에서 획득. 결과 창에 <b>+코인</b> 카운트업이 표시됩니다.</li>
           <li><b>스킨 상점</b> — <b>큐대 9종 · 볼링공 15종</b>(기본 스킨 + 실사 3D 스킨 12종 포함)을 코인으로 구매하고 바로 3D에 장착합니다.</li>
           <li><b>솔로 콘텐츠</b> — 매일 1회 <b>일일 보상</b>(7일 출석), 경기·승리·스트라이크·스페어·포켓·연속 득점으로 쌓는 <b>배틀패스</b>(Lv.1~15), 당구·볼링 각 <b>보스전 5단계</b>(루키 → 아마추어 → 클럽 챔피언 → 마스터 → 그랜드 마스터)가 로비에 있습니다.</li>
@@ -697,7 +705,7 @@
         <input class="text-input auth-in" id="auth-nick" maxlength="12" autocomplete="off" placeholder="2~12자" />
       </div>
       <p class="form-err" id="auth-err"></p>
-      <p class="auth-note"><svg class="ic"><use href="#i-lock"/></svg><span>비밀번호는 <b>솔트 SHA-256 해시</b>로만 저장됩니다. 다른 기기에서도 같은 아이디·비밀번호로 로그인하면 코인·스킨·전적이 그대로 이어집니다.</span></p>
+      <p class="auth-note"><svg class="ic"><use href="#i-lock"/></svg><span>비밀번호는 <b>클라우드 DB(Firebase)에 솔트를 붙인 SHA-256 해시</b>로 저장됩니다(원문 저장 안 함). 이 기기에는 <b>로그인 세션(아이디)</b>만 남습니다. <b>실제 서비스용 비밀번호는 쓰지 마세요.</b> 다른 기기에서도 같은 아이디·비밀번호로 로그인하면 코인·스킨·전적이 그대로 이어집니다.</span></p>
       <div class="overlay-actions">
         <button class="cta" id="auth-submit"><span>로그인</span><svg class="ic"><use href="#i-arrow-right"/></svg></button>
         <button class="cta ghost" id="auth-close"><span>닫기</span></button>
@@ -803,21 +811,19 @@
     </div>
   </div>
 
-  <!-- ============ v1.9 What's New (버전당 1회) ============ -->
-  <div id="whatsnew-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="v1.9 업데이트 안내">
+  <!-- ============ v1.9.5 What's New (버전당 1회) ============ -->
+  <div id="whatsnew-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="v1.9.5 업데이트 안내">
     <div class="overlay-card prog-card whatsnew-card">
-      <div class="prog-head"><div><p class="kicker">UPDATE v1.9</p><h2>새로운 업데이트</h2></div><button class="icon-btn" id="whatsnew-close" aria-label="닫기"><svg class="ic"><use href="#i-close"/></svg></button></div>
+      <div class="prog-head"><div><p class="kicker">UPDATE v1.9.5</p><h2>새로운 업데이트</h2></div><button class="icon-btn" id="whatsnew-close" aria-label="닫기"><svg class="ic"><use href="#i-close"/></svg></button></div>
       <div class="hairline center"></div>
       <ul class="wn-list">
-        <li><b>레트로 볼링 전광판 34종</b> — 브런즈윅 프레임웍스 시절의 레트로 볼링 애니메이션이 3D 전광판에 들어왔습니다. 결과에 딱 맞는 클립만 재생되고(1핀에 스트라이크는 절대 안 나옵니다!), 한 번 재생이 끝나면 검정으로 부드럽게 페이드됐다가 점수판으로 돌아옵니다. 화면을 탭하면 바로 건너뜁니다.</li>
-        <li><b>연속 스트라이크 전용 연출</b> — 3연속 터키(부화·통구이), 4연속 몬스터 트럭, 5~11연속 FIVE~ELEVEN IN A ROW까지 연속 수에 맞는 클립이 나옵니다. 파울은 심판, 7·10 스플릿은 ACES, 클린 게임·비어 프레임은 전용 업적 연출!</li>
-        <li><b>당구 '남은 공' 좌우 분리</b> — 내 남은 공과 상대 남은 공을 8번 공을 가운데 두고 좌우로 나눴습니다. 지금 칠 사람의 공은 밝게 강조, 상대 공과 넣은 공은 어둡게 구분됩니다.</li>
-        <li><b>당구 비주얼 마감</b> — 국제 표준 컬러(코발트 2번 · 크림슨 3번 · 딥 퍼플 4/12번 · 오렌지 5번 · 버건디 7번)와 부드러운 펍 조명 반사, 우드 그레인·황동 페룰·파란 초크 팁·그립 랩 디테일의 기본 큐대, 얇고 반투명한 에임 라인 + 고스트볼 + 타깃 진행선 + 탄젠트(분리각) 가이드.</li>
-        <li><b>볼링 컴팩트 미니 스코어</b> — 투구 중에는 현재 프레임 ±1과 총점, 미니 핀만 보여줘서 LANE 간판이 훤히 보입니다. 스트립을 누르거나 프레임이 끝나면 전체 10프레임 점수표가 부드럽게 펼쳐집니다.</li>
-        <li><b>스핀 다이얼 = 에임 곡선</b> — 스핀 다이얼과 구속, 오일/드라이 마찰을 그대로 반영한 곡선 가이드가 실제 휘는 궤적과 일치합니다. 에임 점선의 노란 발광은 얇은 반투명 골드 라인으로 정리했습니다.</li>
-        <li><b>오일 패턴 컨디션</b> — 하우스 / 숏 오일 / 롱 오일 중 골라 칠 수 있고, 인게임 버튼으로 미니 오일 히트맵을 켜고 끌 수 있습니다.</li>
-        <li><b>스플릿 배지 &amp; 경기 통계</b> — 남은 핀 사이 붉은 연결선과 SPLIT 배지가 뜨고, 경기가 끝나면 평균 구속 · 스트라이크율 · 스페어율 · 최고 연속 스트라이크 통계 카드가 함께 나옵니다.</li>
-        <li><b>편의 기능</b> — 경기 중 ← 버튼을 누르면 <b>계속하기 / 나가기</b> 확인 창이 뜨고, PC에서는 <b>←/→</b> 미세 조준 · <b>Space</b> 투구/타격 · <b>V</b> 시점 전환을 쓸 수 있습니다. 상단 소리·그래픽·도움말 버튼도 모든 화면에서 똑같이 정리했어요.</li>
+        <li><b>로비·메뉴 새 단장</b> — 광택 파란색·주황색 그라데이션 버튼을 걷어내고, 월넛·슬레이트 플레이트와 숙성 브러시드 황동 명판으로 통일했습니다. 버튼은 누르면 3px 내려가는 단단한 입체 립 형태입니다.</li>
+        <li><b>플레이 버튼</b> — 번들거리는 그라데이션 대신 브러시드 황동 명판 + 선명한 고대비 ▶ 아이콘. 양옆 리벳과 아래쪽 입체 립으로 누르는 느낌을 살폈습니다.</li>
+        <li><b>상단 바 동선 정리</b> — <b>← 메인</b>이 왼쪽 위로 이동하고, 오른쪽은 <b>접속자 · 프로필(로그인/내 계정·전적) · 그래픽 · 소리·진동 · 도움말</b> 한 줄로 정렬했습니다. 로비 아래에 있던 계정 버튼은 상단 프로필 칩으로 통합했습니다.</li>
+        <li><b>일일 보상 · 배틀패스 · 보스전 → 슬림 티켓</b> — 3D 화면 가운데를 막지 않도록 우측 하단에 컴팩트한 3장의 티켓으로 옮겼습니다. 고정폭(tabular-nums) 숫자 배지와 <b>4px 진행 바</b>(일일 황동 · 패스 시안 · 보스 버밀리온), 받을 보상이 있을 때만 작은 점이 켜집니다.</li>
+        <li><b>로비 배경 3D 또렷하게</b> — 배경의 과한 흐림을 걷어내고 새로 렌더한 배경을 넣었습니다. 볼링 핀과 공의 빨간 목 줄무늬, 당구대 윤곽과 공이 그대로 보이고, 왼쪽 텍스트 영역만 좌→우 다크 스크림으로 가립니다.</li>
+        <li><b>아이콘 통일</b> — 메뉴·상단 바의 인라인 아이콘을 24×24 스퀘어 라인 SVG로 맞추고, 코인 아이콘을 밀링 테두리와 별 인엠보싱이 들어간 황동 코인으로 바꿨습니다.</li>
+        <li><b>로그인 안내 문구 정직하게</b> — 비밀번호 저장 안내를 실제 저장 구조에 맞게 수정했습니다. 비밀번호는 클라우드 DB(Firebase)에 솔트를 붙인 SHA-256 해시로 저장되며, 실제 서비스용 비밀번호는 쓰지 말아 달라고 안내합니다.</li>
       </ul>
       <div class="overlay-actions"><button class="cta gold-cta" id="whatsnew-close2"><span>확인</span><svg class="ic"><use href="#i-check"/></svg></button></div>
     </div>
@@ -864,6 +870,6 @@
     </div>
   </div>
 
-  <script type="module" src="js/main.js?v=1.9"></script>
+  <script type="module" src="js/main.js?v=1.9.5"></script>
 </body>
 </html>

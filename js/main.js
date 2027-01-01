@@ -4,19 +4,19 @@
  */
 import * as THREE from 'three';
 import { HDRLoader } from '../vendor/jsm/loaders/HDRLoader.js';
-import { AudioManager, JINGLE_VOL, setHapticsEnabled, HAPTIC_KEY } from './audio.js?v=1.9';
-import { CRT } from './crt.js?v=1.9';
-import { PoolGame } from './pool-scene.js?v=1.9';
-import { BowlingGame } from './bowling-scene.js?v=1.9';
-import { HubStage } from './hub.js?v=1.9';
-import { POOL_MODES } from './pool-rules.js?v=1.9';
-import * as Net from './net.js?v=1.9';
-import { store as accountStore } from './account.js?v=1.9';
-import { initAccountUI, refreshAccountUI } from './account-ui.js?v=1.9';
-import { initAdmin } from './admin.js?v=1.9';
-import { initProgressionUI, refreshProgressUI, maybeShowWhatsNew } from './progression-ui.js?v=1.9';
-import { Presence } from './presence.js?v=1.9';
-import { countBowlingMarks } from './account.js?v=1.9';
+import { AudioManager, JINGLE_VOL, setHapticsEnabled, HAPTIC_KEY } from './audio.js?v=1.9.5';
+import { CRT } from './crt.js?v=1.9.5';
+import { PoolGame } from './pool-scene.js?v=1.9.5';
+import { BowlingGame } from './bowling-scene.js?v=1.9.5';
+import { HubStage } from './hub.js?v=1.9.5';
+import { POOL_MODES } from './pool-rules.js?v=1.9.5';
+import * as Net from './net.js?v=1.9.5';
+import { store as accountStore } from './account.js?v=1.9.5';
+import { initAccountUI, refreshAccountUI } from './account-ui.js?v=1.9.5';
+import { initAdmin } from './admin.js?v=1.9.5';
+import { initProgressionUI, refreshProgressUI, maybeShowWhatsNew } from './progression-ui.js?v=1.9.5';
+import { Presence } from './presence.js?v=1.9.5';
+import { countBowlingMarks } from './account.js?v=1.9.5';
 
 const $ = (id) => document.getElementById(id);
 const show = (el) => el && el.classList.remove('hidden');
@@ -2174,7 +2174,7 @@ function syncSubBars() {
   const lbl = ($('btn-account-label') && $('btn-account-label').textContent) || '로그인';
   const signed = !!($('btn-account') && $('btn-account').classList.contains('signed'));
   for (const id of ['pool-coin-val', 'bowl-coin-val', 'pool-coin-val-sel', 'bowl-coin-val-sel']) { const el = $(id); if (el) el.textContent = coin; }
-  for (const id of ['pool-account-label', 'bowl-account-label']) { const el = $(id); if (el) el.textContent = signed ? lbl : '계정'; }
+  for (const id of ['pool-account-label', 'bowl-account-label']) { const el = $(id); if (el) el.textContent = signed ? lbl : '로그인'; }
   for (const id of ['pool-home-account', 'bowl-home-account']) { const el = $(id); if (el) el.classList.toggle('signed', signed); }
 }
 
