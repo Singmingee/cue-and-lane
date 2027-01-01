@@ -107,10 +107,10 @@ export function initAdmin({ app, store, toast, onRefresh }) {
     const nLog = log ? Object.keys(log).length : 0;
     body.innerHTML = `
       <div class="adm-grid">
-        <div class="adm-card"><small>가입 유저</small><b>${users.length}</b></div>
-        <div class="adm-card"><small>보유 코인 합계</small><b>${fmt(totalCoins)}</b></div>
-        <div class="adm-card"><small>관리 로그</small><b>${nLog}</b></div>
-        <div class="adm-card"><small>공지</small><b>${settings && settings.notice && settings.on ? '켜짐' : '꺼짐'}</b></div>
+        <div class="adm-stat"><small>가입 유저</small><b>${users.length}</b></div>
+        <div class="adm-stat"><small>보유 코인 합계</small><b>${fmt(totalCoins)}</b></div>
+        <div class="adm-stat"><small>관리 로그</small><b>${nLog}</b></div>
+        <div class="adm-stat"><small>공지</small><b>${settings && settings.notice && settings.on ? '켜짐' : '꺼짐'}</b></div>
       </div>
       <p class="adm-note">관리자 계정 <b>${ADMIN_ID}</b> · Firebase <code>/cue-and-lane/</code> 연결됨. 일반 유저에게는 이 패널이 보이지 않습니다.</p>
       <div class="adm-row"><button class="line-btn adm-btn" id="adm-reload">새로고침</button></div>`;
