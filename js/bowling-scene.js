@@ -13,6 +13,17 @@ import { BowlingRules, SPARE_STAGES, pinX } from './bowling-rules.js';
 import { CRT_SOUNDS } from './audio.js';
 
 const AL = { x: 7.763, y: 1.44, z: 12.069 }; // alley GLB offset → chosen lane (x=-7.763) lands on x=0, lane top y=0, foul line z=0
+const ZS = LANE.zs;
+// pin-deck relative anchors (all follow LANE.headPinZ / LANE.pitStart after the 60 ft realism stretch)
+const DECK = {
+  rackZ: LANE.headPinZ - 0.35,
+  sweepInZ: LANE.headPinZ - 0.22,
+  sweepOutZ: LANE.pitStart - 0.36,
+  camImpactZ: LANE.headPinZ + 1.05,
+  camImpactTgtZ: LANE.headPinZ - 0.35,
+};
+const MON = { w: 2.06, h: 1.16, y: 2.36, z: LANE.pitStart + 0.20 };   // 3D overhead monitor (big, readable)
+const MON_CAM = { pos: new THREE.Vector3(0.34, MON.y - 0.04, MON.z + 2.78), tgt: new THREE.Vector3(0, MON.y - 0.02, MON.z), fov: 34 };
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
 const easeInOut = (t) => t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
@@ -47,19 +58,30 @@ export class BowlingGame {
     this.aimTime = 0; this.aiTimer = 0; this.aiPending = false;
     this.soundThrottle = {};
     this.lastPinSoundT = 0;
+    // ---- v1.1: online multiplayer + 3D home
+    this.multi = null;            // { slot, names } in an online room
+    this.pendingResult = null;    // authoritative result that arrived while the local replay still rolls
+    this.shotSeq = 0;
+    this.onShot = null;           // (params) => void
+    this.onShotEnd = null;        // (result) => void
+    this.homeT = 0;
   }
 
+  setRapier(RAPIER) { if (RAPIER) this.RAPIER = RAPIER; }
+  _myTurn() { return !this.multi || (this.rules && this.rules.turn === this.multi.slot); }
+
   async init(RAPIER) {
-    this.RAPIER = RAPIER;
+    this.RAPIER = RAPIER || null;
     const loader = new GLTFLoader();
     const load = (u) => new Promise((res, rej) => loader.load(u, res, undefined, rej));
     const [alley, ballGltf] = await Promise.all([load('assets/models/bowling_alley.glb'), load('assets/models/bowling_ball.glb')]);
     this.scene.environment = this.app.envMap;
     this.scene.environmentIntensity = 0.45;
     this.scene.background = new THREE.Color(0x05070c);
-    // ---- alley GLB
+    // ---- alley GLB (stretched in Z by LANE.zs so the head pin sits at the real USBC 60 ft)
     this.alley = alley.scene;
-    this.alley.position.set(AL.x, AL.y, AL.z);
+    this.alley.scale.set(1, 1, ZS);
+    this.alley.position.set(AL.x, AL.y, AL.z * ZS);
     this.alley.traverse((o) => {
       if (o.isMesh) {
         o.castShadow = false; o.receiveShadow = false;
@@ -74,18 +96,20 @@ export class BowlingGame {
     // ---- lighting (warm arcade glow)
     this.scene.add(new THREE.HemisphereLight(0xfff1dc, 0x2a2320, 0.7));
     const lights = [
-      [0, 2.35, -2.5, 0xffe2b8, 26], [0, 2.35, -8.0, 0xffe2b8, 30], [0, 2.3, -12.6, 0xfff0d0, 26],
-      [-4.5, 2.3, -6, 0xffd7a8, 16], [4.5, 2.3, -6, 0xffd7a8, 16],
+      [0, 2.35, -2.5 * ZS, 0xffe2b8, 26], [0, 2.35, -8.0 * ZS, 0xffe2b8, 30], [0, 2.3, -12.6 * ZS, 0xfff0d0, 26],
+      [-4.5, 2.3, -6 * ZS, 0xffd7a8, 16], [4.5, 2.3, -6 * ZS, 0xffd7a8, 16],
     ];
-    for (const [x, y, z, c, i] of lights) { const l = new THREE.PointLight(c, i, 16, 1.8); l.position.set(x, y, z); this.scene.add(l); }
+    for (const [x, y, z, c, i] of lights) { const l = new THREE.PointLight(c, i, 18, 1.8); l.position.set(x, y, z); this.scene.add(l); }
     // accent neon
-    const neonBlue = new THREE.PointLight(0x4aa8ff, 14, 8, 1.8); neonBlue.position.set(-1.2, 1.6, -12.8); this.scene.add(neonBlue);
-    const neonPink = new THREE.PointLight(0xff5fa2, 14, 9, 1.8); neonPink.position.set(1.4, 1.6, -12.2); this.scene.add(neonPink);
+    const neonBlue = new THREE.PointLight(0x4aa8ff, 12, 9, 1.8); neonBlue.position.set(-1.2, 1.6, LANE.pitStart + 0.9); this.scene.add(neonBlue);
+    const neonPink = new THREE.PointLight(0xffb066, 10, 9, 1.8); neonPink.position.set(1.4, 1.6, LANE.pitStart + 1.2); this.scene.add(neonPink);
     // pin-deck shadow light
-    this.deckSpot = new THREE.SpotLight(0xfff2dd, 30, 6, 0.75, 0.5, 1.6);
-    this.deckSpot.position.set(0, 1.9, -12.6); this.deckSpot.target.position.set(0, 0, -13.5);
-    this.deckSpot.castShadow = true; this.deckSpot.shadow.mapSize.set(1024, 1024); this.deckSpot.shadow.camera.near = 0.3; this.deckSpot.shadow.camera.far = 4; this.deckSpot.shadow.bias = -0.0008;
+    this.deckSpot = new THREE.SpotLight(0xfff2dd, 30, 7, 0.75, 0.5, 1.6);
+    this.deckSpot.position.set(0, 2.1, LANE.headPinZ + 1.2); this.deckSpot.target.position.set(0, 0, LANE.headPinZ - 0.35);
+    this.deckSpot.castShadow = true; this.deckSpot.shadow.mapSize.set(1024, 1024); this.deckSpot.shadow.camera.near = 0.3; this.deckSpot.shadow.camera.far = 5; this.deckSpot.shadow.bias = -0.0008;
     this.scene.add(this.deckSpot, this.deckSpot.target);
+    // soft warm wash in front of the monitor so the bezel & masking panel read on every device
+    const monLight = new THREE.PointLight(0xffe6c4, 5.5, 6, 1.6); monLight.position.set(0, MON.y + 0.2, MON.z + 1.5); this.scene.add(monLight);
 
     this._buildLane();
     this._buildMasking();
@@ -132,26 +156,40 @@ export class BowlingGame {
     const sheen = new THREE.Mesh(new THREE.PlaneGeometry(laneW, laneLen), new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.035, roughness: 0.02, metalness: 0.0, envMapIntensity: 2.2, depthWrite: false }));
     sheen.rotation.x = -Math.PI / 2; sheen.position.set(0, 0.001, -laneLen / 2); g.add(sheen);
 
-    // gutters + kickbacks + casing (dark wood / graphite)
-    const darkMat = new THREE.MeshStandardMaterial({ color: 0x2a2f38, roughness: 0.35, metalness: 0.55, envMapIntensity: 0.9 });
-    const gutterMat = new THREE.MeshStandardMaterial({ color: 0x1b2028, roughness: 0.25, metalness: 0.7 });
-    const casingMat = new THREE.MeshStandardMaterial({ color: 0x3a2a20, roughness: 0.6, metalness: 0.1 });
+    // v1.1: gutters·kickbacks·casing — dark walnut / brushed metal / dark rubber (real PBR maps) so the
+    // procedural lane melts into the photoreal alley GLB instead of reading as flat orange/grey boxes.
+    const mkWood = (tint, rep) => {
+      const m = tex.wood.clone(); m.needsUpdate = true; m.wrapS = m.wrapT = THREE.RepeatWrapping; m.repeat.set(rep[0], rep[1]);
+      const n = tex.woodN.clone(); n.needsUpdate = true; n.wrapS = n.wrapT = THREE.RepeatWrapping; n.repeat.set(rep[0], rep[1]);
+      return new THREE.MeshStandardMaterial({ map: m, normalMap: n, normalScale: new THREE.Vector2(0.7, 0.7), color: tint, roughness: 0.44, metalness: 0.06, envMapIntensity: 0.7 });
+    };
+    const casingMat = mkWood(0x4a3324, [2, 12]);
+    const casingDark = mkWood(0x241711, [2, 12]);
+    const rubberMat = new THREE.MeshStandardMaterial({ color: 0x111317, roughness: 0.78, metalness: 0.05, envMapIntensity: 0.4 });
+    const metalMat = new THREE.MeshStandardMaterial({ color: 0x353b43, roughness: 0.33, metalness: 0.9, envMapIntensity: 1.05 });
+    const ledMat = new THREE.MeshBasicMaterial({ color: 0xffd8a0 });
+    const D = LANE.gutterDepth;
+    const glen = laneLen + 2.9, gz = -laneLen / 2 + 1.15;
     for (const sx of [-1, 1]) {
-      const gut = new THREE.Mesh(new THREE.BoxGeometry(LANE.gutterW, 0.03, laneLen + 2.2), gutterMat);
-      gut.position.set(sx * (LANE.halfWidth + LANE.gutterW / 2), -LANE.gutterDepth - 0.015, -laneLen / 2 + 0.9); g.add(gut);
-      // gutter inner lip (rounded illusion)
-      const lip = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.045, laneLen + 2.2), darkMat);
-      lip.position.set(sx * (LANE.halfWidth + 0.006), -0.0225, -laneLen / 2 + 0.9); g.add(lip);
-      // kickback wall
-      const kb = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.34, laneLen + 2.2), casingMat);
-      kb.position.set(sx * (LANE.halfWidth + LANE.gutterW + 0.03), 0.03, -laneLen / 2 + 0.9); kb.castShadow = false; g.add(kb);
-      // colored cap on kickback
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.035, laneLen + 2.2), new THREE.MeshStandardMaterial({ color: 0xe6482e, roughness: 0.4 }));
-      cap.position.set(sx * (LANE.halfWidth + LANE.gutterW + 0.03), 0.215, -laneLen / 2 + 0.9); g.add(cap);
+      // rubber gutter channel + slim brushed-metal inner lip
+      const gut = new THREE.Mesh(new THREE.BoxGeometry(LANE.gutterW, 0.03, glen), rubberMat);
+      gut.position.set(sx * (LANE.halfWidth + LANE.gutterW / 2), -D - 0.015, gz); g.add(gut);
+      const lip = new THREE.Mesh(new THREE.BoxGeometry(0.014, D + 0.014, glen), metalMat);
+      lip.position.set(sx * (LANE.halfWidth + 0.007), -D / 2 - 0.007, gz); g.add(lip);
+      // kickback wall: brushed metal, dark walnut cap, recessed warm LED line
+      const kb = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.30, glen), metalMat);
+      kb.position.set(sx * (LANE.halfWidth + LANE.gutterW + 0.025), 0.02, gz); g.add(kb);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.024, glen), casingDark);
+      cap.position.set(sx * (LANE.halfWidth + LANE.gutterW + 0.025), 0.182, gz); g.add(cap);
+      const led = new THREE.Mesh(new THREE.BoxGeometry(0.010, 0.008, glen - 0.3), ledMat);
+      led.position.set(sx * (LANE.halfWidth + LANE.gutterW + 0.025 - 0.02), 0.166, gz); g.add(led);
     }
-    // casing under lane down to the alley floor (y = -0.48)
-    const casing = new THREE.Mesh(new THREE.BoxGeometry(laneW + LANE.gutterW * 2 + 0.12, 0.44, laneLen + 2.2), casingMat);
-    casing.position.set(0, -0.26, -laneLen / 2 + 0.9); g.add(casing);
+    // walnut casing down to the alley floor
+    const casing = new THREE.Mesh(new THREE.BoxGeometry(laneW + LANE.gutterW * 2 + 0.10, 0.44, glen), casingMat);
+    casing.position.set(0, -0.26, gz); g.add(casing);
+    // vertical walnut fascia in front of the approach (under the foul-line edge)
+    const fascia = new THREE.Mesh(new THREE.BoxGeometry(laneW + LANE.gutterW * 2 + 0.14, 0.30, 0.05), casingDark);
+    fascia.position.set(0, -0.18, 2.56); g.add(fascia);
     // approach strip (z 0 .. 2.55) with wood texture
     const appMap = laneMap.clone(); appMap.needsUpdate = true; appMap.repeat.set(1.6, 1.5);
     const appMat = new THREE.MeshStandardMaterial({ map: appMap, normalMap: laneN, color: 0xffe4bd, roughness: 0.2, envMapIntensity: 1.0 });
@@ -166,72 +204,95 @@ export class BowlingGame {
     });
     const appDec = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 1.0), new THREE.MeshBasicMaterial({ map: appDecal, transparent: true, depthWrite: false }));
     appDec.rotation.x = -Math.PI / 2; appDec.position.set(0, 0.0015, 2.05); g.add(appDec);
-    // pit: dark opening + pit cover behind the pin deck
-    const pit = new THREE.Mesh(new THREE.BoxGeometry(laneW + 0.4, 0.04, 0.9), new THREE.MeshStandardMaterial({ color: 0x05060a, roughness: 0.9 }));
-    pit.position.set(0, -0.06, -14.25); g.add(pit);
-    const pitBack = new THREE.Mesh(new THREE.BoxGeometry(laneW + 0.4, 0.55, 0.04), new THREE.MeshStandardMaterial({ color: 0x0b0e14, roughness: 0.8 }));
-    pitBack.position.set(0, 0.25, -14.52); g.add(pitBack);
-    // pin deck side boards (kickbacks near pins)
+    // pit: dark curtain + pit floor behind the pin deck
+    const pit = new THREE.Mesh(new THREE.BoxGeometry(laneW + 0.5, 0.04, 1.0), new THREE.MeshStandardMaterial({ color: 0x040507, roughness: 0.95 }));
+    pit.position.set(0, -0.07, LANE.pitStart - 0.35); g.add(pit);
+    const curtainMat = new THREE.MeshStandardMaterial({ color: 0x0a0c10, roughness: 0.92, metalness: 0.0 });
+    const pitBack = new THREE.Mesh(new THREE.BoxGeometry(laneW + 0.9, 0.78, 0.04), curtainMat);
+    pitBack.position.set(0, 0.32, LANE.pitEnd - 0.02); g.add(pitBack);
     for (const sx of [-1, 1]) {
-      const sb = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.5, 1.3), darkMat);
-      sb.position.set(sx * (LANE.halfWidth + LANE.gutterW + 0.02), 0.05, -13.45); g.add(sb);
+      const side = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.78, 1.2), curtainMat);
+      side.position.set(sx * (laneW / 2 + 0.22), 0.32, LANE.pitStart - 0.45); g.add(side);
+    }
+    // pin deck side boards (dark walnut) beside the pins
+    for (const sx of [-1, 1]) {
+      const sb = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.42, 1.15), casingDark);
+      sb.position.set(sx * (LANE.halfWidth + LANE.gutterW + 0.02), 0.05, LANE.headPinZ - 0.45); g.add(sb);
     }
   }
 
   _buildMasking() {
-    const tex = canvasTex(1024, 512, (ctx, W, H) => {
-      // retro masking unit above the pins
-      const grd = ctx.createLinearGradient(0, 0, 0, H);
-      grd.addColorStop(0, '#10131c'); grd.addColorStop(0.55, '#1b2233'); grd.addColorStop(1, '#0c0e15');
-      ctx.fillStyle = grd; ctx.fillRect(0, 0, W, H);
-      // diagonal stripes
-      ctx.save(); ctx.beginPath(); ctx.rect(0, H * 0.62, W, H * 0.38); ctx.clip();
-      ctx.fillStyle = '#1b2233'; ctx.fillRect(0, H * 0.62, W, H * 0.38);
-      for (let x = -H; x < W + H; x += 96) {
-        ctx.fillStyle = '#ffb703'; ctx.beginPath(); ctx.moveTo(x, H); ctx.lineTo(x + 46, H); ctx.lineTo(x + 46 + H * 0.38, H * 0.62); ctx.lineTo(x + H * 0.38, H * 0.62); ctx.closePath(); ctx.fill();
-      }
-      ctx.restore();
-      // neon title
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.font = '900 116px "Arial Black", Arial, sans-serif';
-      ctx.shadowColor = '#ff4fa0'; ctx.shadowBlur = 34; ctx.fillStyle = '#fff2f8';
-      ctx.fillText('CUE & LANE', W / 2, H * 0.33);
-      ctx.shadowColor = '#38d6ff'; ctx.shadowBlur = 24; ctx.strokeStyle = '#7fe7ff'; ctx.lineWidth = 4;
-      ctx.strokeText('CUE & LANE', W / 2, H * 0.33);
-      ctx.shadowBlur = 0; ctx.font = '900 54px "Arial Black", Arial, sans-serif'; ctx.fillStyle = '#ffe066';
-      ctx.fillText('LANE 1  ★  OPEN PLAY  ★  ARCADE', W / 2, H * 0.55);
+    // v1.1: real-alley masking panel — dark walnut + charcoal, warm indirect LED, minimal LANE 01 sign
+    // (the old yellow/black hazard stripes are gone) and the big 3D overhead monitor that the camera flies to.
+    const tex = this.app.textures;
+    const panelM = (() => {
+      const m = tex.wood.clone(); m.needsUpdate = true; m.wrapS = m.wrapT = THREE.RepeatWrapping; m.repeat.set(3, 1.4);
+      const n = tex.woodN.clone(); n.needsUpdate = true; n.wrapS = n.wrapT = THREE.RepeatWrapping; n.repeat.set(3, 1.4);
+      return new THREE.MeshStandardMaterial({ map: m, normalMap: n, normalScale: new THREE.Vector2(0.6, 0.6), color: 0x2a1f18, roughness: 0.5, metalness: 0.05, envMapIntensity: 0.5 });
+    })();
+    const charcoal = new THREE.MeshStandardMaterial({ color: 0x111418, roughness: 0.5, metalness: 0.3, envMapIntensity: 0.6 });
+    const brassMat = new THREE.MeshStandardMaterial({ color: 0xd4a259, roughness: 0.32, metalness: 0.9, envMapIntensity: 1.2 });
+    const panelW = 3.30, panelH = 1.86, panelY = 1.50, panelZ = LANE.pitStart - 0.03;
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(panelW, panelH, 0.10), panelM);
+    panel.position.set(0, panelY, panelZ); this.scene.add(panel);
+    const band = new THREE.Mesh(new THREE.BoxGeometry(panelW, 0.14, 0.12), charcoal);
+    band.position.set(0, panelY + panelH / 2 - 0.07, panelZ + 0.01); this.scene.add(band);
+    const inlay = new THREE.Mesh(new THREE.BoxGeometry(panelW, 0.012, 0.125), brassMat);
+    inlay.position.set(0, panelY + panelH / 2 - 0.15, panelZ + 0.01); this.scene.add(inlay);
+    // warm indirect LED under the panel edge
+    const led = new THREE.Mesh(new THREE.BoxGeometry(panelW - 0.16, 0.026, 0.026), new THREE.MeshBasicMaterial({ color: 0xffd8a0 }));
+    led.position.set(0, panelY - panelH / 2 + 0.015, panelZ + 0.07); this.scene.add(led);
+    // minimal lane sign
+    const signTex = canvasTex(512, 128, (ctx, W, H) => {
+      ctx.fillStyle = '#0d0f12'; ctx.fillRect(0, 0, W, H);
+      ctx.strokeStyle = 'rgba(212,162,89,0.8)'; ctx.lineWidth = 2; ctx.strokeRect(5, 5, W - 10, H - 10);
+      ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+      ctx.fillStyle = '#f3f1eb'; ctx.font = '700 58px "Arial Narrow", "Helvetica Neue", Arial, sans-serif'; ctx.fillText('LANE', 30, H / 2 + 2);
+      ctx.fillStyle = '#d4a259'; ctx.fillText('01', 182, H / 2 + 2);
+      ctx.fillStyle = 'rgba(243,241,235,0.55)'; ctx.font = '600 24px "Arial Narrow", Arial, sans-serif'; ctx.textAlign = 'right';
+      ctx.fillText('CUE & LANE', W - 26, H / 2 + 3);
     });
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.05), new THREE.MeshBasicMaterial({ map: tex }));
-    m.position.set(0, 1.08, LANE.pitStart + 0.07); this.scene.add(m);
-    const housing = new THREE.Mesh(new THREE.BoxGeometry(2.7, 1.1, 0.12), new THREE.MeshStandardMaterial({ color: 0x12151d, roughness: 0.6 }));
-    housing.position.set(0, 1.08, LANE.pitStart - 0.01); this.scene.add(housing);
-    // 3D live monitor above lane (shows live score via canvas texture)
-    this.monCanvas = document.createElement('canvas'); this.monCanvas.width = 512; this.monCanvas.height = 256;
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.02, 0.255), new THREE.MeshBasicMaterial({ map: signTex }));
+    sign.position.set(-1.02, panelY + 0.60, panelZ + 0.062); this.scene.add(sign);
+    // ---- 3D overhead monitor (1280×720 canvas, crisp on iPad/phone) ----
+    this.monCanvas = document.createElement('canvas'); this.monCanvas.width = 1280; this.monCanvas.height = 720;
+    this.monCtx = this.monCanvas.getContext('2d');
     this.monTex = new THREE.CanvasTexture(this.monCanvas); this.monTex.colorSpace = THREE.SRGBColorSpace;
-    const mon = new THREE.Mesh(new THREE.PlaneGeometry(1.15, 0.58), new THREE.MeshBasicMaterial({ map: this.monTex }));
-    mon.position.set(0, 1.92, LANE.pitStart + 0.16); this.scene.add(mon);
-    const monFrame = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.66, 0.06), new THREE.MeshStandardMaterial({ color: 0x0a0c12, roughness: 0.4, metalness: 0.4 }));
-    monFrame.position.set(0, 1.92, LANE.pitStart + 0.12); this.scene.add(monFrame);
+    this.monTex.anisotropy = 8; this.monTex.generateMipmaps = false; this.monTex.minFilter = THREE.LinearFilter;
+    const mon = new THREE.Mesh(new THREE.PlaneGeometry(MON.w, MON.h), new THREE.MeshBasicMaterial({ map: this.monTex, toneMapped: false }));
+    mon.position.set(0, MON.y, MON.z); this.scene.add(mon);
+    // CRT housing behind + raised bezel bars around the glass + brass trim
+    const bezel = new THREE.Mesh(new THREE.BoxGeometry(MON.w + 0.16, MON.h + 0.16, 0.12), charcoal);
+    bezel.position.set(0, MON.y, MON.z - 0.07); this.scene.add(bezel);
+    const bezelMat = new THREE.MeshStandardMaterial({ color: 0x1b1f24, roughness: 0.36, metalness: 0.72, envMapIntensity: 1.0 });
+    const barT = new THREE.Mesh(new THREE.BoxGeometry(MON.w + 0.20, 0.06, 0.08), bezelMat); barT.position.set(0, MON.y + MON.h / 2 + 0.05, MON.z - 0.004); this.scene.add(barT);
+    const barB = new THREE.Mesh(new THREE.BoxGeometry(MON.w + 0.20, 0.09, 0.09), bezelMat); barB.position.set(0, MON.y - MON.h / 2 - 0.062, MON.z - 0.004); this.scene.add(barB);
+    for (const sx of [-1, 1]) {
+      const barS = new THREE.Mesh(new THREE.BoxGeometry(0.07, MON.h + 0.12, 0.08), bezelMat);
+      barS.position.set(sx * (MON.w / 2 + 0.062), MON.y, MON.z - 0.004); this.scene.add(barS);
+    }
+    const trim = new THREE.Mesh(new THREE.BoxGeometry(MON.w + 0.10, 0.012, 0.02), brassMat);
+    trim.position.set(0, MON.y - MON.h / 2 - 0.108, MON.z + 0.02); this.scene.add(trim);
     this.monitorMesh = mon;
   }
 
   _buildPinsetter() {
     const metal = new THREE.MeshStandardMaterial({ color: 0x8a9099, roughness: 0.35, metalness: 0.85 });
-    const yellow = new THREE.MeshStandardMaterial({ color: 0xffc21a, roughness: 0.45, metalness: 0.2 });
-    const red = new THREE.MeshStandardMaterial({ color: 0xd9362b, roughness: 0.5 });
+    const brass = new THREE.MeshStandardMaterial({ color: 0xd4a259, roughness: 0.4, metalness: 0.5 });
+    const dark = new THREE.MeshStandardMaterial({ color: 0x15181c, roughness: 0.55, metalness: 0.3 });
     // sweep bar (rake)
     const sw = new THREE.Group();
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.085, 0.05), yellow); bar.position.y = 0; sw.add(bar);
-    const pad = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.16, 0.02), red); pad.position.set(0, -0.09, 0.02); sw.add(pad);
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.085, 0.05), brass); bar.position.y = 0; sw.add(bar);
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(1.08, 0.16, 0.02), dark); pad.position.set(0, -0.09, 0.02); sw.add(pad);
     for (const sx of [-1, 1]) { const arm = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 1.5), metal); arm.position.set(sx * 0.5, 0, -0.75); sw.add(arm); }
-    sw.position.set(0, 1.25, -13.35); sw.visible = false; sw.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+    sw.position.set(0, 1.25, DECK.sweepInZ); sw.visible = false; sw.traverse((o) => { if (o.isMesh) o.castShadow = true; });
     this.scene.add(sw); this.sweep = sw;
     // rack/resetter plate with 10 cups
     const rk = new THREE.Group();
     const plate = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.05, 0.9), metal); rk.add(plate);
     const spots = pinSpots();
-    for (const s of spots) { const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 0.1, 14), metal); cup.position.set(s.x, -0.06, s.z - (-13.55)); rk.add(cup); }
-    rk.position.set(0, 1.25, -13.55); rk.visible = false; rk.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+    for (const s of spots) { const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 0.1, 14), metal); cup.position.set(s.x, -0.06, s.z - DECK.rackZ); rk.add(cup); }
+    rk.position.set(0, 1.25, DECK.rackZ); rk.visible = false; rk.traverse((o) => { if (o.isMesh) o.castShadow = true; });
     this.scene.add(rk); this.rackPlate = rk;
   }
 
@@ -278,10 +339,49 @@ export class BowlingGame {
   }
 
   /* ------------------------- lifecycle ------------------------- */
+  /** v1.1: 3D home — the real multi-lane alley, racked pins and marble ball, breathing camera. */
+  enterHome() {
+    this.multi = null; this.pendingResult = null;
+    this.rules = null; this.state = 'home'; this.homeT = 0;
+    this.pinsetter = null; this.ballReturn = null;
+    const spots = pinSpots(); const hm = {}; for (const s of spots) hm[s.id] = s;
+    for (let id = 1; id <= 10; id++) {
+      const pm = this.pinMeshes[id];
+      pm.wrap.visible = true; pm.wrap.position.set(hm[id].x, 0, hm[id].z);
+      pm.wrap.quaternion.identity(); pm.wrap.scale.setScalar(1);
+    }
+    if (this.sweep) this.sweep.visible = false;
+    if (this.rackPlate) this.rackPlate.visible = false;
+    this.ballGroup.visible = true;
+    this.ballMesh.position.set(0.15, BALL_R + 0.001, 0.95);
+    this.ballMesh.quaternion.setFromEuler(new THREE.Euler(0.5, 0.9, 0.2));
+    this.camState = 'home';
+    this._drawMonitor(false);
+  }
+
+  _updateHomeCamera() {
+    const cam = this.camera; const t = this.homeT;
+    const w = this.app.width || innerWidth, h = this.app.height || innerHeight;
+    const portrait = w < h;
+    const fov = portrait ? 52 : 36;
+    if (Math.abs(cam.fov - fov) > 0.05) { cam.fov = fov; cam.updateProjectionMatrix(); }
+    const sway = Math.sin(t * 0.11);
+    const breathe = Math.sin(t * 0.07);
+    const pos = new THREE.Vector3(sway * (portrait ? 0.32 : 0.60), 1.16 + Math.sin(t * 0.09) * 0.08, 2.60 + breathe * 0.40);
+    const subj = new THREE.Vector3(sway * 0.36, 0.17, -12.6);
+    const dir = subj.clone().sub(pos).normalize();
+    const right = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 1, 0)).normalize();
+    const shift = portrait ? 0 : 0.62;
+    const tgt = subj.clone().addScaledVector(right, -shift);
+    cam.position.copy(pos); cam.lookAt(tgt);
+  }
+
   start(mode, opts = {}) {
     this.mode = mode; // classic | spare
     this.opts = opts;
     this.rules = new BowlingRules(mode, opts);
+    this.multi = opts.multi ? { slot: opts.slot | 0, names: (opts.names || []).slice() } : null;
+    this.pendingResult = null; this.shotSeq = 0;
     if (!this.physics) this.physics = new BowlingPhysics(this.RAPIER);
     this.physics.clearBall();
     this.aim = { x: 0.0, power: 0.78, angle: 0, spin: 0.2 };
@@ -291,14 +391,15 @@ export class BowlingGame {
     this.camView.pos.set(this.aim.x * 0.4, 1.3, 2.75); this.camView.tgt.set(0, 0.05, -3.6);
     this.state = 'aim';
     this.aiPending = false;
-    this.app.audio.startLoop('amb_bowling', { gain: 0.28 });
+    this.zoom = null; this.pendingResult = null; this._showOn = false;
     this._beginBall(true);
   }
 
   stop() {
-    this.app.audio.stopLoop('bowl_roll_loop'); this.app.audio.stopLoop('bowl_machine_loop'); this.app.audio.stopLoop('amb_bowling');
+    this.app.audio.stopLoop('bowl_roll_loop'); this.app.audio.stopLoop('bowl_machine_loop');
     if (this.physics) this.physics.clearBall();
     this.state = 'idle';
+    this.zoom = null;
   }
 
   _standingNow() {
@@ -333,6 +434,7 @@ export class BowlingGame {
 
   _afterRackIn() {
     this.app.audio.stopLoop('bowl_machine_loop');
+    if (this.state !== 'pinsetter') return;   // a roll that started meanwhile must not be clobbered
     this._startAIM();
   }
 
@@ -344,17 +446,23 @@ export class BowlingGame {
   }
 
   _updateHud() {
-    const r = this.rules;
+    const r = this.rules; if (!r) return;
     const hud = {
       mode: this.mode, state: this.state,
       x: this.aim.x, power: this.aim.power, angle: this.aim.angle, spin: this.aim.spin,
       playerName: r.playerName(), isAI: r.isAI(), frame: r.frame, ball: r.ballInFrame,
       stage: r.stage, stageName: this.mode === 'spare' ? SPARE_STAGES[Math.min(4, r.stage)].name : '',
       message: this.hudMessage || '',
+      game: (r.gameIndex | 0) + 1, games: r.games || 1,
+      players: r.players, turn: r.turn, names: r.names || null,
+      myTurn: this._myTurn(), canThrow: this._canThrow(),
+      totals: this.mode === 'classic' ? r.totals() : [],
     };
     this.hudState = hud;
     this.app.onHud && this.app.onHud(hud);
   }
+
+  _canThrow() { return this.state === 'aim' && !!this.rules && !this.rules.isAI() && this._myTurn() && !this.pinsetter; }
 
   _crtState() {
     const r = this.rules;
@@ -363,86 +471,118 @@ export class BowlingGame {
       const pinMap = Array.from({ length: 10 }, (_, i) => standing.includes(i + 1));
       return { mode: 'spare', stage: r.stage, stageResults: r.stageResults, stageName: SPARE_STAGES[Math.min(4, r.stage)].name, pinMap, ballInFrame: r.stageBalls, message: this.hudMessage || '', done: r.done };
     }
-    const np = r.rolls.length;
+    const np = r.players;
     const fs = r.rolls.map((rr) => BowlingRules.frameScores(rr));
     return {
-      mode: 'classic', players: Array.from({ length: np }, (_, i) => r.playerName(i)), rolls: r.rolls, frameScores: fs, totals: r.totals(),
+      mode: 'classic', players: Array.from({ length: np }, (_, i) => r.playerName(i)), rolls: r.rolls, frameScores: fs,
+      totals: r.gameTotals ? r.gameTotals() : r.totals(),
+      grandTotals: r.totals(), game: (r.gameIndex | 0) + 1, games: r.games || 1,
       frame: r.frame, turnPlayer: r.turn, turn: r.turn, turnName: r.playerName(), message: this.hudMessage || '', done: r.done,
     };
   }
 
-  _drawCRT() { this.app.crt && this.app.crt.drawScore(this._crtState()); }
-
-  _drawMonitor() {
-    if (!this.monCanvas) return;
-    const ctx = this.monCanvas.getContext('2d'); const W = 512, H = 256;
-    ctx.fillStyle = '#071711'; ctx.fillRect(0, 0, W, H);
-    ctx.fillStyle = '#0e3a2a'; ctx.fillRect(8, 8, W - 16, H - 16);
-    ctx.fillStyle = '#bfeedd'; ctx.textBaseline = 'middle';
-    const r = this.rules;
-    if (r) {
-      if (this.mode === 'spare') {
-        ctx.font = 'bold 26px monospace'; ctx.textAlign = 'left'; ctx.fillText('SPARE CHALLENGE', 24, 38);
-        ctx.font = 'bold 22px monospace'; ctx.fillText(`STAGE ${Math.min(5, r.stage + 1)}/5 · ${SPARE_STAGES[Math.min(4, r.stage)].name}`, 24, 78);
-        ctx.font = 'bold 70px monospace'; ctx.fillText(`${r.stageResults.filter(Boolean).length} ✓`, 24, 160);
-      } else {
-        ctx.font = 'bold 24px monospace'; ctx.textAlign = 'left'; ctx.fillText(`FRAME ${Math.min(10, r.frame + 1)}/10`, 22, 36);
-        ctx.textAlign = 'right'; ctx.fillText(r.playerName(), W - 22, 36);
-        const t = r.totals();
-        ctx.font = 'bold 84px monospace'; ctx.textAlign = 'center';
-        ctx.fillStyle = '#ffe066'; ctx.fillText(`${t[r.turn] ?? 0}`, W / 2, 140);
-        ctx.font = 'bold 20px monospace'; ctx.fillStyle = '#bfeedd'; ctx.fillText(t.length > 1 ? `P1 ${t[0]}  ·  P2 ${t[1]}` : `TOTAL ${t[0]}`, W / 2, 214);
-      }
+  /** The 3D overhead monitor: live CRT scoreboard + the gag show animation drawn onto the same glass. */
+  _drawMonitor(show = false) {
+    if (!this.monCanvas || !this.monCtx) return;
+    const ctx = this.monCtx, W = this.monCanvas.width, H = this.monCanvas.height;
+    if (!this.rules) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.fillStyle = '#04100b'; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#0c3527'; ctx.fillRect(14, 14, W - 28, H - 28);
+      ctx.fillStyle = '#bfeedd'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = '700 118px "Arial Narrow", "Helvetica Neue", Arial, sans-serif'; ctx.fillText('CUE & LANE', W / 2, H * 0.40);
+      ctx.fillStyle = '#d8a454'; ctx.font = '700 62px "Arial Narrow", "Helvetica Neue", Arial, sans-serif'; ctx.fillText('BOWLING  /  LANE 01', W / 2, H * 0.62);
+      ctx.fillStyle = 'rgba(191,238,221,0.7)'; ctx.font = '600 34px "Arial Narrow", Arial, sans-serif'; ctx.fillText('TEN-PIN  ·  OPEN PLAY', W / 2, H * 0.78);
+      this.monTex.needsUpdate = true; return;
+    }
+    ctx.setTransform(W / 660, 0, 0, H / 400, 0, 0);
+    try { this.app.crt.drawScoreTo(ctx, this._crtState()); } catch (e) { /* never break the game for a draw error */ }
+    if (show && this.app.crt.anim) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      this.app.crt.renderShowTo(ctx, W, H);
     }
     this.monTex.needsUpdate = true;
   }
+  _drawCRT() { this._drawMonitor(false); }
 
-  /* ------------------------- input ------------------------- */
+  /* ------------------------- input: drag to move · flick up to throw ------------------------- */
   attachInput(el) {
     if (this.bound) return; this.bound = true;
     el.addEventListener('pointerdown', (e) => {
       el.setPointerCapture && el.setPointerCapture(e.pointerId);
-      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), mode: null });
+      const now = performance.now();
+      this.pointers.set(e.pointerId, { sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY, t0: now, moved: 0, mode: null, samples: [{ x: e.clientX, y: e.clientY, t: now }] });
     });
     el.addEventListener('pointermove', (e) => {
       const p = this.pointers.get(e.pointerId); if (!p) return;
       const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
-      if (this.state !== 'aim' || this.rules.isAI()) return;
-      if (!p.mode) { const tx = e.clientX - p.sx, ty = e.clientY - p.sy; if (Math.abs(tx) + Math.abs(ty) < 8) return; p.mode = Math.abs(ty) > Math.abs(tx) * 0.8 ? 'throw' : 'move'; }
-      if (p.mode === 'move') {
-        this.aim.x = clamp(this.aim.x + dx * 0.0016, -0.40, 0.40);
-        this._updateHud();
-      } else if (p.mode === 'throw') {
-        const up = clamp((p.sy - e.clientY), 0, 150);
-        this.aim.power = clamp(up / 140, 0.05, 1);
-        this.aim.angle = clamp((e.clientX - p.sx) * 0.045, -3.5, 3.5);
+      p.moved += Math.abs(dx) + Math.abs(dy);
+      const tx = e.clientX - p.sx, ty = e.clientY - p.sy;
+      if (!p.mode && p.moved > 10) p.mode = Math.abs(tx) > Math.abs(ty) * 1.1 ? 'move' : 'flick';
+      if (p.mode === 'move' && this._canThrow()) {
+        // walk the ball left / right along the approach
+        this.aim.x = clamp(this.aim.x + dx * 0.0017, -0.40, 0.40);
         this._updateHud();
       }
+      if (p.samples.length > 14) p.samples.shift();
+      p.samples.push({ x: e.clientX, y: e.clientY, t: performance.now() });
     });
     const up = (e) => {
       const p = this.pointers.get(e.pointerId); this.pointers.delete(e.pointerId);
       if (!p) return;
-      if (p.mode === 'throw' && this.state === 'aim' && !this.rules.isAI()) {
-        if (this.aim.power > 0.1) this._doThrow({ x: this.aim.x, speed: 5.0 + this.aim.power * 4.8, angleDeg: this.aim.angle, spin: this.aim.spin });
+      const now = performance.now();
+      if (p.mode === 'flick' && this._canThrow()) {
+        const dur = Math.max(24, now - p.t0);
+        const dyTotal = p.sy - e.clientY, dxTotal = e.clientX - p.sx;
+        if (dyTotal < 36) return;                         // must be an upward flick
+        const vUp = dyTotal / dur;                        // px / ms  → ball speed
+        const power = clamp((vUp - 0.22) / 1.5, 0.08, 1);
+        // swipe tilt = launch angle (deg)
+        const angleDeg = clamp((dxTotal / Math.max(1, dyTotal)) * 7.5, -3.5, 3.5);
+        // curve = horizontal speed late in the swipe minus early → hook
+        const s = p.samples || [];
+        let curve = 0;
+        if (s.length >= 4) {
+          const mid = Math.floor(s.length / 2);
+          const v1 = (s[mid].x - s[0].x) / Math.max(8, s[mid].t - s[0].t);
+          const v2 = (s[s.length - 1].x - s[mid].x) / Math.max(8, s[s.length - 1].t - s[mid].t);
+          curve = v2 - v1;
+        }
+        const spin = clamp(-curve * 4.5, -0.9, 0.9);      // bending right at the end → right hook (−spin)
+        this._doThrow({ x: this.aim.x, speed: 4.6 + power * 4.4, angleDeg, spin });
       }
     };
     el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
   }
 
-  uiSetAim(delta) { Object.assign(this.aim, delta); this._updateHud(); }
-  uiThrow() { if (this.state !== 'aim' || this.rules.isAI()) return; this._doThrow({ x: this.aim.x, speed: 5.0 + this.aim.power * 4.8, angleDeg: this.aim.angle, spin: this.aim.spin }); }
+  uiSetAim(delta) { if (!this._myTurn()) return; Object.assign(this.aim, delta); this._updateHud(); }
+  uiThrow() { if (!this._canThrow()) return; this._doThrow({ x: this.aim.x, speed: 4.6 + this.aim.power * 4.4, angleDeg: 0, spin: this.aim.spin }); }
+  /** Timing-gauge throw: power/spin locked by the player's taps (no sliders). */
+  uiThrowGauge(power, spin) {
+    if (!this._canThrow()) return;
+    const p = clamp(power, 0.05, 1);
+    this.aim.power = p; this.aim.spin = clamp(spin, -0.9, 0.9); this.aim.angle = 0;
+    this._updateHud();
+    this._doThrow({ x: this.aim.x, speed: 4.6 + p * 4.4, angleDeg: 0, spin: this.aim.spin });
+  }
 
   /* ------------------------- throw & roll ------------------------- */
-  _doThrow(shot) {
+  _doThrow(shot, remote = false) {
     this.state = 'rolling';
     this.rollTime = 0; this.settleT = 0; this.pinsHitThisRoll = 0;
+    this.deckTime = 0; this._stillT = 0; this._soundCount = 0; this._lastGutter = 0;
     this.slowmoDone = false; this.timeScale = 1; this.slowmoT = 0;
+    this.zoom = null;
     this.rollShot = shot;
     this.physics.launchBall(shot);
     this.camState = 'follow';
     this.ballReturn = null;
-    this.app.audio.play('pool_cue', { volume: 0.4, rate: 1.1 });
-    this.app.audio.startLoop('bowl_roll_loop', { gain: 0.4, rate: 0.8 + (shot.speed - 5) / 10 });
+    this.app.audio.play('pool_cue', { volume: 0.30, rate: 1.15 });
+    this.app.audio.startLoop('bowl_roll_loop', { gain: 0.30, rate: 0.8, wanted: true });
+    if (!remote && this.multi) {
+      this.shotSeq = (this.rules.rollCount ? this.rules.rollCount() : 0) + 1;
+      this.onShot && this.onShot({ seq: this.shotSeq, by: this.multi.slot, x: shot.x, speed: shot.speed, angleDeg: shot.angleDeg, spin: shot.spin });
+    }
     this._updateHud();
   }
 
@@ -454,91 +594,141 @@ export class BowlingGame {
     const n = standing.length;
     let shot;
     if (n === 10 || (this.mode === 'classic' && this.rules.ballInFrame === 0 && n === 10)) {
-      // strike ball: pocket hit
-      const base = { x: 0.10, speed: 8.3, angleDeg: 0, spin: 0.2 };
+      // strike ball: pocket hit (right of head pin, slight entry angle, hook)
+      const base = { x: 0.105, speed: 8.05, angleDeg: 0, spin: 0.30 };
       shot = {
-        x: clamp(base.x + (Math.random() * 2 - 1) * 0.055 * noise, -0.38, 0.38),
-        speed: base.speed + (Math.random() * 2 - 1) * 0.25 * noise,
-        angleDeg: base.angleDeg + (Math.random() * 2 - 1) * 0.45 * noise,
-        spin: clamp(base.spin + (Math.random() * 2 - 1) * 0.12 * noise, -0.9, 0.9),
+        x: clamp(base.x + (Math.random() * 2 - 1) * 0.035 * noise, -0.30, 0.30),
+        speed: base.speed + (Math.random() * 2 - 1) * 0.20 * noise,
+        angleDeg: base.angleDeg + (Math.random() * 2 - 1) * 0.35 * noise,
+        spin: clamp(base.spin + (Math.random() * 2 - 1) * 0.10 * noise, -0.9, 0.9),
       };
     } else {
       const cx = standing.reduce((s, id) => s + pinX(id), 0) / Math.max(1, n);
-      const x0 = clamp(cx + (Math.random() * 2 - 1) * 0.05 * noise, -0.38, 0.38);
-      const ang = Math.atan2(cx - x0, 13.3) * 180 / Math.PI + (Math.random() * 2 - 1) * 0.4 * noise;
-      shot = { x: x0, speed: 7.9 + (Math.random() * 2 - 1) * 0.2 * noise, angleDeg: ang, spin: 0 };
+      const zToPins = 18.288;
+      const x0 = clamp(cx + (Math.random() * 2 - 1) * 0.04 * noise, -0.36, 0.36);
+      const ang = Math.atan2(cx - x0, zToPins) * 180 / Math.PI + (Math.random() * 2 - 1) * 0.35 * noise;
+      shot = { x: x0, speed: 7.7 + (Math.random() * 2 - 1) * 0.2 * noise, angleDeg: ang, spin: 0 };
     }
-    this.aim.x = shot.x; this.aim.angle = shot.angleDeg; this.aim.power = clamp((shot.speed - 5.0) / 4.8, 0.05, 1); this.aim.spin = shot.spin;
+    this.aim.x = shot.x; this.aim.angle = shot.angleDeg; this.aim.power = clamp((shot.speed - 4.6) / 4.4, 0.05, 1); this.aim.spin = shot.spin;
     this._updateHud();
     this._doThrow(shot);
+  }
+
+  /** Replay another client's throw (online room). */
+  applyRemoteShot(p) {
+    if (!p) return;
+    this.shotSeq = p.seq;
+    this.aim.x = p.x; this.aim.power = clamp((p.speed - 4.6) / 4.4, 0.05, 1); this.aim.angle = p.angleDeg; this.aim.spin = p.spin;
+    this._updateHud();
+    this._doThrow({ x: p.x, speed: p.speed, angleDeg: p.angleDeg, spin: p.spin }, true);
+    this.shotSeq = p.seq;
+  }
+
+  /** Authoritative result from the thrower: arrives while the local replay still rolls, or after it settled. */
+  applyRemoteBowlResult(res) {
+    if (!res) return;
+    if (this.state === 'rolling' || this.state === 'impact') { this.pendingResult = res; return; }
+    if (this.state === 'await') { this._applyRemoteResult(res); return; }
+  }
+
+  _applyRemoteResult(res) {
+    if (!res) return;
+    try {
+      this.rules.applyState(res.rules);
+      this.physics.removePins(res.fallen || []);
+      const out = {
+        ...res.out, pins: res.pins | 0, frameOver: !!res.out.frameOver, gameOver: !!res.out.gameOver, gameEnd: !!res.out.gameEnd,
+        strike: !!res.out.strike, spare: !!res.out.spare, gutter: !!res.out.gutter,
+      };
+      this._presentOutcome(out, res.fallen || [], res.standing || [], res.kind || null);
+    } catch (e) {
+      console.error('[bowling] remote result apply failed', e);
+      this._beginBall();
+    }
   }
 
   /* ------------------------- frame update ------------------------- */
   update(dt) {
     if (!this.ready || this.state === 'idle') return;
+    if (this.state === 'home') { this.homeT += dt; this._updateHomeCamera(); return; }
     dt = Math.min(dt, 0.05);
     this.aimTime += dt;
-    // pinsetter / rack animations
     if (this.pinsetter) this._updatePinsetter(dt);
     if (this.ballReturn) this._updateBallReturn(dt);
-    // AI
     if (this.aiPending && this.state === 'aim' && !this.pinsetter) {
       this.aiTimer -= dt;
       if (this.aiTimer <= 0) { this.aiPending = false; this._scheduleAI(); }
     }
-    // slow-mo handling
     if (this.slowmoT > 0) { this.slowmoT -= dt; this.timeScale = this.slowmoT > 0 ? 0.45 : 1; } else this.timeScale = 1;
-    // physics
     if (this.state === 'rolling' || this.state === 'impact') {
       const pdt = dt * this.timeScale;
       this.rollTime += dt;
-      this.physics.step(pdt);
-      this._handleEvents(dt);
-      this._syncPinsFromPhysics();
-      this._syncBallFromPhysics(dt);
-      // roll loop sound follows ball speed
+      try {
+        this.physics.step(pdt);
+        this._handleEvents(dt);
+        this._syncPinsFromPhysics();
+        this._syncBallFromPhysics(dt);
+      } catch (e) {
+        console.error('[bowling] physics step failed — forcing settlement', e);
+        try { this._syncPinsFromPhysics(); } catch (_) {}
+        this._finishRoll(true);
+        this._updateCamera(dt);
+        return;
+      }
       const bs = this.physics.ballState;
-      if (!bs.inPit && !bs.inGutter) this.app.audio.updateLoop('bowl_roll_loop', { gain: clamp(0.12 + bs.speed / 12, 0.05, 0.6), rate: clamp(0.55 + bs.speed / 12, 0.5, 1.6) });
-      else this.app.audio.updateLoop('bowl_roll_loop', { gain: 0.06, rate: 0.7 });
-      // impact camera switch
-      if (this.camState === 'follow' && bs.z < -11.6) { this.camState = 'impact'; }
-      // settle check
-      if (this.rollTime > 1.2 && this.physics.isSettled() && (bs.inPit || bs.inGutter || bs.z < -13.0 || bs.speed < 0.4)) this.settleT += dt; else this.settleT = 0;
-      if (this.settleT > 0.75) this._finishRoll();
+      if (!bs.inPit && !bs.inGutter) this.app.audio.updateLoop('bowl_roll_loop', { gain: clamp(0.06 + bs.speed / 20, 0.05, 0.5), rate: clamp(0.6 + bs.speed / 13, 0.55, 1.55) });
+      else this.app.audio.updateLoop('bowl_roll_loop', { gain: 0.04, rate: 0.6 });
+      if (this.camState === 'follow' && bs.z < LANE.headPinZ + 1.6) this.camState = 'impact';
+      // ---- v1.1 soft-lock fix: layered settle detection + hard timeout ----
+      if (bs.z < LANE.headPinZ + 2.2 || bs.inPit || bs.inGutter) this.deckTime += dt; else this.deckTime = 0;
+      let motion = 0;
+      try {
+        if (this.physics.ball) { const v = this.physics.ball.body.linvel(); motion = Math.max(motion, Math.hypot(v.x, v.y, v.z)); }
+        for (const p of this.physics.pins) { if (p.removed) continue; const v = p.body.linvel(); motion = Math.max(motion, Math.hypot(v.x, v.y, v.z) * 3); }
+      } catch (_) { motion = 0; }
+      if (motion < 0.12) this._stillT += dt; else this._stillT = 0;
+      let settled = true;
+      try { settled = this.physics.isSettled(); } catch (_) { settled = true; }
+      const calm = settled || this._stillT > 0.7;     // jitter watchdog
+      if (this.rollTime > 1.1 && calm && (bs.inPit || bs.inGutter || bs.z < LANE.headPinZ + 0.2 || bs.speed < 0.4)) this.settleT += dt; else this.settleT = 0;
+      if (this.settleT > 0.7) this._finishRoll();
+      else if (this.deckTime > 4.2 || this.rollTime > 8.0) this._finishRoll(true);   // guaranteed settlement
     }
-    // pins meshes follow physics (also after settle) — except while the pinsetter is animating
     if (!this.pinsetter) this._syncPinsFromPhysics();
-    // resting ball follows the chosen start position while aiming
     if (this.state === 'aim' && !this.ballReturn && this.ballGroup.visible) {
       this.ballMesh.position.set(this.aim.x, BALL_R + 0.001, 0.06);
       this.ballMesh.quaternion.identity();
     }
+    // monitor glass: show the gag animation while it runs, then restore the scoreboard
+    const showOn = !!(this.app.crt && this.app.crt.anim);
+    if (showOn) { this._drawMonitor(true); this._showOn = true; }
+    else if (this._showOn) { this._showOn = false; this._drawMonitor(false); }
     this._updateCamera(dt);
   }
 
   _handleEvents(dt) {
-    const a = this.app.audio; const ev = this.physics.contactEvents;
+    const a = this.app.audio; const ev = this.physics.contactEvents; if (!ev) return;
     for (const e of ev) {
-      if (e.type === 'pinHit' && e.speed > 0.9) {
+      if (e.type === 'pinHit') {
         this.pinsHitThisRoll++;
         const now = performance.now();
-        if (!this.slowmoDone && e.speed > 2.2) {
-          this.slowmoDone = true; this.slowmoT = 0.75; this.camState = 'impact';
-        }
-        if (now - this.lastPinSoundT > 45) {
+        if (!this.slowmoDone && e.speed > 2.2) { this.slowmoDone = true; this.slowmoT = 0.7; this.camState = 'impact'; }
+        if (now - this.lastPinSoundT > 38) {
           this.lastPinSoundT = now;
-          const v = clamp(e.speed / 9, 0.2, 1);
-          if (this.pinsHitThisRoll <= 2) a.play('bowl_pin_hit', { volume: 0.5 + v * 0.5, rate: clamp(0.9 + Math.random() * 0.2, 0.9, 1.2) });
-          else a.play('bowl_pin_knock', { volume: 0.3 + v * 0.35, rate: 0.95 + Math.random() * 0.25 });
-          if (this.pinsHitThisRoll === 3) a.play('bowl_pins_fx', { volume: 0.65 });
+          const v = clamp(e.speed / 9, 0.25, 1);
+          if (this.pinsHitThisRoll <= 2) a.play('bowl_pin_hit', { volume: 0.55 + v * 0.45, rate: clamp(0.9 + Math.random() * 0.2, 0.9, 1.2) });
+          else a.play('bowl_pin_knock', { volume: 0.35 + v * 0.35, rate: 0.95 + Math.random() * 0.25 });
+          if (this.pinsHitThisRoll === 3) a.play('bowl_pins_fx', { volume: 0.7 });
+          this._soundCount = (this._soundCount || 0) + 1;
         }
-      } else if (e.type === 'gutter' && e.speed > 0.5) {
+      } else if (e.type === 'gutter' && e.speed > 0.4) {
         const now = performance.now();
-        if (now - (this._lastGutter || 0) > 700) { this._lastGutter = now; a.play('bowl_gutter', { volume: 0.75 }); }
+        if (now - (this._lastGutter || 0) > 600) { this._lastGutter = now; a.play('bowl_gutter', { volume: 0.7 }); }
       } else if (e.type === 'pinPin') {
         const now = performance.now();
-        if (now - this.lastPinSoundT > 70 && e.speed > 0.35) {
+        if (now - this.lastPinSoundT > 60 && e.speed > 0.3) {
           this.lastPinSoundT = now; a.play('hit_plate', { volume: clamp(0.15 + e.speed * 0.15, 0.1, 0.4), rate: 0.85 + Math.random() * 0.4 });
+          this._soundCount = (this._soundCount || 0) + 1;
         }
       }
     }
@@ -546,10 +736,10 @@ export class BowlingGame {
 
   _syncPinsFromPhysics() {
     const L = LANE;
+    if (!this.physics) return;
     for (const ps of this.physics.pinStates()) {
       const pm = this.pinMeshes[ps.id]; if (!pm) continue;
       if (ps.removed) { pm.wrap.visible = false; continue; }
-      // hide pins that fell behind the pin curtain into the pit
       const inPit = ps.z < L.pitStart - 0.02 || ps.y < -0.18;
       if (inPit) { pm.wrap.visible = false; continue; }
       if (!this.pinsetter || this.pinsetter.kind !== 'rack-in') pm.wrap.visible = true;
@@ -564,26 +754,52 @@ export class BowlingGame {
     if (!b) return;
     const t = b.body.translation(), r = b.body.rotation();
     const inPit = this.physics.ballState.inPit || t.z < LANE.pitStart - 0.05;
-    if (inPit) {
-      // hide behind curtain once in the pit
-      this.ballGroup.visible = false; return;
-    }
+    if (inPit) { this.ballGroup.visible = false; return; }
     this.ballGroup.visible = true;
     this.ballMesh.position.set(t.x, t.y, t.z);
     this.ballMesh.quaternion.set(r.x, r.y, r.z, r.w);
   }
 
-  _finishRoll() {
+  _finishRoll(force = false) {
+    if (this.state !== 'rolling' && this.state !== 'impact') return;
     const a = this.app.audio;
-    a.stopLoop('bowl_roll_loop');
-    const standingBefore = this.rules.standingPins();
-    const fallen = this.physics.fallenPinIds();
+    try { a.stopLoop('bowl_roll_loop'); } catch (_) {}
+    let fallen = [], standingAfter = [];
+    try {
+      const standingBefore = this.rules.standingPins();
+      fallen = this.physics.fallenPinIds();
+      standingAfter = standingBefore.filter((id) => !fallen.includes(id));
+    } catch (e) { console.error('[bowling] settle read failed', e); }
     const pinsDown = fallen.length;
-    const standingAfter = standingBefore.filter((id) => !fallen.includes(id));
-    const out = this.rules.recordRoll(pinsDown, { standingAfter });
-    this.lastOutcome = out;
-    this.hudMessage = out.message || '';
-    // ---- big CRT show selection
+    try {
+      if (this.multi) {
+        if (this._myTurn()) {
+          const out = this.rules.recordRoll(pinsDown, { standingAfter });
+          const kind = this._pickShowKind(out, pinsDown, standingAfter);
+          const res = {
+            seq: this.shotSeq, pins: pinsDown, fallen, standing: standingAfter, kind,
+            out: { strike: !!out.strike, spare: !!out.spare, gutter: !!out.gutter, frameOver: !!out.frameOver, gameOver: !!out.gameOver, gameEnd: !!out.gameEnd, message: out.message || '' },
+            rules: this.rules.serialize(),
+          };
+          this.onShotEnd && this.onShotEnd(res);
+          this._presentOutcome(out, fallen, standingAfter, kind);
+        } else {
+          this.state = 'await';
+          if (this.pendingResult) { const pr = this.pendingResult; this.pendingResult = null; this._applyRemoteResult(pr); }
+        }
+        return;
+      }
+      const out = this.rules.recordRoll(pinsDown, { standingAfter });
+      const kind = this._pickShowKind(out, pinsDown, standingAfter);
+      this._presentOutcome(out, fallen, standingAfter, kind);
+    } catch (e) {
+      console.error('[bowling] finish roll failed — recovering', e);
+      this.state = 'aim'; this.camState = 'aim'; this.zoom = null; this.hudMessage = '';
+      try { this._updateHud(); } catch (_) {}
+    }
+  }
+
+  _pickShowKind(out, pinsDown, standingAfter) {
     let kind = null;
     if (out.strike) {
       const streak = this.rules.strikeStreak(this.rules.turn);
@@ -591,44 +807,66 @@ export class BowlingGame {
     } else if (out.spare) kind = 'spare';
     else if (out.gutter) kind = 'gutter';
     else if (this.rules.mode === 'classic' && pinsDown > 0 && standingAfter.length > 0 && BowlingRules.isSplit(standingAfter)) kind = 'split';
-    this._drawCRT(); this._drawMonitor();
+    return kind;
+  }
+
+  _presentOutcome(out, fallen, standingAfter, kind) {
+    const a = this.app.audio;
+    if (out.pins === undefined) out.pins = fallen.length;
+    this.lastOutcome = out;
+    this.hudMessage = out.message || '';
+    this._drawMonitor(false);
+    let showDur = 0;
     if (kind) {
       this.app.crt.play(kind);
+      showDur = this.app.crt.durationOf(kind);
       const list = CRT_SOUNDS[kind] || [];
       list.forEach((n, i) => setTimeout(() => { a.play(n, { volume: 0.85 }); if (n === 'ann_strike') a.play(kind === 'turkey' ? 'bowl_fanfare' : 'bowl_strike', { volume: 0.8 }); }, i * 350));
-    } else if (pinsDown > 0) { a.play('pool_clack_med', { volume: 0.5 }); }
+    } else if (out.pins > 0) {
+      if (!this._soundCount) a.play('bowl_pin_hit', { volume: 0.75 });   // guarantee a pin sound whenever a pin went down
+      a.play('pool_clack_med', { volume: 0.35 });
+    }
     this._updateHud();
-    // ---- pinsetter sequence
-    const frameOver = out.frameOver;
-    const keepStanding = !frameOver && standingAfter.length > 0;
+    const frameOver = !!out.frameOver;
     this.state = 'pinsetter';
     this.pinsetter = {
-      kind: frameOver ? 'sweep-all' : 'sweep-fallen', t: 0, dur: frameOver ? 2.4 : 1.9,
-      fallen, keep: standingAfter, frameOver,
+      kind: frameOver ? 'sweep-all' : 'sweep-fallen', t: 0, dur: frameOver ? 2.2 : 1.7,
+      fallen: (fallen || []).slice(), keep: (standingAfter || []).slice(), frameOver,
       onDone: () => { this.pinsetter = null; this._afterSettle(out); },
     };
-    // physics: remove fallen pins right away (they are swept)
-    this.physics.removePins(fallen);
-    a.play('bowl_sweep', { volume: 0.6 });
-    a.startLoop('bowl_machine_loop', { gain: 0.14, rate: 1 });
-    this.camState = 'impact';
+    try { this.physics.removePins(fallen || []); } catch (_) {}
+    a.play('bowl_sweep', { volume: 0.55 });
+    a.startLoop('bowl_machine_loop', { gain: 0.14, rate: 1, wanted: true });
+    // camera flies to the real 3D overhead monitor for the score + gag show, then eases back
+    this._startMonitorZoom(Math.max(1.75, showDur + 1.15));
     this._updateHud();
   }
 
+  _startMonitorZoom(hold) {
+    const cam = this.camera;
+    this.camState = 'aim';   // base view to return to after the zoom
+    this.zoom = { phase: 'in', t: 0, hold, fromPos: cam.position.clone(), fromTgt: this.camView.tgt.clone(), fromFov: cam.fov };
+  }
+
   _afterSettle(out) {
-    this.app.audio.stopLoop('bowl_machine_loop');
+    try { this.app.audio.stopLoop('bowl_machine_loop'); } catch (_) {}
     this.hudMessage = out.message || '';
-    this._drawCRT(); this._drawMonitor(); this._updateHud();
+    this._drawMonitor(this._showOn); this._updateHud();
     if (out.gameOver) {
       this.state = 'over';
-      this.app.audio.play('ann_game_over', { volume: 0.85 });
-      if (this.rules.winner === 0) this.app.audio.play('ann_victory', { volume: 0.9 });
-      const total = this.rules.mode === 'spare' ? this.rules.stageResults.filter(Boolean).length : this.rules.totals()[0];
-      this.app.onGameOver && this.app.onGameOver({
-        mode: this.mode, winner: this.rules.winner,
-        message: this.rules.mode === 'spare' ? `스페어 챌린지 ${total}/5 성공!` : (this.rules.players === 2 ? `최종 점수 ${this.rules.totals()[0]} : ${this.rules.totals()[1]}` : `최종 점수 ${total}점!`),
-        score: total,
-      });
+      try {
+        this.app.audio.play('ann_game_over', { volume: 0.7 });
+        if (this.rules.winner === 0) this.app.audio.play('ann_victory', { volume: 0.8 });
+        const t = this.rules.totals();
+        let message = '';
+        if (this.rules.mode === 'spare') message = `스페어 챌린지 ${t[0]}/5 성공`;
+        else if (this.rules.players > 1) message = Array.from({ length: this.rules.players }, (_, i) => `${this.rules.playerName(i)} ${t[i]}`).join('   ·   ');
+        else message = this.rules.games > 1 ? `${this.rules.games}게임 총점 ${t[0]}점 · 평균 ${this.rules.averages()[0]}` : `최종 점수 ${t[0]}점`;
+        this.app.onGameOver && this.app.onGameOver({
+          mode: this.mode, winner: this.rules.winner, message, score: t[0], totals: t,
+          names: this.multi ? this.multi.names : null, games: this.rules.games,
+        });
+      } catch (e) { console.error('[bowling] game over handling failed', e); }
       return;
     }
     this._beginBall();
@@ -639,52 +877,49 @@ export class BowlingGame {
     const ps = this.pinsetter; ps.t += dt; const k = clamp(ps.t / ps.dur, 0, 1);
     const sw = this.sweep, rk = this.rackPlate;
     if (ps.kind === 'rack-in') {
-      // rack plate lowers pins into place (pins slide down from +0.35)
       rk.visible = true; sw.visible = false;
       const e = easeInOut(k);
       const y = lerp(1.05, 0.44, e);
-      rk.position.set(0, y, -13.55);
+      rk.position.set(0, y, DECK.rackZ);
       const drop = lerp(0.30, 0, e);
-      for (let id = 1; id <= 10; id++) { const pm = this.pinMeshes[id]; if (pm.wrap.visible) { pm.wrap.position.set(0, drop, 0); pm.wrap.quaternion.identity(); } }
+      for (let id = 1; id <= 10; id++) { const pm = this.pinMeshes[id]; if (pm.wrap.visible) { pm.wrap.position.set(pm.wrap.position.x, drop, pm.wrap.position.z); pm.wrap.quaternion.identity(); } }
       if (k > 0.9) rk.visible = false;
       if (k >= 1) { ps.onDone(); }
       return;
-    }
-    // sweep phases
-    const sweepIn = clamp(k / 0.22, 0, 1);          // drop bar in front of pins
-    const sweepThrough = clamp((k - 0.22) / 0.33, 0, 1); // push back
-    const sweepUp = clamp((k - 0.55) / 0.25, 0, 1);  // lift
+    }    const sweepIn = clamp(k / 0.22, 0, 1);
+    const sweepThrough = clamp((k - 0.22) / 0.33, 0, 1);
+    const sweepUp = clamp((k - 0.55) / 0.25, 0, 1);
     sw.visible = true; rk.visible = false;
     const barY = lerp(1.2, 0.13, easeInOut(sweepIn)) + easeInOut(sweepUp) * 1.05;
-    const barZ = lerp(-13.42, -14.42, easeInOut(sweepThrough));
+    const barZ = lerp(DECK.sweepInZ, DECK.sweepOutZ, easeInOut(sweepThrough));
     sw.position.set(0, barY, barZ);
-    // slide fallen pins with the bar
     if (sweepThrough > 0) {
       for (const id of ps.fallen) {
-        const pm = this.pinMeshes[id]; if (!pm.wrap.visible) continue;
-        pm.wrap.position.z = -14.0 - sweepThrough * 0.55;
+        const pm = this.pinMeshes[id]; if (!pm || !pm.wrap.visible) continue;
+        pm.wrap.position.z = LANE.pitStart + 0.06 - sweepThrough * 0.55;
         pm.wrap.position.y = -sweepThrough * 0.35;
         pm.wrap.rotation.x = -sweepThrough * 1.2;
         if (sweepThrough > 0.8) pm.wrap.visible = false;
       }
     }
-    // standing pins get lifted & replaced mid-sequence (respot) for non-frame-over
     if (ps.keep && ps.keep.length && k > 0.58 && k < 0.95) {
       rk.visible = true;
       const kk = (k - 0.58) / 0.37;
       const lift = Math.sin(kk * Math.PI) * 0.16;
-      rk.position.set(0, 0.44 + lift, -13.55);
+      rk.position.set(0, 0.44 + lift, DECK.rackZ);
       for (const id of ps.keep) {
         const pm = this.pinMeshes[id];
-        const h = this.physics.pins.find((p) => p.id === id).home;
-        pm.wrap.position.set(h.x, lift, h.z);
+        const pp = this.physics.pins.find((p) => p.id === id);
+        if (!pm || !pp) continue;
+        pm.wrap.position.set(pp.home.x, lift, pp.home.z);
         pm.wrap.quaternion.identity();
       }
     } else if (ps.keep && ps.keep.length && k >= 0.95) {
       rk.visible = false;
       for (const id of ps.keep) {
-        const pm = this.pinMeshes[id]; const h = this.physics.pins.find((p) => p.id === id).home;
-        pm.wrap.position.set(h.x, 0, h.z); pm.wrap.quaternion.identity();
+        const pm = this.pinMeshes[id]; const pp = this.physics.pins.find((p) => p.id === id);
+        if (!pm || !pp) continue;
+        pm.wrap.position.set(pp.home.x, 0, pp.home.z); pm.wrap.quaternion.identity();
       }
     }
     if (k > 0.86) sw.visible = false;
@@ -693,7 +928,6 @@ export class BowlingGame {
 
   _updateBallReturn(dt) {
     const br = this.ballReturn; br.t += dt; const k = clamp(br.t / br.dur, 0, 1);
-    // ball rolls back into place from the rack and settles on the approach spot
     const e = easeInOut(k);
     const sx = lerp(0.55, this.aim.x, e), sz = lerp(1.55, 0.06, e);
     this.ballGroup.visible = true;
@@ -705,30 +939,49 @@ export class BowlingGame {
   /* ------------------------- camera ------------------------- */
   _updateCamera(dt) {
     const cam = this.camera;
-    let goalPos, goalTgt, goalFov = 34;
-    const bs = this.physics.ballState;
-    if (this.camState === 'aim') {
-      goalPos = new THREE.Vector3(this.aim.x * 0.5, 1.3, 2.75);
-      goalTgt = new THREE.Vector3(this.aim.x * 0.45, 0.05, -3.6);
-      goalFov = 40;
-    } else if (this.camState === 'follow') {
-      const b = this.physics.ball;
-      const z = b ? Math.max(bs.z, -11.2) : 0; const bx = b ? bs.x : 0;
+    let goalPos, goalTgt, goalFov = 40;
+    const bs = this.physics ? this.physics.ballState : { x: 0, z: 0 };
+    if (this.camState === 'follow') {
+      const hasBall = !!this.physics.ball;
+      const z = hasBall ? Math.max(bs.z, LANE.headPinZ + 2.0) : 0; const bx = hasBall ? bs.x : 0;
       goalPos = new THREE.Vector3(bx * 0.45, 0.6, z + 2.35);
       goalTgt = new THREE.Vector3(bx * 0.5, 0.12, z - 3.2);
-      goalFov = 40;
+    } else if (this.camState === 'impact' && this.zoom) {
+      goalPos = new THREE.Vector3(1.22, 0.52, DECK.camImpactZ);
+      goalTgt = new THREE.Vector3(0, 0.17, DECK.camImpactTgtZ);
+    } else if (this.camState === 'impact') {
+      goalPos = new THREE.Vector3(1.22, 0.52, DECK.camImpactZ);
+      goalTgt = new THREE.Vector3(0, 0.17, DECK.camImpactTgtZ);
     } else {
-      // impact view from the right gutter side, low, looking at the pins
-      goalPos = new THREE.Vector3(1.22, 0.52, -12.15);
-      goalTgt = new THREE.Vector3(0, 0.17, -13.55);
-      goalFov = 40;
+      goalPos = new THREE.Vector3(this.aim.x * 0.5, 1.3, 2.75);
+      goalTgt = new THREE.Vector3(this.aim.x * 0.45, 0.05, -3.6);
     }
     const k = 1 - Math.exp(-dt * (this.camState === 'follow' ? 7.5 : 4.2));
     this.camView.pos.lerp(goalPos, k); this.camView.tgt.lerp(goalTgt, k);
     this.camFov = lerp(this.camFov, goalFov, k);
-    cam.fov = this.camFov; cam.updateProjectionMatrix();
-    cam.position.copy(this.camView.pos);
-    cam.lookAt(this.camView.tgt);
+    let pos = this.camView.pos, tgt = this.camView.tgt, fov = this.camFov;
+    // ---- 3D overhead monitor zoom (ease-in-out in → hold → out) ----
+    const z = this.zoom;
+    if (z) {
+      z.t += dt;
+      const inDur = 0.85, outDur = 0.85;
+      const mPos = MON_CAM.pos, mTgt = MON_CAM.tgt, mFov = MON_CAM.fov;
+      if (z.phase === 'in') {
+        const e = easeInOut(clamp(z.t / inDur, 0, 1));
+        pos = z.fromPos.clone().lerp(mPos, e); tgt = z.fromTgt.clone().lerp(mTgt, e); fov = lerp(z.fromFov, mFov, e);
+        if (z.t >= inDur) { z.phase = 'hold'; z.t = 0; }
+      } else if (z.phase === 'hold') {
+        pos = mPos.clone(); tgt = mTgt.clone(); fov = mFov;
+        if (z.t >= z.hold) { z.phase = 'out'; z.t = 0; }
+      } else {
+        const e = easeInOut(clamp(z.t / outDur, 0, 1));
+        pos = mPos.clone().lerp(this.camView.pos, e); tgt = mTgt.clone().lerp(this.camView.tgt, e); fov = lerp(mFov, this.camFov, e);
+        if (z.t >= outDur) this.zoom = null;
+      }
+    }
+    if (Math.abs(cam.fov - fov) > 0.02) { cam.fov = fov; cam.updateProjectionMatrix(); }
+    cam.position.copy(pos);
+    cam.lookAt(tgt);
   }
 
   resize(w, h, dpr) { this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); }

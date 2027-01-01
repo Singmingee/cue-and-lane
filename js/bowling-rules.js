@@ -10,12 +10,30 @@ export const SPARE_STAGES = [
   { name: '7-10 스플릿', pins: [7, 10] },
 ];
 
+/** Accepts RTDB round-tripped scorecards (empty arrays come back null / absent) and rebuilds [player][frame][roll]. */
+function normalizeRolls(raw, players) {
+  const out = Array.from({ length: players }, () => Array.from({ length: 10 }, () => []));
+  if (!raw) return out;
+  const rows = Array.isArray(raw) ? raw : (typeof raw === 'object' ? Object.keys(raw).map((k) => raw[k]) : []);
+  for (let p = 0; p < players && p < rows.length; p++) {
+    const row = rows[p]; if (!row) continue;
+    const frames = Array.isArray(row) ? row : Object.keys(row).sort((a, b) => a - b).map((k) => row[k]);
+    for (let f = 0; f < 10 && f < frames.length; f++) {
+      const fr = frames[f]; if (!fr) continue;
+      out[p][f] = Array.isArray(fr) ? fr.map((v) => v | 0) : Object.keys(fr).sort((a, b) => a - b).map((k) => fr[k] | 0);
+    }
+  }
+  return out;
+}
+
 export class BowlingRules {
   constructor(mode, opts = {}) {
     this.mode = mode; // 'classic' | 'spare'
     this.players = opts.players ?? 1;
     this.aiLevel = opts.aiLevel ?? 'medium';
     this.solo = !!opts.solo;
+    this.names = Array.isArray(opts.names) ? opts.names.slice() : null; // online: nicknames by slot
+    this.multi = !!opts.multi;
     this.turn = 0;
     this.frame = 0; // 0..9
     this.ballInFrame = 0;
@@ -23,6 +41,10 @@ export class BowlingRules {
     this.rolls = Array.from({ length: this.players }, () => Array.from({ length: 10 }, () => []));
     this.done = false;
     this.winner = -1;
+    // v1.1: a classic session can be 1 / 2 / 3 / 5 games (each game = 10 frames, cumulative total + average)
+    this.games = mode === 'classic' ? Math.max(1, Math.min(5, opts.games | 0 || 1)) : 1;
+    this.gameIndex = 0;      // 0-based current game
+    this.gameRolls = [];     // completed games: [ { rolls } ]
     // spare challenge
     this.stage = 0;
     this.stageBalls = 0;
@@ -31,11 +53,48 @@ export class BowlingRules {
     this.stagePinsLeft = SPARE_STAGES[0].pins.slice();
   }
 
-  isAI(player = this.turn) { return !this.solo && this.mode === 'classic' && this.players === 1 && player === 1; }
+  isAI(player = this.turn) { return !this.solo && !this.multi && this.mode === 'classic' && this.players === 1 && player === 1; }
 
   playerName(p = this.turn) {
     if (this.mode === 'spare') return '스페어 챌린지';
-    return p === 0 ? '플레이어' : (this.players === 1 ? 'AI' : '플레이어 2');
+    if (this.names && this.names[p]) return this.names[p];
+    return p === 0 ? '플레이어' : (this.players === 1 ? 'AI' : `플레이어 ${p + 1}`);
+  }
+
+  /** Authoritative state for online sync. */
+  serialize() {
+    return {
+      mode: this.mode, turn: this.turn, frame: this.frame, ballInFrame: this.ballInFrame,
+      rolls: JSON.parse(JSON.stringify(this.rolls)), done: this.done, winner: this.winner,
+      games: this.games, gameIndex: this.gameIndex, gameRolls: JSON.parse(JSON.stringify(this.gameRolls)),
+      stage: this.stage, stageBalls: this.stageBalls, stageCleared: this.stageCleared,
+      stageResults: this.stageResults.slice(), stagePinsLeft: this.stagePinsLeft.slice(),
+      remaining: this._remainingAfterFirstBall ? this._remainingAfterFirstBall.slice() : null,
+    };
+  }
+
+  applyState(s) {
+    if (!s) return;
+    this.turn = s.turn | 0; this.frame = s.frame | 0; this.ballInFrame = s.ballInFrame | 0;
+    this.rolls = normalizeRolls(s.rolls, this.players);
+    this.done = !!s.done; this.winner = s.winner ?? -1;
+    this.games = s.games || 1; this.gameIndex = s.gameIndex | 0;
+    // Firebase drops empty arrays → normalize every archived game scorecard the same way
+    this.gameRolls = [];
+    const gr = s.gameRolls;
+    const list = Array.isArray(gr) ? gr : (gr && typeof gr === 'object' ? Object.keys(gr).sort((a, b) => a - b).map((k) => gr[k]) : []);
+    for (const g of list) { if (g) this.gameRolls.push({ rolls: normalizeRolls(g.rolls, this.players) }); }
+    this.stage = s.stage | 0; this.stageBalls = s.stageBalls | 0; this.stageCleared = !!s.stageCleared;
+    this.stageResults = (s.stageResults || []).slice();
+    this.stagePinsLeft = (s.stagePinsLeft || []).slice();
+    this._remainingAfterFirstBall = s.remaining ? s.remaining.slice() : undefined;
+  }
+
+  /** Total rolls recorded across all players (online shot sequence). */
+  rollCount() {
+    let n = 0;
+    for (const p of this.rolls) for (const f of p) n += f.length;
+    return n;
   }
 
   /** Which pin ids should be standing for the upcoming ball. */
@@ -103,25 +162,44 @@ export class BowlingRules {
   }
 
   _advanceFrame(res) {
-    // alternate players per frame (classic league style)
-    if (this.players === 2) {
-      if (this.turn === 0) { this.turn = 1; }
-      else { this.turn = 0; this.frame++; }
+    // rotate through every player each frame (league style): 2 players = alternate per frame, 3~4 players = round robin
+    if (this.players > 1) {
+      this.turn++;
+      if (this.turn >= this.players) { this.turn = 0; this.frame++; }
     } else {
       this.frame++;
     }
     if (this.frame >= 10) {
+      // finish this game → archive its scorecard
+      this.gameRolls.push({ rolls: JSON.parse(JSON.stringify(this.rolls)) });
+      if (this.gameIndex + 1 < this.games) {
+        // next game starts automatically, cumulative totals keep counting
+        this.gameIndex++;
+        this.turn = 0; this.frame = 0; this.ballInFrame = 0;
+        this.rolls = Array.from({ length: this.players }, () => Array.from({ length: 10 }, () => []));
+        this._remainingAfterFirstBall = undefined;
+        res.gameEnd = true;
+        res.gameOver = false;
+        res.message = `GAME ${this.gameIndex} 종료 — 다음 게임 시작`;
+        return;
+      }
       this.done = true;
       const t = this.totals();
-      this.winner = t[0] === t[1] ? -1 : (t[0] > t[1] ? 0 : 1);
+      let best = -1, bestV = -Infinity, tie = false;
+      for (let i = 0; i < t.length; i++) {
+        if (t[i] > bestV) { bestV = t[i]; best = i; tie = false; }
+        else if (t[i] === bestV) tie = true;
+      }
+      this.winner = tie ? -1 : best;
       res.gameOver = true;
+      res.gameEnd = true;
     }
   }
 
   _msg(res) {
-    if (res.strike) return '🦃 STRIKE!';
-    if (res.spare) return '✨ SPARE!';
-    if (res.gutter) return '😢 GUTTER...';
+    if (res.strike) return 'STRIKE!';
+    if (res.spare) return 'SPARE!';
+    if (res.gutter) return 'GUTTER...';
     return res.pins > 0 ? `${res.pins}핀!` : '';
   }
 
@@ -132,7 +210,7 @@ export class BowlingRules {
     const left = (info.standingAfter || []).slice();
     this.stagePinsLeft = left;
     if (left.length === 0) {
-      res.spare = true; res.event = 'spare'; res.frameOver = true; res.message = '✨ 스페어 성공!';
+      res.spare = true; res.event = 'spare'; res.frameOver = true; res.message = '스페어 성공!';
       this.stageResults.push(true);
       this._nextStage(res);
     } else if (this.stageBalls >= 2) {
@@ -189,7 +267,30 @@ export class BowlingRules {
   }
 
   totals() {
+    // cumulative score across all games played so far (the running game included once, never twice)
+    const lastOf = (rolls) => { const s = BowlingRules.frameScores(rolls); const v = [...s].reverse().find((x) => x !== null); return v ?? 0; };
+    return this.rolls.map((r, pi) => {
+      let sum = 0;
+      for (const g of this.gameRolls) sum += lastOf(g.rolls[pi]);
+      if (!this.done) sum += lastOf(r);   // the final game is already archived in gameRolls
+      return sum;
+    });
+  }
+
+  /** Score of the game currently being bowled. */
+  gameTotals() {
     return this.rolls.map((r) => { const s = BowlingRules.frameScores(r); const last = [...s].reverse().find((x) => x !== null); return last ?? 0; });
+  }
+
+  /** Per-game final scores of finished games: [game][player]. */
+  gameScores() {
+    return this.gameRolls.map((g) => g.rolls.map((r) => { const s = BowlingRules.frameScores(r); const last = [...s].reverse().find((x) => x !== null); return last ?? 0; }));
+  }
+
+  /** Average per completed game (0 while the first game is running). */
+  averages() {
+    const t = this.totals(); const n = this.gameRolls.length;
+    return t.map((v) => n > 0 ? Math.round(v / n) : 0);
   }
 
   currentTotals() {

@@ -5,11 +5,11 @@
 import { PoolPhysics } from './pool-physics.js';
 
 export const POOL_MODES = {
-  '8ball': { name: '8볼', sub: '8-Ball', icon: '🎱', kind: 'pocket' },
-  '9ball': { name: '9볼', sub: '9-Ball', icon: '🎱', kind: 'pocket' },
-  '3cushion': { name: '3쿠션', sub: '3-Cushion Carom', icon: '🔵', kind: 'carom' },
-  '4ball': { name: '4구', sub: '4-Ball', icon: '🔴', kind: 'carom' },
-  'practice': { name: '프리 연습', sub: 'Practice', icon: '🎯', kind: 'pocket' },
+  '8ball': { name: '8볼', sub: '8-Ball', kind: 'pocket' },
+  '9ball': { name: '9볼', sub: '9-Ball', kind: 'pocket' },
+  '3cushion': { name: '3쿠션', sub: '3-Cushion Carom', kind: 'carom' },
+  '4ball': { name: '4구', sub: '4-Ball', kind: 'carom' },
+  'practice': { name: '프리 연습', sub: 'Practice', kind: 'pocket' },
 };
 
 const SOLIDS = [1, 2, 3, 4, 5, 6, 7];
@@ -37,9 +37,11 @@ export class PoolRules {
   constructor(mode, opts = {}) {
     this.mode = mode;
     this.kind = POOL_MODES[mode].kind;
-    this.players = opts.players ?? 1;      // 1 = vs AI, 2 = local 2P
+    this.players = opts.players ?? 1;      // 1 = vs AI, 2 = local 2P / online
     this.aiLevel = opts.aiLevel ?? 'medium'; // easy | medium | hard
     this.solo = !!opts.solo;
+    this.names = Array.isArray(opts.names) ? opts.names.slice(0, 2) : null; // online: [player0, player1]
+    this.multi = !!opts.multi;
     this.turn = 0;
     this.scores = [0, 0];
     this.groups = [null, null]; // 8ball: 'solid' | 'stripe'
@@ -54,7 +56,38 @@ export class PoolRules {
     this.lastShot = null;
   }
 
-  isAI(player = this.turn) { return !this.solo && this.players === 1 && player === 1; }
+  isAI(player = this.turn) { return !this.solo && !this.multi && this.players === 1 && player === 1; }
+
+  /** Display name of player index (online rooms use nicknames). */
+  pname(i) {
+    if (this.names && this.names[i]) return this.names[i];
+    return i === 0 ? '플레이어' : (this.players === 1 ? 'AI' : '플레이어 2');
+  }
+
+  /** Compact authoritative state for online sync. */
+  serialize() {
+    return {
+      mode: this.mode, turn: this.turn, scores: [this.scores[0], this.scores[1]],
+      groups: [this.groups[0], this.groups[1]], openTable: this.openTable, phase: this.phase,
+      winner: this.winner, message: this.message, ballInHand: this.ballInHand,
+      breakDone: this.breakDone, shots: this.shots, state: this.state,
+    };
+  }
+
+  applyState(s) {
+    if (!s) return;
+    this.turn = s.turn | 0;
+    this.scores = [s.scores ? s.scores[0] : 0, s.scores ? s.scores[1] : 0];
+    this.groups = [s.groups ? s.groups[0] : null, s.groups ? s.groups[1] : null];
+    this.openTable = !!s.openTable;
+    this.phase = s.phase || 'break';
+    this.winner = s.winner ?? -1;
+    this.message = s.message || '';
+    this.ballInHand = !!s.ballInHand;
+    this.breakDone = !!s.breakDone;
+    this.shots = s.shots | 0;
+    this.state = s.state || 'aim';
+  }
 
   /** Setup ball positions & return ball descriptors for the renderer. */
   setup(physics, table) {
@@ -181,7 +214,7 @@ export class PoolRules {
     if (is8 && pottedIds.includes(8)) {
       const legalWin = onEight && !foul && !cuePotted;
       gameOver = true; winner = legalWin ? me : 1 - me;
-      message = legalWin ? (me === 0 ? '🏆 8번 포켓! 승리!' : 'AI 승리') : (me === 0 ? '💀 8번 조기 포켓 — 패배' : '8번 조기 포켓 — 플레이어 승리!');
+      message = legalWin ? `${this.pname(me)} — 8번 포켓! 승리` : `${this.pname(me)} 8번 조기 포켓 — ${this.pname(1 - me)} 승리`;
       this.phase = 'over';
       return { score: 0, foul, foulReason, turnChanged: false, gameOver, winner, message, cueRespawn: cuePotted, ballInHand, potted: tr.potted };
     }
@@ -193,19 +226,19 @@ export class PoolRules {
         const spot = { x: 0, z: -table.hz / 2 };
         const b9 = physics.getBall(9);
         b9.active = true; b9.pocketed = false; b9.x = spot.x; b9.z = spot.z; b9.vx = b9.vz = 0; b9.wx = b9.wy = b9.wz = 0;
-        message = `파울 — 9번 리스폿, ${1 - me === 0 ? '플레이어' : 'AI'} 볼인핸드`;
+        message = `파울 — 9번 리스폿, ${this.pname(1 - me)} 볼인핸드`;
         this._switchTurn(); this.ballInHand = true;
         return { score: 0, foul: true, foulReason, turnChanged: true, gameOver: false, message, cueRespawn: cuePotted, ballInHand: true, potted: tr.potted };
       }
       gameOver = true; winner = me; this.phase = 'over';
-      message = me === 0 ? '🏆 9번 포켓! 승리!' : 'AI 승리';
+      message = `${this.pname(me)} — 9번 포켓! 승리`;
       return { score: 0, foul, turnChanged: false, gameOver, winner, message, cueRespawn: cuePotted, ballInHand: false, potted: tr.potted };
     }
 
     if (foul) {
       this._switchTurn();
       ballInHand = true;
-      message = `${foulReason || '파울'} — ${1 - me === 0 ? '플레이어' : 'AI'} 볼인핸드`;
+      message = `${foulReason || '파울'} — ${this.pname(1 - me)} 볼인핸드`;
     } else if (is8) {
       // open-table group assignment
       const nonEight = objectPotted.filter((id) => id !== 8);
@@ -216,7 +249,7 @@ export class PoolRules {
         this.groups[1 - me] = g === 'solid' ? 'stripe' : 'solid';
         this.openTable = false;
         this.phase = 'assigned';
-        message = `${me === 0 ? '플레이어' : 'AI'} → ${g === 'solid' ? '솔리드 1~7' : '스트라이프 9~15'}`;
+        message = `${this.pname(me)} → ${g === 'solid' ? '솔리드 1~7' : '스트라이프 9~15'}`;
       }
       const myGroup = this.groups[me];
       const ownPotted = nonEight.filter((id) => (myGroup ? (myGroup === 'solid' ? isSolid(id) : isStripe(id)) : true));
@@ -261,7 +294,7 @@ export class PoolRules {
       const valid = redIdx >= 0 && oppIdx >= 0;
       const secondIdx = valid ? Math.max(redIdx, oppIdx) : -1;
       const cushionAtSecond = valid ? hits[secondIdx].cushionsBefore : 0;
-      if (valid && cushionAtSecond >= 3) { score = 1; message = '🔵 3쿠션 성공! +1'; }
+      if (valid && cushionAtSecond >= 3) { score = 1; message = '3쿠션 성공! +1'; }
       else {
         if (tr.cushionCount < 3) message = `쿠션 ${tr.cushionCount}/3 — 턴 넘김`;
         else message = '실패 — 턴 넘김';
@@ -276,7 +309,7 @@ export class PoolRules {
       const bothReds = (redsBeforeOpp.includes(2) && redsBeforeOpp.includes(3));
       if (bothReds) { score = 1; }
       else if (oppIdx !== -1) { foul = true; score = -1; }
-      if (score > 0) { this.scores[me] += 1; message = '🔴 4구 성공! +1'; }
+      if (score > 0) { this.scores[me] += 1; message = '4구 성공! +1'; }
       else if (foul) { this.scores[me] = Math.max(-5, this.scores[me] - 1); message = '상대 공 먼저 접촉 — 파울 -1'; this._switchTurn(); }
       else { message = '실패 — 턴 넘김'; this._switchTurn(); }
     }
@@ -287,7 +320,7 @@ export class PoolRules {
 
   /** Human-readable HUD state */
   hud() {
-    const names = ['플레이어', this.players === 1 ? 'AI' : '플레이어 2'];
+    const names = [this.pname(0), this.pname(1)];
     if (this.mode === '8ball') {
       const g = this.groups.map((x) => x === 'solid' ? '솔리드' : x === 'stripe' ? '스트라이프' : '미정');
       return { players: [names[0], names[1]], scores: g, turn: this.turn, turnName: names[this.turn], extra: this.phase === 'onEight' ? '8번을 포켓해야 승리!' : (this.openTable ? '오픈 테이블' : '') };

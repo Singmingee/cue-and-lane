@@ -43,7 +43,7 @@ export class PoolGame {
     this.aim = 0;           // radians in xz plane: dir = (cos, sin) → (x, z)
     this.power = 0.5;
     this.spin = { side: 0, vert: 0 };
-    this.cameraMode = '3d'; // '3d' | 'top'
+    this.cameraMode = 'low'; // 'low' (over-the-cue) | 'high' (3/4 view) | 'top' (2D tactical)
     this.orbit = { az: 0, el: 0.62, dist: 2.9, dragging: false };
     this.camView = { pos: new THREE.Vector3(), tgt: new THREE.Vector3() };
     this.pointers = new Map();
@@ -54,7 +54,19 @@ export class PoolGame {
     this.cueAnim = null;
     this.ready = false;
     this._bound = false;
+    // ---- v1.1: online multiplayer + 3D home
+    this.multi = null;            // { slot, names:[..] } when playing an online room
+    this.remoteAim = null;        // { a, p, s, v, t } opponent's live aim
+    this.onShot = null;           // (params) => void   (main → RTDB)
+    this.onShotEnd = null;        // (result) => void
+    this.shotSeq = 0;
+    this.placePos = null;         // ball-in-hand placement used by the current shot
+    this.homeT = 0;
   }
+
+  isOnline() { return !!this.multi; }
+  myTurn() { return !this.multi || (this.rules && this.rules.turn === this.multi.slot); }
+  canAct() { return this.state === 'aim' && this.myTurn() && this.rules && !this.rules.isAI(); }
 
   async init() {
     const R = this.app.renderer;
@@ -83,6 +95,7 @@ export class PoolGame {
     this.lamp = light.scene;
     this.lamp.rotation.y = Math.PI / 2;
     this.lamp.position.set(0, FELT_Y + 1.47, 0);
+    this.lampBaseScale = this.lamp.scale.clone();
     this.lamp.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; } });
     this.scene.add(this.lamp);
     // ---- lights
@@ -143,6 +156,7 @@ export class PoolGame {
     // ---- guides
     this._buildGuides();
     this.scene.add(this.guideGroup);
+    this.scene.add(this.remoteLine, this.remoteDot);
     // ---- ball sprite pool
     this.ballRoot = new THREE.Group(); this.scene.add(this.ballRoot);
     this.ready = true;
@@ -230,6 +244,11 @@ export class PoolGame {
     this.guideCue = mkLine(0xffffff, 0.85);
     this.guideObj = mkLine(0xffe066, 0.95);
     this.guideCueAfter = mkLine(0x7fd1ff, 0.75);
+    // opponent's live aim line while it is their turn (online rooms)
+    this.remoteLine = mkLine(0xd4a259, 0.95);
+    this.remoteLine.visible = false;
+    this.remoteDot = new THREE.Mesh(new THREE.SphereGeometry(0.014, 14, 10), new THREE.MeshBasicMaterial({ color: 0xd4a259, transparent: true, opacity: 0.95, depthTest: false }));
+    this.remoteDot.renderOrder = 6; this.remoteDot.visible = false;
     this.ghost = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.22, depthWrite: false }));
     this.ghost.renderOrder = 4;
     this.aimDot = new THREE.Mesh(new THREE.SphereGeometry(0.012, 12, 8), new THREE.MeshBasicMaterial({ color: 0xffffff }));
@@ -245,6 +264,9 @@ export class PoolGame {
     this.rules = new PoolRules(mode, opts);
     this.physics = new PoolPhysics(this.table);
     this.rules.setup(this.physics, this.table);
+    this.multi = opts.multi ? { slot: opts.slot | 0, names: (opts.names || []).slice() } : null;
+    this.remoteAim = null; this.shotSeq = 0; this.placePos = null;
+    this.remoteLine.visible = false; this.remoteDot.visible = false;
     this.pocketTableGroup.visible = this.kind === 'pocket';
     this._updateLampVisibility();
     this.caromGroup.visible = this.kind === 'carom';
@@ -254,6 +276,7 @@ export class PoolGame {
     for (const b of this.physics.balls) this._spawnBallMesh(b);
     // state
     this.state = 'aim';
+    this.cameraMode = 'low';
     this.aim = -Math.PI / 2; // toward -z (down the length of both tables)
     this.power = 0.55;
     this.spin = { side: 0, vert: 0 };
@@ -264,6 +287,7 @@ export class PoolGame {
     this.ballInHand = false;
     this.aimDirty = true;
     this.guide = null;
+    this.orbitAzUser = 0; this.orbitElUser = 0;
     this.state = 'aim';
     this.audioAmbience && this.audioAmbience();
     this._resetCameraBehindCue(true);
@@ -272,8 +296,41 @@ export class PoolGame {
     if (this.rules.isAI()) this._scheduleAI();
   }
 
+  /** v1.1: 3D home screen — the real table, racked balls and pendant lamp slowly orbiting. */
+  enterHome() {
+    this.mode = '8ball';
+    this.kind = 'pocket';
+    this.table = POCKET_TABLE;
+    this.r = this.table.r;
+    this.rules = new PoolRules('8ball', { solo: true, players: 1 });
+    this.physics = new PoolPhysics(this.table);
+    this.rules.setup(this.physics, this.table);
+    this.multi = null; this.remoteAim = null;
+    this.pocketTableGroup.visible = true;
+    this.caromGroup.visible = false;
+    this.cameraMode = 'low';
+    this._updateLampVisibility();
+    this._clearBallMeshes();
+    this.balls = [];
+    for (const b of this.physics.balls) this._spawnBallMesh(b);
+    // nice looking initial ball orientations
+    for (const bm of this.balls) if (bm.id !== 0) bm.mesh.quaternion.setFromEuler(new THREE.Euler(0.3 + bm.id * 0.7, bm.id * 1.3, 0.4));
+    this.state = 'home';
+    this.cueAnim = null; this.guide = null; this.ballInHand = false;
+    this.sinking = []; this.aiPending = false;
+    this.cue.visible = false;
+    this.guideGroup.visible = false;
+    this.remoteLine.visible = false; this.remoteDot.visible = false;
+    this.homeT = 0;
+    this.orbitAzUser = 0; this.orbitElUser = 0;
+    this.aim = -Math.PI / 2;
+    if (this.camera.parent !== this.scene) this.scene.add(this.camera);
+    this._homeCamera(true);
+  }
+
   stop() {
     this._clearBallMeshes();
+    this.remoteLine.visible = false; this.remoteDot.visible = false;
     if (this.app.audio.stopLoop) this.app.audio.stopLoop('poolAmb');
   }
 
@@ -283,26 +340,33 @@ export class PoolGame {
     this.balls = []; this.sinking = [];
   }
 
-  _ballMeshFor(b) {
-    // returns {mesh, geometryRadius?}
+  /** Pool ball mesh by id — shared with the hub diorama so geometry/materials are not duplicated. */
+  makePocketBallMesh(id) {
     let mesh;
-    if (this.kind === 'carom') {
-      const geo = new THREE.SphereGeometry(R_CAROM, 48, 32);
-      const texKey = b.id === 0 ? 'white' : b.id === 1 ? 'yellow' : 'red';
-      const mat = new THREE.MeshPhysicalMaterial({ map: this.plainTex[texKey], roughness: 0.12, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.04 });
-      mesh = new THREE.Mesh(geo, mat);
-    } else if (b.id === 0) {
+    if (id === 0) {
       const geo = new THREE.SphereGeometry(R_POOL, 48, 32);
       const mat = new THREE.MeshPhysicalMaterial({ map: this.cueBallTex, roughness: 0.14, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.05 });
       mesh = new THREE.Mesh(geo, mat);
     } else {
-      const tpl = this.templates[b.id];
+      const tpl = this.templates[id];
       mesh = new THREE.Mesh(tpl.geometry, tpl.material);
-      const s = R_POOL / tpl.radius;
-      mesh.scale.setScalar(s);
+      mesh.scale.setScalar(R_POOL / tpl.radius);
     }
     mesh.castShadow = true; mesh.receiveShadow = true;
     return mesh;
+  }
+
+  _ballMeshFor(b) {
+    // returns {mesh, geometryRadius?}
+    if (this.kind === 'carom') {
+      const geo = new THREE.SphereGeometry(R_CAROM, 48, 32);
+      const texKey = b.id === 0 ? 'white' : b.id === 1 ? 'yellow' : 'red';
+      const mat = new THREE.MeshPhysicalMaterial({ map: this.plainTex[texKey], roughness: 0.12, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.04 });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      return mesh;
+    }
+    return this.makePocketBallMesh(b.id);
   }
 
   _spawnBallMesh(b) {
@@ -315,13 +379,15 @@ export class PoolGame {
   }
 
   _resetCameraBehindCue(instant = false) {
-    // camera azimuth = opposite of aim direction (behind the cue ball)
+    // v1.1: low over-the-cue camera, dead-centre behind the cue ball along the aim line
     const cue = this.physics.getBall(this.rules.activeCueId());
     if (!cue) return;
-    const targetPos = new THREE.Vector3(cue.x, FELT_Y + 0.16, cue.z);
-    const back = 1.05;
+    const portrait = this.portrait;
+    const dist = (this.kind === 'carom' ? 1.08 : 0.98) * (portrait ? 1.22 : 1);
+    const hgt = (this.kind === 'carom' ? 0.44 : 0.40) * (portrait ? 1.10 : 1);
     const dirX = Math.cos(this.aim), dirZ = Math.sin(this.aim);
-    const want = new THREE.Vector3(cue.x - dirX * back, FELT_Y + 0.62, cue.z - dirZ * back);
+    const want = new THREE.Vector3(cue.x - dirX * dist, FELT_Y + this.r + hgt, cue.z - dirZ * dist);
+    const targetPos = new THREE.Vector3(cue.x + dirX * 1.25, FELT_Y + 0.04, cue.z + dirZ * 1.25);
     if (instant) { this.camView.pos.copy(want); this.camView.tgt.copy(targetPos); }
     this.camGoal = { pos: want, tgt: targetPos };
   }
@@ -389,7 +455,7 @@ export class PoolGame {
 
   _updateGuideMeshes() {
     const g = this.guide;
-    const showGuides = this.state === 'aim' && !this.rules.isAI() && !this.ballInHand;
+    const showGuides = this.state === 'aim' && !this.rules.isAI() && !this.ballInHand && this.myTurn();
     this.guideGroup.visible = showGuides && !!g;
     if (!showGuides || !g) return;
     const y = FELT_Y + 0.004;
@@ -426,31 +492,33 @@ export class PoolGame {
       mode: this.mode, modeName: POOL_MODES[this.mode].name,
       players: h.players, scores: h.scores, turn: h.turn, turnName: h.turnName, extra: h.extra,
       power: this.power, spin: this.spin, state: this.state, isAI: this.rules.isAI(), ballInHand: this.ballInHand,
-      cameraMode: this.cameraMode,
+      cameraMode: this.cameraMode, myTurn: this.myTurn(), online: !!this.multi,
+      mySlot: this.multi ? this.multi.slot : 0,
     });
   }
 
   /* -------------------- input from DOM buttons -------------------- */
-  setPower(v) { this.power = clamp(v, 0.05, 1); this.aimDirty = true; this._syncHud(); }
-  setSpin(side, vert) { this.spin.side = clamp(side, -0.5, 0.5); this.spin.vert = clamp(vert, -0.5, 0.5); this.aimDirty = true; this._syncHud(); }
-  toggleCamera() { this.cameraMode = this.cameraMode === '3d' ? 'top' : '3d'; this.aimDirty = true; this._updateLampVisibility(); this._syncHud(); }
+  setPower(v) { if (this.multi && !this.myTurn()) return; this.power = clamp(v, 0.05, 1); this.aimDirty = true; this._syncHud(); }
+  setSpin(side, vert) { if (this.multi && !this.myTurn()) return; this.spin.side = clamp(side, -0.5, 0.5); this.spin.vert = clamp(vert, -0.5, 0.5); this.aimDirty = true; this._syncHud(); }
+  toggleCamera() { this.cameraMode = this.cameraMode === 'low' ? 'high' : this.cameraMode === 'high' ? 'top' : 'low'; this.aimDirty = true; this._updateLampVisibility(); this._syncHud(); }
   _updateLampVisibility() { if (this.lamp) this.lamp.visible = this.kind === 'pocket' && this.cameraMode !== 'top'; }
-  beginCharge() { if (this.state !== 'aim' || this.rules.isAI() || this.ballInHand) return; this.powerHeld = true; this.powerHoldT = 0; this.powerAtDown = this.power; }
+  beginCharge() { if (this.state !== 'aim' || this.rules.isAI() || this.ballInHand || !this.myTurn()) return; this.powerHeld = true; this.powerHoldT = 0; this.powerAtDown = this.power; }
   endCharge() {
     if (!this.powerHeld) return; this.powerHeld = false;
-    if (this.state !== 'aim' || this.rules.isAI() || this.ballInHand) return;
+    if (this.state !== 'aim' || this.rules.isAI() || this.ballInHand || !this.myTurn()) return;
     if (this.powerHoldT < 0.09) this.power = 0.5; // quick tap
     this.power = clamp(this.power, 0.08, 1);
     this.shoot();
   }
 
   shoot() {
-    if (this.state !== 'aim' || this.ballInHand) return;
+    if (this.state !== 'aim' || this.ballInHand || !this.myTurn()) return;
     const cueId = this.rules.activeCueId();
     const cue = this.physics.getBall(cueId);
     if (!cue || !cue.active) return;
     this.state = 'striking';
     this.rules.beginShot();
+    this.shotSeq = this.rules.shots;
     const speed = 0.85 + this.power * 7.65;
     const dx = Math.cos(this.aim), dz = Math.sin(this.aim);
     const vert = 0.42 + this.spin.vert * 0.85;
@@ -461,12 +529,17 @@ export class PoolGame {
     const a = this.app.audio;
     if (this.mode !== 'carom') a.play(this.power > 0.86 ? 'pool_break' : 'pool_cue', { volume: 0.45 + this.power * 0.55, rate: 0.94 + this.power * 0.12 });
     else a.play('pool_cue', { volume: 0.5 + this.power * 0.5, rate: 0.95 + this.power * 0.1 });
+    if (this.multi) {
+      const params = { seq: this.shotSeq, angle: this.aim, power: this.power, side: this.spin.side, vert: this.spin.vert, cueId, place: this.placePos };
+      this.placePos = null;
+      this.onShot && this.onShot(params);
+    }
   }
 
   _scheduleAI() {
     this.aiPending = true;
     this.aiTimer = 0.75 + Math.random() * 0.5;
-    this.app.onHud && this.app.onBanner('🤖 AI 생각 중...', 0.9);
+    this.app.onHud && this.app.onBanner('AI 생각 중...', 0.9);
   }
 
   _doAIShoot() {
@@ -504,7 +577,7 @@ export class PoolGame {
         this.orbitElUser = clamp((this.orbitElUser ?? 0) + dy * 0.004, -0.45, 0.55);
         return;
       }
-      if (this.state === 'aim' && !this.rules.isAI() && !this.ballInHand) {
+      if (this.state === 'aim' && !this.rules.isAI() && !this.ballInHand && this.myTurn()) {
         // drag on canvas = fine aim
         this.aim += dx * 0.0028 * (this.cameraMode === 'top' && el.clientWidth > el.clientHeight ? 1 : 1);
         // clamp vertical drag use: small dy also fine tunes? ignore
@@ -527,7 +600,8 @@ export class PoolGame {
   }
 
   _handleTap(cx, cy, el) {
-    if (this.rules.isAI() || this.state === 'rolling' || this.state === 'striking') return;
+    if (this.state !== 'aim') return;
+    if (this.rules.isAI() || !this.myTurn()) return;
     const rect = el.getBoundingClientRect();
     const ndc = new THREE.Vector2(((cx - rect.left) / rect.width) * 2 - 1, -((cy - rect.top) / rect.height) * 2 + 1);
     const ray = new THREE.Raycaster(); ray.setFromCamera(ndc, this.camera);
@@ -539,8 +613,9 @@ export class PoolGame {
     if (this.ballInHand) {
       if (this._validCueSpot(pt.x, pt.z, cueId)) {
         this.physics.place(cueId, pt.x, pt.z);
+        this.placePos = { x: +pt.x.toFixed(6), z: +pt.z.toFixed(6) };
         const bm = this.balls.find((b) => b.id === cueId);
-        if (bm) { bm.mesh.visible = true; bm.mesh.position.set(pt.x, FELT_Y + this.r, pt.z); }
+        if (bm) { bm.mesh.visible = true; bm.mesh.position.set(pt.x, FELT_Y + this.r, pt.z); bm.sunk = false; }
         this.ballInHand = false; this.rules.ballInHand = false;
         this.state = 'aim'; this.aimDirty = true; this._resetCameraBehindCue(false); this._syncHud();
         this.app.audio.play('pool_chalk', { volume: 0.4 });
@@ -567,6 +642,7 @@ export class PoolGame {
   /* -------------------- per-frame update -------------------- */
   update(dt) {
     if (!this.ready || this.state === 'idle') return;
+    if (this.state === 'home') { this.homeT += dt; this._homeCamera(false); return; }
     dt = Math.min(dt, 0.05);
     this.clock += dt;
     // power charging (hold)
@@ -637,11 +713,12 @@ export class PoolGame {
       }
     }
     // aim guide
-    if (this.aimDirty && this.state === 'aim' && !this.rules.isAI() && !this.ballInHand) {
+    if (this.aimDirty && this.state === 'aim' && !this.rules.isAI() && !this.ballInHand && this.myTurn()) {
       this.aimDirty = false;
       this._computeGuide();
     }
     this._updateGuideMeshes();
+    this._updateRemoteAim();
     this._updateCueMesh(dt);
     this._updateCamera(dt);
   }
@@ -676,6 +753,14 @@ export class PoolGame {
       this.physics.place(cueId, 0, this.table.hz * 0.56);
       if (bm) { bm.mesh.visible = true; }
     }
+    if (this.multi) {
+      // online: the striker is the authority — publish the final snapshot, both sides apply it
+      if (out.ballInHand || out.cueRespawn) { this.rules.ballInHand = true; }
+      const result = this.buildResult(out);
+      this.onShotEnd && this.onShotEnd(result);
+      this.applyPoolResult(result);
+      return;
+    }
     if (out.ballInHand || out.cueRespawn) {
       this.ballInHand = true;
       this.rules.ballInHand = true;
@@ -684,7 +769,7 @@ export class PoolGame {
         this._autoPlaceCue();
         this.ballInHand = false; this.rules.ballInHand = false;
       } else {
-        this.app.onBanner('🎯 큐볼을 놓을 위치를 탭하세요', 2.0);
+        this.app.onBanner('큐볼을 놓을 위치를 탭하세요', 2.0);
       }
     }
     if (out.message) this.app.onBanner(out.message, out.gameOver ? 0 : 2.2);
@@ -695,10 +780,128 @@ export class PoolGame {
     this._syncHud();
     if (out.gameOver) {
       this.state = 'over';
-      this.app.onGameOver && this.app.onGameOver({ winner: out.winner, message: out.message, mode: this.mode });
+      this.app.onGameOver && this.app.onGameOver({ winner: out.winner, message: out.message, mode: this.mode, names: this.multi ? this.multi.names : null });
       return;
     }
     if (this.rules.isAI()) this._scheduleAI();
+  }
+
+  /* -------------------- v1.1 online pool sync -------------------- */
+  buildResult(out) {
+    const r6 = (v) => Math.round(v * 1e6) / 1e6;
+    return {
+      seq: this.shotSeq,
+      balls: this.physics.balls.map((b) => ({ id: b.id, x: r6(b.x), z: r6(b.z), a: b.active ? 1 : 0, p: b.pocketed ? 1 : 0, pi: b.pocketIndex ?? -1 })),
+      rules: this.rules.serialize(),
+      out: { message: out.message || '', gameOver: !!out.gameOver, winner: out.winner ?? -1, foul: !!out.foul },
+    };
+  }
+
+  /** Replay an opponent's shot locally (same params → same physics) before the snapshot arrives. */
+  beginRemoteShot(p) {
+    if (!p) return;
+    const cueId = p.cueId ?? this.rules.activeCueId();
+    if (p.place) {
+      this.physics.place(cueId, p.place.x, p.place.z);
+      const bm = this.balls.find((b) => b.id === cueId);
+      if (bm) { bm.mesh.visible = true; bm.mesh.position.set(p.place.x, FELT_Y + this.r, p.place.z); bm.sunk = false; }
+      this.ballInHand = false; this.rules.ballInHand = false; this.placePos = null;
+    }
+    this.aim = p.angle; this.power = clamp(p.power, 0.05, 1);
+    this.spin = { side: clamp(p.side || 0, -0.5, 0.5), vert: clamp(p.vert || 0, -0.5, 0.5) };
+    this.shotSeq = p.seq;
+    this.remoteAim = null; this.remoteLine.visible = false; this.remoteDot.visible = false;
+    const dx = Math.cos(this.aim), dz = Math.sin(this.aim);
+    const vert = 0.42 + this.spin.vert * 0.85;
+    this.cueAnim = { t: 0, power: this.power, fired: false, speed: 0.85 + this.power * 7.65, dx, dz, vert, side: this.spin.side, cueId };
+    this.state = 'striking';
+    this.rules.beginShot();
+    this.aimDirty = true;
+    this.app.audio.play(this.power > 0.86 ? 'pool_break' : 'pool_cue', { volume: 0.35 + this.power * 0.45 });
+    this._syncHud();
+  }
+
+  /** Apply the striker's authoritative snapshot (both clients end up 100% identical). */
+  applyPoolResult(res, opts = {}) {
+    if (!res || !res.balls) return;
+    this.rules.applyState(res.rules);
+    this.physics.balls = res.balls.map((b) => ({
+      id: b.id, x: b.x, z: b.z, vx: 0, vz: 0, wx: 0, wy: 0, wz: 0,
+      active: !!b.a, pocketed: !!b.p, pocketIndex: b.pi ?? -1,
+      ...(b.p ? { pocketX: 0, pocketZ: 0 } : {}),
+    }));
+    this.sinking.length = 0;
+    for (const bm of this.balls) {
+      const b = this.physics.getBall(bm.id);
+      if (!b) continue;
+      if (b.active) {
+        bm.sunk = false; bm.mesh.visible = true; bm.mesh.position.set(b.x, FELT_Y + this.r, b.z);
+      } else {
+        bm.sunk = true; bm.mesh.visible = false;
+      }
+    }
+    const out = res.out || {};
+    this.cueAnim = null; this.powerHeld = false; this.placePos = null;
+    this.ballInHand = !!this.rules.ballInHand;
+    this.state = out.gameOver ? 'over' : 'aim';
+    this.aimDirty = true; this.guide = null;
+    this._resetCameraBehindCue(false);
+    this._syncHud();
+    if (!opts.silent) {
+      if (this.ballInHand && this.state === 'aim' && this.myTurn()) this.app.onBanner('큐볼을 놓을 위치를 탭하세요', 2.0);
+      if (out.message) this.app.onBanner(out.message, out.gameOver ? 0 : 2.2);
+    }
+    if (out.gameOver) {
+      this.app.onGameOver && this.app.onGameOver({ winner: out.winner ?? this.rules.winner, message: out.message || '', mode: this.mode, names: this.multi ? this.multi.names : null });
+      return;
+    }
+    if (this.rules.isAI()) this._scheduleAI();
+  }
+
+  /** Host's initial table snapshot when the room starts a match. */
+  snapshotForStart() {
+    return { balls: this.buildResult({}).balls, rules: this.rules.serialize() };
+  }
+
+  setRemoteAim(a) { this.remoteAim = a || null; }
+
+  _updateRemoteAim() {
+    const rm = this.remoteAim;
+    const show = this.multi && !this.myTurn() && this.state === 'aim' && rm && (Date.now() - (rm.t || 0) < 3000);
+    if (!show) { this.remoteLine.visible = false; this.remoteDot.visible = false; return; }
+    const cue = this.physics.getBall(this.rules.activeCueId());
+    if (!cue || !cue.active) { this.remoteLine.visible = false; this.remoteDot.visible = false; return; }
+    const a = rm.a;
+    const L = 0.26 + (rm.p ?? 0.5) * 0.5;
+    const y = FELT_Y + this.r * 1.1;
+    const x0 = cue.x + Math.cos(a) * (this.r + 0.01), z0 = cue.z + Math.sin(a) * (this.r + 0.01);
+    const x1 = cue.x + Math.cos(a) * (this.r + 0.01 + L), z1 = cue.z + Math.sin(a) * (this.r + 0.01 + L);
+    const pos = this.remoteLine.geometry.attributes.position;
+    pos.setXYZ(0, x0, y, z0); pos.setXYZ(1, x1, y, z1); pos.needsUpdate = true;
+    this.remoteLine.geometry.setDrawRange(0, 2);
+    this.remoteLine.visible = true;
+    this.remoteDot.position.set(x1, y, z1); this.remoteDot.visible = true;
+  }
+
+  _homeCamera(instant) {
+    const cam = this.camera;
+    const w = this.app.width || innerWidth, h = this.app.height || innerHeight;
+    const portrait = w < h;
+    const fov = portrait ? 62 : 40;
+    if (Math.abs(cam.fov - fov) > 0.01) { cam.fov = fov; cam.updateProjectionMatrix(); }
+    cam.up.set(0, 1, 0);
+    const t = this.homeT;
+    const az = 0.58 + Math.sin(t * 0.085) * 0.66;
+    const el = 0.44 + Math.sin(t * 0.06) * 0.05;
+    const dist = (portrait ? 4.55 : 3.30) + Math.sin(t * 0.05) * (portrait ? 0.22 : 0.14);
+    const subj = new THREE.Vector3(0, FELT_Y + 0.06, 0);
+    const pos = new THREE.Vector3(Math.sin(az) * Math.cos(el) * dist, FELT_Y + 0.30 + Math.sin(el) * dist, Math.cos(az) * Math.cos(el) * dist);
+    const dir = subj.clone().sub(pos).normalize();
+    const right = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 1, 0)).normalize();
+    const shift = portrait ? 0 : 0.66;
+    const tgt = subj.clone().addScaledVector(right, -shift);
+    cam.position.copy(pos); cam.lookAt(tgt);
+    if (instant) { this.camView.pos.copy(pos); this.camView.tgt.copy(tgt); }
   }
 
   _autoPlaceCue() {
@@ -724,18 +927,25 @@ export class PoolGame {
   _updateCueMesh(dt) {
     const cueId = this.rules.activeCueId();
     const cue = this.physics.getBall(cueId);
-    const show = cue && cue.active && (this.state === 'aim' || this.state === 'striking') && !this.ballInHand && !(this.state === 'aim' && this.rules.isAI() && this.aiPending);
+    const aimOk = this.state === 'aim' && this.myTurn() && !this.ballInHand;
+    const show = cue && cue.active && ((aimOk && !(this.rules.isAI() && this.aiPending)) || this.state === 'striking');
     this.cue.visible = !!show;
     if (!show) return;
     const dx = Math.cos(this.aim), dz = Math.sin(this.aim);
     let pull = 0.02 + (this.power - 0.5) * 0.07;
     if (this.cueAnim) pull = this.cueAnim.pull ?? 0;
     else if (this.powerHeld) pull = (this.power - 0.5) * 0.09 + 0.03;
-    // tip is at local z=0; cue extends toward -z. We want cue pointing along aim direction toward ball.
+    // tip is at local z≈0; the shaft/butt extend toward local -z.
+    // v1.1 FIX: rotation.y = atan2(dx, dz) maps local +z onto the aim direction, so the butt sits
+    // behind the cue ball (-aimDir) and the blue tip faces the back of the cue ball (+aimDir).
     const g = this.cue;
-    g.position.set(cue.x - dx * (this.r + 0.02 + pull), FELT_Y + this.r + 0.016 + (this.cueAnim ? 0 : 0), cue.z - dz * (this.r + 0.02 + pull));
-    g.rotation.set(0, Math.atan2(dx, dz) + Math.PI, 0);
-    g.rotation.x = 0;
+    g.position.set(cue.x - dx * (this.r + 0.02 + pull), FELT_Y + this.r + 0.016, cue.z - dz * (this.r + 0.02 + pull));
+    // the tip meets the ball slightly off-centre for side/vertical spin (matches the spin dial)
+    const rx = -dz, rz = dx;   // shooter's right vector
+    g.position.x += rx * (this.spin.side * this.r * 0.55) + dx * (-this.spin.vert * this.r * 0.20);
+    g.position.z += rz * (this.spin.side * this.r * 0.55) + dz * (-this.spin.vert * this.r * 0.20);
+    g.position.y += this.spin.vert * this.r * 0.55;
+    g.rotation.set(0, Math.atan2(dx, dz), 0);
     // slight downward tilt toward ball center
     const elev = 0.035;
     g.rotateX(-elev);
@@ -744,6 +954,7 @@ export class PoolGame {
   _updateCamera(dt) {
     const cam = this.camera;
     const T = this.table;
+    if (this.state === 'home') return;
     if (this.cameraMode === 'top') {
       const w = this.app.width, h = this.app.height;
       const landscape = w >= h;
@@ -763,26 +974,27 @@ export class PoolGame {
     }
     cam.up.set(0, 1, 0);
     if (Math.abs(cam.fov - this.baseFov) > 0.01) { cam.fov = this.baseFov; cam.updateProjectionMatrix(); }
-    // 3D: behind-cue aim view (default) or overview while rolling, plus user orbit offsets
+    // 3D views (v1.1): 'low' = low over-the-cue down the aim line, 'high' = 3/4 view
     let goalPos, goalTgt;
     const cue = this.physics.getBall(this.rules.activeCueId()) || this.physics.getBall(0);
-    if (this.state === 'aim' && !this.orbit.dragging && cue && cue.active && !(this.rules.isAI() && this.aiPending)) {
-      const dirX = Math.cos(this.aim), dirZ = Math.sin(this.aim);
-      // azimuth = aim direction + user orbit offset
-      const az = this.aim + (this.orbitAzUser ?? 0);
-      const pf = this.portrait ? 1.32 : 1;
-      const dist = (this.kind === 'carom' ? 1.9 : 1.42) * pf, hgt = (this.kind === 'carom' ? 1.02 : 0.86) * (this.portrait ? 1.12 : 1);
-      goalPos = new THREE.Vector3(cue.x - Math.cos(az) * dist, FELT_Y + hgt, cue.z - Math.sin(az) * dist);
-      goalTgt = new THREE.Vector3(cue.x + dirX * 0.75, FELT_Y + 0.06, cue.z + dirZ * 0.75);
-    } else {
-      const az = (this.aim + Math.PI) + (this.orbitAzUser ?? 0);
-      const el = clamp(0.5 + (this.orbitElUser ?? 0), 0.35, 1.25);
-      const dist = (this.kind === 'carom' ? 3.05 : 2.4) * (this.portrait ? 1.28 : 1);
-      goalPos = new THREE.Vector3(Math.cos(az) * Math.cos(el) * dist, FELT_Y + Math.sin(el) * dist, Math.sin(az) * Math.cos(el) * dist);
-      goalTgt = new THREE.Vector3(0, FELT_Y + 0.05, 0);
-      if (this.orbit.dragging) {
-        goalPos = new THREE.Vector3(Math.cos(az + Math.PI) * Math.cos(el) * dist, FELT_Y + Math.sin(el) * dist + 0.4, Math.sin(az + Math.PI) * Math.cos(el) * dist);
+    const dirX = Math.cos(this.aim), dirZ = Math.sin(this.aim);
+    if (cue && cue.active) {
+      if (this.cameraMode === 'low') {
+        const az = this.aim + (this.orbitAzUser ?? 0);
+        const dist = (this.kind === 'carom' ? 1.08 : 0.98) * (this.portrait ? 1.22 : 1);
+        const hgt = (this.kind === 'carom' ? 0.44 : 0.40) * (this.portrait ? 1.10 : 1);
+        goalPos = new THREE.Vector3(cue.x - Math.cos(az) * dist, FELT_Y + this.r + hgt, cue.z - Math.sin(az) * dist);
+        goalTgt = new THREE.Vector3(cue.x + dirX * 1.25, FELT_Y + 0.04, cue.z + dirZ * 1.25);
+      } else {
+        // 3/4 view: slightly behind and to the side of the cue ball, higher
+        const az = this.aim + 0.62 + (this.orbitAzUser ?? 0);
+        const el = clamp(0.64 + (this.orbitElUser ?? 0), 0.3, 1.2);
+        const dist = (this.kind === 'carom' ? 2.55 : 2.05) * (this.portrait ? 1.36 : 1);
+        goalPos = new THREE.Vector3(cue.x - Math.cos(az) * Math.cos(el) * dist, FELT_Y + Math.sin(el) * dist, cue.z - Math.sin(az) * Math.cos(el) * dist);
+        goalTgt = new THREE.Vector3(cue.x + dirX * 0.55, FELT_Y + 0.05, cue.z + dirZ * 0.55);
       }
+    } else {
+      goalPos = this.camView.pos.clone(); goalTgt = this.camView.tgt.clone();
     }
     const k = 1 - Math.exp(-dt * 6.5);
     this.camView.pos.lerp(goalPos, k);
@@ -794,8 +1006,13 @@ export class PoolGame {
   resize(w, h, dpr) {
     this.camera.aspect = w / h;
     this.portrait = w < h;
-    this.baseFov = this.portrait ? 66 : 44;
-    if (this.cameraMode !== 'top') this.camera.fov = this.baseFov;
+    this.baseFov = this.portrait ? 62 : 44;
+    if (this.cameraMode !== 'top' && this.state !== 'home') this.camera.fov = this.baseFov;
     this.camera.updateProjectionMatrix();
+    // v1.1: on phone portrait the 3-lamp pendant hung too low in frame — lift & shrink it slightly
+    if (this.lamp && this.lampBaseScale) {
+      this.lamp.position.y = FELT_Y + 1.47 + (this.portrait ? 0.34 : 0);
+      this.lamp.scale.copy(this.lampBaseScale).multiplyScalar(this.portrait ? 0.88 : 1);
+    }
   }
 }

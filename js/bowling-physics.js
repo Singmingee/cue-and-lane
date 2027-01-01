@@ -38,23 +38,28 @@ export const PIN_E = 0.670;
 export const BALL_R = 0.1085;          // 8.5" diameter
 export const BALL_MASS = 6.35;         // ~14 lb
 
+/** USBC: foul line → head pin = 60 ft = 18.288 m. The alley GLB lane was 13.20 m to the head pin,
+ *  so the whole alley is stretched in Z by ZS (v1.1 realism fix). */
+export const LANE_ZS = 18.288 / 13.20;
+
 export const LANE = {
-  width: 1.054,
+  width: 1.054,           // 41.5 in
   halfWidth: 0.527,
-  length: 14.679,          // foul line (z=0) to end of lane (measured from the alley GLB lane mesh)
-  backWall: -14.06,        // pin curtain / back wall z (alley GLB)
-  headPinZ: -13.20,        // 0.86 m in front of the pin curtain
-  pinSpacing: 0.3048,      // 12"
+  length: 14.679 * LANE_ZS,   // foul line → end of lane
+  backWall: -14.06 * LANE_ZS,
+  headPinZ: -18.288,          // 60 ft from the foul line
+  pinSpacing: 0.3048,         // 12 in
   gutterW: 0.235,
   gutterDepth: 0.045,
-  pitStart: -14.06,   // visual pin curtain / back wall of the alley GLB
-  pitEnd: -14.62,
+  pitStart: -14.06 * LANE_ZS,
+  pitEnd: -14.62 * LANE_ZS,
   pitFloorY: -0.42,
+  zs: LANE_ZS,
   // oil pattern friction segments: [zStart, zEnd, friction]
   zones: [
-    [0.12, -8.4, 0.045],
-    [-8.4, -11.4, 0.075],
-    [-11.4, -14.679, 0.13],
+    [0.12, -8.4 * LANE_ZS, 0.045],
+    [-8.4 * LANE_ZS, -11.4 * LANE_ZS, 0.075],
+    [-11.4 * LANE_ZS, -14.679 * LANE_ZS, 0.13],
   ],
 };
 

@@ -119,7 +119,9 @@ export class PoolPhysics {
     const k = (5 * v0) / (2 * this.r);
     b.wx = k * vert * dz;
     b.wz = k * vert * -dx;
-    b.wy = -k * side * 0.62; // side English (sign tuned: + side = right-hand English)
+    // v1.1 FIX: side English is frame-invariant — +side is ALWAYS the right-hand side of the aim direction
+    // (right English ⇒ positive vertical spin ⇒ the ball comes off a rail to the shooter's right).
+    b.wy = k * side * 0.62;
   }
 
   moving() {

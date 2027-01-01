@@ -1,6 +1,12 @@
 /*
- * CUE & LANE — Web Audio manager (real CC0 / CC BY recordings, first-touch unlock,
- * speed-driven volume & pitch, looping roll/ambience, mute toggle).
+ * CUE & LANE — Web Audio manager (v1.1)
+ *  - Real CC0 / CC BY recordings; first-touch unlock that also survives iPad Safari
+ *    (context resume on pointerdown/touchstart + a silent buffer kick).
+ *  - Every buffer preloads in parallel; a play() or startLoop() that arrives before its buffer
+ *    is decoded is queued and fires the moment the buffer lands (v1.0 dropped those silently —
+ *    that is why ball roll / pin crashes were often silent).
+ *  - No background music / field-recording ambience is auto-played. `setBGM(url)` is an empty hook
+ *    reserved for the user's own MP3s later.
  */
 
 const SFX = {
@@ -15,7 +21,6 @@ const SFX = {
   pool_pocket: 'assets/sfx/pool_pocket.mp3',
   pool_chalk: 'assets/sfx/pool_chalk.mp3',
   pool_rack: 'assets/sfx/pool_rack.mp3',
-  amb_pool: 'assets/sfx/amb_pool.mp3',
   // bowling
   bowl_strike: 'assets/sfx/bowl_strike.mp3',
   bowl_pin_hit: 'assets/sfx/bowl_pin_hit.mp3',
@@ -24,7 +29,6 @@ const SFX = {
   bowl_gutter: 'assets/sfx/bowl_gutter.mp3',
   bowl_sweep: 'assets/sfx/bowl_sweep.mp3',
   bowl_fanfare: 'assets/sfx/bowl_fanfare.mp3',
-  amb_bowling: 'assets/sfx/amb_bowling.mp3',
   bowl_machine_loop: 'assets/sfx/bowl_machine_loop.wav',
   bowl_roll_loop: 'assets/sfx/bowl_roll_loop.wav',
   ann_strike: 'assets/sfx/ann_strike.mp3',
@@ -59,97 +63,184 @@ export class AudioManager {
     this.ctx = null;
     this.buffers = {};
     this.loading = {};
+    this.failed = {};
     this.master = null;
     this.muted = false;
-    this.loops = {}; // name -> {src, gain, filter}
+    this.loops = {};       // name -> { src, gain, rate, target }
+    this.loopWanted = {};  // name -> opts (starts as soon as its buffer is decoded)
+    this.pendingPlays = []; // { name, opts, at } waiting on decode
     this.unlocked = false;
     this.volume = 0.9;
+    this.stats = { played: 0, byName: {}, decoded: 0, failed: 0, loopsStarted: 0 };
+    this._bindResume();
+  }
+
+  _bindResume() {
+    if (typeof window === 'undefined') return;
+    const kick = () => { this.unlock(); this.resume(); };
+    window.addEventListener('pointerdown', kick, { passive: true, capture: true });
+    window.addEventListener('touchstart', kick, { passive: true, capture: true });
+    window.addEventListener('keydown', kick, { passive: true });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) this.resume(); });
   }
 
   unlock() {
-    if (this.unlocked) return;
+    if (this.unlocked) { this.resume(); return; }
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
       this.ctx = new Ctx();
       this.master = this.ctx.createGain();
       this.master.gain.value = this.muted ? 0 : this.volume;
       this.master.connect(this.ctx.destination);
       this.unlocked = true;
+      // iOS Safari: play a 1-sample silent buffer inside the gesture to fully open the output
+      try {
+        const b = this.ctx.createBuffer(1, 1, 22050);
+        const s = this.ctx.createBufferSource(); s.buffer = b; s.connect(this.ctx.destination); s.start(0);
+      } catch (_) {}
+      this.resume();
       this._preload();
-    } catch (e) { console.warn('Audio unavailable', e); }
+    } catch (e) { console.warn('[audio] unavailable', e); }
   }
 
-  resume() { if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume(); }
+  resume() {
+    if (this.ctx && this.ctx.state !== 'running') { try { this.ctx.resume(); } catch (_) {} }
+  }
 
-  async _preload() {
-    const names = Object.keys(SFX);
-    // load in small parallel batches
-    for (let i = 0; i < names.length; i += 6) {
-      await Promise.all(names.slice(i, i + 6).map((n) => this._load(n)));
+  _preload() { this._ensureAll(); }
+
+  _ensureAll() {
+    for (const n of Object.keys(SFX)) {
+      if (this.buffers[n] || this.loading[n] || this.failed[n]) continue;
+      this._ensure(n);
     }
   }
 
-  _load(name) {
+  _ensure(name) {
     if (this.buffers[name]) return Promise.resolve(this.buffers[name]);
+    if (this.failed[name]) return Promise.resolve(null);
     if (this.loading[name]) return this.loading[name];
-    const url = SFX[name]; if (!url) return Promise.resolve(null);
-    this.loading[name] = fetch(url).then((r) => r.arrayBuffer()).then((buf) => new Promise((res, rej) => {
-      this.ctx.decodeAudioData(buf, (ab) => { this.buffers[name] = ab; res(ab); }, rej);
-    })).catch(() => null);
+    const url = SFX[name]; if (!url || !this.ctx) return Promise.resolve(null);
+    this.loading[name] = fetch(url)
+      .then((r) => { if (!r.ok) throw new Error('http ' + r.status); return r.arrayBuffer(); })
+      .then((buf) => new Promise((res, rej) => {
+        try {
+          const p = this.ctx.decodeAudioData(buf, (ab) => res(ab), (err) => rej(err || new Error('decode')));
+          if (p && p.then) p.then(res, rej);
+        } catch (e) { rej(e); }
+      }))
+      .then((ab) => {
+        this.buffers[name] = ab; this.stats.decoded++;
+        delete this.loading[name];
+        this._flush(name);
+        return ab;
+      })
+      .catch((e) => {
+        this.failed[name] = true; this.stats.failed++;
+        console.warn('[audio] load failed:', name, e && e.message ? e.message : e);
+        delete this.loading[name];
+        return null;
+      });
     return this.loading[name];
+  }
+
+  /** fire queued plays / wanted loops once a buffer has arrived */
+  _flush(name) {
+    for (let i = this.pendingPlays.length - 1; i >= 0; i--) {
+      const p = this.pendingPlays[i];
+      if (p.name === name) { this.pendingPlays.splice(i, 1); this._playNow(name, p.opts); }
+    }
+    const w = this.loopWanted[name];
+    if (w) { delete this.loopWanted[name]; this._startLoopNow(name, w); }
   }
 
   setMuted(m) {
     this.muted = m;
-    if (this.master) this.master.gain.setTargetAtTime(m ? 0 : this.volume, this.ctx.currentTime, 0.02);
+    if (this.master && this.ctx) this.master.gain.setTargetAtTime(m ? 0 : this.volume, this.ctx.currentTime, 0.02);
   }
 
   play(name, opts = {}) {
     if (!this.unlocked || !this.ctx) return;
     this.resume();
     const buf = this.buffers[name];
-    if (!buf) { this._load(name); return; }
-    const src = this.ctx.createBufferSource();
-    src.buffer = buf;
-    src.playbackRate.value = opts.rate ?? 1;
-    const g = this.ctx.createGain();
-    g.gain.value = Math.max(0, Math.min(1.5, opts.volume ?? 0.8));
-    src.connect(g); g.connect(opts.bus || this.master);
-    src.start(this.ctx.currentTime + (opts.delay ?? 0));
+    if (!buf) {
+      if (!this.failed[name]) {
+        if (this.pendingPlays.length < 24) this.pendingPlays.push({ name, opts });
+        this._ensure(name);
+      }
+      return;
+    }
+    this._playNow(name, opts);
   }
 
-  /** Play a sequence of named sounds with small delays. */
-  playSeq(names, opts = {}) {
-    names.forEach((n, i) => setTimeout(() => this.play(n, opts[i] || opts), i * (opts.gap ?? 140)));
+  _playNow(name, opts = {}) {
+    try {
+      const buf = this.buffers[name];
+      if (!buf) return;
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.playbackRate.value = Math.max(0.5, Math.min(2.5, opts.rate ?? 1));
+      const g = this.ctx.createGain();
+      g.gain.value = Math.max(0, Math.min(1.5, opts.volume ?? 0.8));
+      src.connect(g); g.connect(opts.bus || this.master);
+      src.start(this.ctx.currentTime + (opts.delay ?? 0));
+      this.stats.played++; this.stats.byName[name] = (this.stats.byName[name] || 0) + 1;
+    } catch (e) { console.warn('[audio] play failed', name, e); }
   }
 
   startLoop(name, opts = {}) {
-    if (!this.unlocked || !this.ctx) return;
+    if (!this.unlocked || !this.ctx) {
+      // remember it so the very first gesture still produces the sound
+      this.loopWanted[name] = opts;
+      return;
+    }
     this.resume();
-    this.stopLoop(name);
     const buf = this.buffers[name];
-    if (!buf) { this._load(name).then(() => { if (opts.wanted) this.startLoop(name, opts); }); return; }
-    const src = this.ctx.createBufferSource();
-    src.buffer = buf; src.loop = true;
-    src.playbackRate.value = opts.rate ?? 1;
-    const g = this.ctx.createGain(); g.gain.value = opts.gain ?? 0.5;
-    src.connect(g); g.connect(this.master);
-    src.start();
-    this.loops[name] = { src, gain: g, target: opts.gain ?? 0.5 };
+    if (!buf) {
+      this.loopWanted[name] = opts;      // v1.1 fix: was dropped unless opts.wanted was set
+      this._ensure(name);
+      return;
+    }
+    this._startLoopNow(name, opts);
+  }
+
+  _startLoopNow(name, opts = {}) {
+    if (!this.ctx) return;
+    const buf = this.buffers[name]; if (!buf) return;
+    this.stopLoop(name, 0.01);
+    try {
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf; src.loop = true;
+      src.playbackRate.value = opts.rate ?? 1;
+      const g = this.ctx.createGain(); g.gain.value = opts.gain ?? 0.5;
+      src.connect(g); g.connect(this.master);
+      src.start();
+      this.loops[name] = { src, gain: g, target: opts.gain ?? 0.5 };
+      this.stats.loopsStarted++;
+    } catch (e) { console.warn('[audio] loop failed', name, e); }
   }
 
   updateLoop(name, { rate, gain } = {}) {
-    const l = this.loops[name]; if (!l) return;
+    const l = this.loops[name]; if (!l || !this.ctx) return;
     if (rate !== undefined) l.src.playbackRate.setTargetAtTime(Math.max(0.3, Math.min(3, rate)), this.ctx.currentTime, 0.05);
     if (gain !== undefined) l.gain.gain.setTargetAtTime(Math.max(0, gain), this.ctx.currentTime, 0.08);
   }
 
   stopLoop(name, fade = 0.12) {
     const l = this.loops[name]; if (!l) return;
-    const t = this.ctx.currentTime;
-    try { l.gain.gain.setTargetAtTime(0, t, fade / 3); l.src.stop(t + fade + 0.05); } catch (e) { /* already stopped */ }
     delete this.loops[name];
+    delete this.loopWanted[name];
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    try { l.gain.gain.setTargetAtTime(0, t, Math.max(0.005, fade / 3)); l.src.stop(t + fade + 0.05); } catch (e) { /* already stopped */ }
   }
 
-  stopAllLoops() { for (const n of Object.keys(this.loops)) this.stopLoop(n); }
+  stopAllLoops() { for (const n of Object.keys(this.loops)) this.stopLoop(n); for (const n of Object.keys(this.loopWanted)) delete this.loopWanted[n]; }
+
+  /**
+   * v1.1 hook reserved for the user's own BGM MP3 files. Never called automatically:
+   * background music / field ambience is OFF until a track is set here later.
+   */
+  setBGM(url, opts = {}) { this.bgm = url ? { url, ...opts } : null; return this.bgm; }
 }

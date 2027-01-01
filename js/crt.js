@@ -6,6 +6,8 @@
 
 const TAU = Math.PI * 2;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+/** duration (s) of every gag show — shared with the bowling scene's monitor zoom timing */
+export const SHOW_DUR = { strike: 3.1, double: 3.0, turkey: 3.6, spare: 2.8, gutter: 2.8, split: 2.6 };
 const easeOutBack = (t) => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
 const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
 const easeInCubic = (t) => t * t * t;
@@ -53,7 +55,7 @@ export class CRT {
     this.scoreCanvas = document.getElementById('crt-score');
     this.bigEl = document.getElementById('crt-big');
     this.canvas = document.getElementById('crt-big-canvas');
-    this.ctx = this.canvas.getContext('2d');
+    this.ctx = this.canvas ? this.canvas.getContext('2d') : null;
     const files = {
       strike: 'assets/ui/M_Strike.png', spare: 'assets/ui/M_Spare.png', turkey: 'assets/ui/M_Turkey.png',
       gutter: 'assets/ui/M_Gutter.png', double: 'assets/ui/M_Double.png',
@@ -70,12 +72,10 @@ export class CRT {
     this.scanCanvas = sc;
   }
 
-  /* ============================ small CRT scoreboard ============================ */
-  drawScore(state) {
-    const cv = this.scoreCanvas; if (!cv) return;
-    const W = 660, H = 400; if (cv.width !== W) { cv.width = W; cv.height = H; }
-    const ctx = cv.getContext('2d');
-    ctx.clearRect(0, 0, W, H);
+  /* ============================ CRT scoreboard ============================ */
+  /** Draw the 660×400 logical scoreboard into any 2D context already transformed to that space. */
+  drawScoreTo(ctx, state) {
+    const W = 660, H = 400;
     // CRT tube background
     const g = ctx.createRadialGradient(W / 2, H / 2, 40, W / 2, H / 2, W * 0.62);
     g.addColorStop(0, '#0d2b20'); g.addColorStop(0.65, '#071711'); g.addColorStop(1, '#020705');
@@ -94,11 +94,22 @@ export class CRT {
     ctx.fillStyle = gl; ctx.fillRect(0, 0, W, H * 0.45);
   }
 
+  drawScore(state) {
+    const cv = this.scoreCanvas; if (!cv) return;
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.setTransform(cv.width / 660, 0, 0, cv.height / 400, 0, 0);
+    this.drawScoreTo(ctx, state);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
   _drawClassicScore(ctx, W, H, state, neon) {
     // header
     neon('#8dffc4', 8); ctx.font = 'bold 22px "Courier New", monospace'; ctx.textAlign = 'left';
-    ctx.fillText('🎳 CUE & LANE  BOWLING', 22, 26);
-    ctx.textAlign = 'right'; neon('#ffe066', 8); ctx.fillText(`FRAME ${Math.min(10, state.frame + 1)}/10`, W - 22, 26);
+    ctx.fillText('CUE & LANE  BOWLING', 22, 26);
+    ctx.textAlign = 'right'; neon('#ffe066', 8);
+    ctx.fillText(`GAME ${state.game || 1}/${state.games || 1}  FRAME ${Math.min(10, state.frame + 1)}/10`, W - 22, 26);
     ctx.shadowBlur = 0;
     // table
     const left = 20, top = 48, nameW = 108, frameW = 47, rollH = 24, scoreH = 30, rowH = 56;
@@ -158,15 +169,25 @@ export class CRT {
     // footer message ticker
     const msg = state.message || '';
     neon('#ffe066', 8); ctx.font = 'bold 21px "Courier New", monospace'; ctx.textAlign = 'center';
-    ctx.fillText(msg.slice(0, 42), W / 2, H - 30);
+    ctx.fillText(msg.slice(0, 36), W / 2, H - 30);
     // player tag
     ctx.shadowBlur = 0; ctx.font = 'bold 15px "Courier New", monospace'; ctx.textAlign = 'right';
-    ctx.fillStyle = 'rgba(150,255,200,0.75)'; ctx.fillText(`▶ ${state.turnName}`, W - 22, H - 52);
+    ctx.fillStyle = 'rgba(150,255,200,0.75)'; ctx.fillText(state.turnName, W - 22, H - 52);
+    // multi-game grand total + average (left bottom)
+    if (state.grandTotals) {
+      ctx.textAlign = 'left'; ctx.fillStyle = '#d8a454'; ctx.font = 'bold 15px "Courier New", monospace';
+      const agg = state.grandTotals.map((v, i) => `${(state.players[i] || '').slice(0, 7)} ${v}`).join('  ·  ');
+      ctx.fillText(`TOTAL  ${agg}`, 22, H - 52);
+      if ((state.games || 1) > 1) {
+        ctx.fillStyle = 'rgba(216,164,84,0.8)'; ctx.font = 'bold 13px "Courier New", monospace';
+        ctx.fillText(`GAME ${state.game || 1} / ${state.games}`, 22, H - 32);
+      }
+    }
   }
 
   _drawSpareScore(ctx, W, H, state, neon) {
     neon('#8dffc4', 8); ctx.font = 'bold 22px "Courier New", monospace'; ctx.textAlign = 'left';
-    ctx.fillText('🎯 SPARE CHALLENGE', 22, 26);
+    ctx.fillText('SPARE CHALLENGE', 22, 26);
     neon('#ffe066', 8); ctx.textAlign = 'right'; ctx.fillText(`STAGE ${Math.min(5, state.stage + 1)}/5`, W - 22, 26);
     ctx.shadowBlur = 0;
     // 5 stage cells
@@ -179,7 +200,7 @@ export class CRT {
       neon('#bfffe0', 4); ctx.font = 'bold 16px "Courier New", monospace'; ctx.textAlign = 'center';
       ctx.fillText(`#${s + 1}`, x + w / 2, y + 18); ctx.shadowBlur = 0;
       ctx.font = 'bold 26px "Courier New", monospace'; neon(state.stageResults[s] === true ? '#7dff9a' : state.stageResults[s] === false ? '#ff7d7d' : '#9dffc9', 8);
-      ctx.fillText(state.stageResults[s] === true ? '✓' : state.stageResults[s] === false ? '✗' : '·', x + w / 2, y + 40); ctx.shadowBlur = 0;
+      ctx.fillText(state.stageResults[s] === true ? 'O' : state.stageResults[s] === false ? 'X' : '-', x + w / 2, y + 40); ctx.shadowBlur = 0;
     }
     // pin diagram (top view) of the standing pins
     neon('#9dffc9', 6); ctx.font = 'bold 18px "Courier New", monospace'; ctx.textAlign = 'left';
@@ -205,11 +226,11 @@ export class CRT {
   }
 
   /* ============================ big funny animations ============================ */
+  durationOf(kind) { return SHOW_DUR[kind] || 2.8; }
+
   play(kind) {
-    if (!this.bigEl) return;
-    const dur = { strike: 3.1, double: 3.0, turkey: 3.6, spare: 2.8, gutter: 2.8, split: 2.6 }[kind] || 2.7;
+    const dur = this.durationOf(kind);
     this.anim = { kind, t: 0, dur };
-    this.bigEl.classList.add('show');
     this.particles = [];
     this.flash = 1; this.shake = 1;
     if (kind === 'strike' || kind === 'double' || kind === 'turkey') this._burst(120);
@@ -217,7 +238,7 @@ export class CRT {
     this.onSound && this.onSound('big:' + kind);
   }
 
-  stop() { this.anim = null; if (this.bigEl) this.bigEl.classList.remove('show'); }
+  stop() { this.anim = null; }
 
   _burst(n, sparkle = false) {
     for (let i = 0; i < n; i++) {
@@ -234,13 +255,20 @@ export class CRT {
   update(dt) {
     if (!this.anim) return;
     const a = this.anim; a.t += dt;
-    if (a.t >= a.dur) { this.stop(); return; }
-    this._render(dt);
+    if (a.t >= a.dur) this.stop();
   }
 
-  _render(dt) {
-    const cv = this.canvas, ctx = this.ctx;
-    const W = cv.width, H = cv.height; // logical 1000 x 560
+  /** v1.1: draw the running show straight onto the bowling alley's 3D monitor glass (any size). */
+  renderShowTo(ctx, W, H) {
+    if (!this.anim) return false;
+    ctx.save();
+    ctx.setTransform(W / 1000, 0, 0, H / 560, 0, 0);
+    try { this._render(1 / 60, ctx, 1000, 560); } catch (e) { /* never break the game for a draw error */ }
+    ctx.restore();
+    return true;
+  }
+
+  _render(dt, ctx, W, H) {
     const a = this.anim; const t = a.t, dur = a.dur;
     const S = W / 1000;
     ctx.save();
@@ -631,6 +659,6 @@ export class CRT {
     ctx.beginPath(); ctx.moveTo(W * 0.5, H * 0.72); ctx.lineTo(W * 0.47, H * 0.78); ctx.lineTo(W * 0.53, H * 0.82); ctx.lineTo(W * 0.49, H * 0.88); ctx.stroke();
     ctx.shadowBlur = 0; ctx.globalAlpha = 1;
     if (t > 0.15) this._text(ctx, S, 'SPLIT!!', W / 2, H * 0.36, 62 + Math.sin(t * 26) * 5, '#ff5252', { rot: Math.sin(t * 18) * 0.05, stroke: '#3a0000' });
-    this._text(ctx, S, '어쩌지?! 😱', W / 2, H * 0.6, 30, '#ffe066', { stroke: '#3a0000' });
+    this._text(ctx, S, '어쩌지?!', W / 2, H * 0.6, 30, '#ffe066', { stroke: '#3a0000' });
   }
 }
