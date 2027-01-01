@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
   <meta name="theme-color" content="#0c0e11" />
   <title>CUE &amp; LANE — 3D 당구 · 볼링</title>
-  <link rel="stylesheet" href="css/style.css?v=1.7" />
+  <link rel="stylesheet" href="css/style.css?v=1.8" />
   <script type="importmap">
   { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/jsm/" } }
   </script>
@@ -82,10 +82,10 @@
         <span class="brand-word">CUE <em>&amp;</em> LANE</span>
       </div>
       <div class="h14-top-right">
-        <span class="presence-badge hidden" id="presence-hub"><i></i><b>0명 접속 중</b></span>
+        <button type="button" class="presence-badge hidden" id="presence-hub" aria-label="현재 접속자 보기" aria-haspopup="dialog"><i></i><b>0명 접속 중</b></button>
         <button class="line-btn h14-tool js-gfx" id="btn-gfx" aria-label="그래픽 품질 전환"><svg class="ic"><use href="#i-gfx"/></svg><span class="js-gfx-label">그래픽 높음</span></button>
         <button class="coin-chip" id="coin-chip" aria-label="코인 잔액 · 스킨 상점"><svg class="ic"><use href="#i-coin"/></svg><span id="coin-val">0</span></button>
-        <button class="line-btn h14-tool" id="btn-sound"><svg class="ic"><use href="#i-sound"/></svg><span id="btn-sound-label">소리 켜짐</span></button>
+        <button class="line-btn h14-tool" id="btn-sound" aria-pressed="true"><svg class="ic"><use href="#i-sound"/></svg><span id="btn-sound-label">소리·진동 켜짐</span></button>
         <button class="line-btn h14-tool" id="btn-help"><svg class="ic"><use href="#i-info"/></svg><span>도움말</span></button>
       </div>
     </header>
@@ -106,9 +106,9 @@
       <header class="lobby-top">
         <span class="lobby-mode-pill"><svg class="ic"><use href="#i-target"/></svg>CUE &amp; LANE · BILLIARDS</span>
         <div class="lobby-top-right">
-          <span class="presence-badge hidden" id="presence-pool"><i></i><b>0명 접속 중</b></span>
+          <button type="button" class="presence-badge hidden" id="presence-pool" aria-label="현재 접속자 보기" aria-haspopup="dialog"><i></i><b>0명 접속 중</b></button>
           <button class="line-btn lobby-tool js-gfx" id="pool-gfx"><svg class="ic"><use href="#i-gfx"/></svg><span class="js-gfx-label">그래픽 높음</span></button>
-          <button class="line-btn lobby-tool" id="pool-home-sound"><svg class="ic"><use href="#i-sound"/></svg><span>소리</span></button>
+          <button class="line-btn lobby-tool" id="pool-home-sound" aria-pressed="true" aria-label="소리·진동"><svg class="ic"><use href="#i-sound"/></svg><span>소리·진동</span></button>
           <button class="lobby-home-back" id="pool-home-back"><svg class="ic"><use href="#i-arrow-left"/></svg><span>메인</span></button>
         </div>
       </header>
@@ -162,7 +162,7 @@
         <div class="select-title"><b>당구</b><small>종목을 고르세요</small></div>
         <div class="select-bar-right">
           <span class="coin-inline"><svg class="ic"><use href="#i-coin"/></svg><b id="pool-coin-val-sel">0</b></span>
-          <button class="line-btn lobby-tool" id="pool-select-sound"><svg class="ic"><use href="#i-sound"/></svg><span>소리</span></button>
+          <button class="line-btn lobby-tool" id="pool-select-sound" aria-pressed="true" aria-label="소리·진동"><svg class="ic"><use href="#i-sound"/></svg><span>소리·진동</span></button>
         </div>
       </header>
       <main class="carousel-wrap">
@@ -235,9 +235,9 @@
       <header class="lobby-top">
         <span class="lobby-mode-pill"><svg class="ic"><use href="#i-ball"/></svg>CUE &amp; LANE · BOWLING</span>
         <div class="lobby-top-right">
-          <span class="presence-badge hidden" id="presence-bowl"><i></i><b>0명 접속 중</b></span>
+          <button type="button" class="presence-badge hidden" id="presence-bowl" aria-label="현재 접속자 보기" aria-haspopup="dialog"><i></i><b>0명 접속 중</b></button>
           <button class="line-btn lobby-tool js-gfx" id="bowl-gfx"><svg class="ic"><use href="#i-gfx"/></svg><span class="js-gfx-label">그래픽 높음</span></button>
-          <button class="line-btn lobby-tool" id="bowl-home-sound"><svg class="ic"><use href="#i-sound"/></svg><span>소리</span></button>
+          <button class="line-btn lobby-tool" id="bowl-home-sound" aria-pressed="true" aria-label="소리·진동"><svg class="ic"><use href="#i-sound"/></svg><span>소리·진동</span></button>
           <button class="lobby-home-back" id="bowl-home-back"><svg class="ic"><use href="#i-arrow-left"/></svg><span>메인</span></button>
         </div>
       </header>
@@ -291,7 +291,7 @@
         <div class="select-title"><b>볼링</b><small>모드를 고르세요</small></div>
         <div class="select-bar-right">
           <span class="coin-inline"><svg class="ic"><use href="#i-coin"/></svg><b id="bowl-coin-val-sel">0</b></span>
-          <button class="line-btn lobby-tool" id="bowl-select-sound"><svg class="ic"><use href="#i-sound"/></svg><span>소리</span></button>
+          <button class="line-btn lobby-tool" id="bowl-select-sound" aria-pressed="true" aria-label="소리·진동"><svg class="ic"><use href="#i-sound"/></svg><span>소리·진동</span></button>
         </div>
       </header>
       <main class="carousel-wrap">
@@ -419,10 +419,16 @@
         <button class="line-btn hidden" id="pool-pushout" title="푸시 아웃"><svg class="ic"><use href="#i-flag"/></svg><span>푸시 아웃</span></button>
         <button class="icon-btn p14-ico sel" id="pool-guide-btn" title="가이드"><svg class="ic"><use href="#i-target"/></svg><small id="pool-guide-label">가이드</small></button>
         <button class="icon-btn cam-btn" id="pool-cam" title="카메라"><svg class="ic"><use href="#i-camera"/></svg><small id="pool-cam-mode">근접</small></button>
-        <button class="icon-btn" id="pool-mute" aria-label="소리"><svg class="ic"><use href="#i-sound"/></svg></button>
+        <button class="icon-btn" id="pool-mute" aria-label="소리·진동" aria-pressed="true"><svg class="ic"><use href="#i-sound"/></svg></button>
       </div>
     </div>
     <div class="banner p14-banner" id="pool-msg"></div>
+    <!-- v1.8: elastic turn-transition banner (플레이어 차례 / AI 차례) -->
+    <div class="turn-banner tb-pool" id="pool-turn-banner" aria-live="polite">
+      <span class="tb-kicker">YOUR TURN</span>
+      <b class="tb-name">플레이어 차례</b>
+      <i class="tb-line" aria-hidden="true"></i>
+    </div>
     <!-- v1.6: slotted-ball return tray (mini icons drop in as balls are pocketed) -->
     <aside class="pool-tray hidden" id="pool-tray" aria-label="넣은 공"><span class="tray-label">넣은 공</span><div class="tray-balls" id="pool-tray-balls"></div></aside>
 
@@ -480,10 +486,16 @@
       </div>
       <div class="hud-actions">
         <button class="line-btn js-gfx hud-gfx" id="bowl-hud-gfx"><svg class="ic"><use href="#i-gfx"/></svg><span class="js-gfx-label">높음</span></button>
-        <button class="icon-btn" id="bowl-mute" aria-label="사운드"><svg class="ic"><use href="#i-sound"/></svg></button>
+        <button class="icon-btn" id="bowl-mute" aria-label="소리·진동" aria-pressed="true"><svg class="ic"><use href="#i-sound"/></svg></button>
       </div>
     </div>
     <div class="banner" id="bowl-msg"></div>
+    <!-- v1.8: elastic turn-transition banner (플레이어 차례 / AI 차례) -->
+    <div class="turn-banner tb-bowl" id="bowl-turn-banner" aria-live="polite">
+      <span class="tb-kicker">YOUR TURN</span>
+      <b class="tb-name">플레이어 차례</b>
+      <i class="tb-line" aria-hidden="true"></i>
+    </div>
     <!-- v1.4: live 10-frame score sheet + mini pin-deck map -->
     <div class="b14-sheet-wrap">
       <div class="b14-pins" id="bowl-pinmap" aria-label="남은 핀 배치"></div>
@@ -768,25 +780,52 @@
     </div>
   </div>
 
-  <!-- ============ v1.7 What's New (버전당 1회) ============ -->
-  <div id="whatsnew-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="v1.7 업데이트 안내">
+  <!-- ============ v1.8 What's New (버전당 1회) ============ -->
+  <div id="whatsnew-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="v1.8 업데이트 안내">
     <div class="overlay-card prog-card whatsnew-card">
-      <div class="prog-head"><div><p class="kicker">UPDATE v1.7</p><h2>새로운 업데이트</h2></div><button class="icon-btn" id="whatsnew-close" aria-label="닫기"><svg class="ic"><use href="#i-close"/></svg></button></div>
+      <div class="prog-head"><div><p class="kicker">UPDATE v1.8</p><h2>새로운 업데이트</h2></div><button class="icon-btn" id="whatsnew-close" aria-label="닫기"><svg class="ic"><use href="#i-close"/></svg></button></div>
       <div class="hairline center"></div>
       <ul class="wn-list">
-        <li><b>시네마틱 분위기</b> — 은은한 비네팅·필름 그레인과 당구대 펜던트·볼링 핀데크 아래 부드러운 빛원뿔, 떠다니는 미세 먼지를 더했습니다. (그래픽 높음 전용)</li>
-        <li><b>당구대 PBR 업그레이드</b> — 울 펠트 보풀·결·분필 사용감·헤드스트링, 원목 레일의 월넛 나뭇결과 다이아몬드 사이트, 매트한 쿠션 천을 새로 만들었습니다.</li>
-        <li><b>볼링 레인 &amp; 핀 디테일</b> — 메이플 판자 이음새와 나뭇결, 앞·중간은 반질반질한 오일 패턴과 백엔드는 건조하게, 옅은 스커프 자국, 핀의 은은한 사용감과 지공 음영을 넣었습니다.</li>
-        <li><b>묵직한 손맛</b> — 강한 브레이크·스트라이크 순간의 짧은 히트스톱, 세기 비례 카메라 쉐이크, 조명 펄스, 초크 가루·먼지·골드 스파크 파티클.</li>
-        <li><b>드라마틱 카메라 &amp; 매치포인트 슬로모션</b> — 공의 속도에 따라 FOV가 넓어지고 좁아지며, 승리를 결정짓는 8번 공 포켓과 10프레임 마지막 스트라이크 순간 0.3배 슬로모션으로 연출합니다.</li>
-        <li><b>UI 텐션 &amp; 탄성 팝업</b> — 파워·구속 게이지를 85% 이상 당기면 게이지가 잔잔히 떨리며 경고 광채가 돌고, 포켓·스트라이크 알림이 탄성 있게 톡 튀어나옵니다.</li>
+        <li><b>묵직하고 부드러운 조준</b> — 당구 조준과 볼링 스탠스가 목표 지점을 감쇠(LERP)로 따라가며 미끄러지듯 움직입니다. 빠른 스와이프와 미세 버튼 ◀ ▶ 반응성은 그대로!</li>
+        <li><b>3D 입체 음향</b> — 스테레오 패닝과 거리 감쇠로 공 충돌·포켓·핀 파열음이 좌우에선 어느 쪽에서 들리는지 살아납니다. 볼링은 오일 구간의 부드러운 저역에서 드라이 백엔드의 선명한 마찰음으로 바뀝니다.</li>
+        <li><b>모바일 진동 피드백</b> — 지원 기기에서 강한 타격·브레이크·스트라이크 순간에 짧은 진동이 울립니다. 허브의 <b>소리·진동</b> 버튼 하나로 함께 켜고 끕니다.</li>
+        <li><b>턴 전환 배너 &amp; 인간적인 AI</b> — 차례가 바뀔 때 탄성 있는 골드 배너가 톡 튀어나오고, AI는 치기 직전 0.6~1.1초 동안 에임을 슬쩍 맞춰보는 듯한 움직임을 보여줍니다.</li>
+        <li><b>다크+골드 로딩 게이지</b> — 검은 화면 대신 실제 진행률 % 바가 부드럽게 차오르고 사라집니다.</li>
+        <li><b>볼링 레인 최적화</b> — 옆 레인의 장식 핀 30개를 인스턴싱 하나로 묶어 드로우콜을 크게 줄였습니다.</li>
+        <li><b>현재 접속자 보기</b> — 허브·로비의 <b>● N명 접속 중</b> 배지를 누르면 지금 접속한 플레이어와 있는 곳(메인 허브 · 당구 · 볼링)을 한눈에 볼 수 있습니다.</li>
       </ul>
       <div class="overlay-actions"><button class="cta gold-cta" id="whatsnew-close2"><span>확인</span><svg class="ic"><use href="#i-check"/></svg></button></div>
     </div>
   </div>
-  <div id="toast" class="toast"></div>
-  <div id="loading" class="loading"><div class="loading-box"><div class="spinner"></div><span id="loading-text">불러오는 중</span></div></div>
 
-  <script type="module" src="js/main.js?v=1.7"></script>
+  <!-- ============ v1.8 현재 접속자 (접속중 배지 클릭) ============ -->
+  <div id="presence-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="현재 접속자">
+    <div class="overlay-card prog-card presence-card">
+      <div class="prog-head">
+        <div><p class="kicker">LIVE NOW</p><h2>현재 접속자 <em class="presence-count" id="presence-count">0명</em></h2></div>
+        <button class="icon-btn" id="presence-close" aria-label="닫기"><svg class="ic"><use href="#i-close"/></svg></button>
+      </div>
+      <p class="presence-sub">지금 이 순간 함께 접속해 있는 플레이어입니다.</p>
+      <ul class="pm-list" id="presence-list"></ul>
+      <div class="overlay-actions">
+        <button class="cta ghost" id="presence-refresh"><span>새로고침</span></button>
+        <button class="cta gold-cta" id="presence-ok"><span>확인</span><svg class="ic"><use href="#i-check"/></svg></button>
+      </div>
+    </div>
+  </div>
+  <div id="toast" class="toast"></div>
+  <!-- ============ v1.8 다크 차콜 + 골드 로딩 게이지 ============ -->
+  <div id="loading" class="loading" role="status" aria-live="polite">
+    <div class="loading-panel">
+      <div class="loading-brand">
+        <svg class="loading-sym" viewBox="0 0 64 64" aria-hidden="true"><use href="#i-brand"/></svg>
+        <span class="loading-word">CUE <em>&amp;</em> LANE</span>
+      </div>
+      <div class="loading-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="loading-bar-fill"></i></div>
+      <div class="loading-meta"><span id="loading-stage">불러오는 중</span><b id="loading-pct">0%</b></div>
+    </div>
+  </div>
+
+  <script type="module" src="js/main.js?v=1.8"></script>
 </body>
 </html>

@@ -57,7 +57,8 @@ export const LANE = {
   gutterDepth: 0.045,
   pitStart: -19.16,
   pitEnd: -19.72,
-  pitFloorY: -0.42,
+  pitFloorY: -0.223,          // v1.8: matches the measured visual pit floor (was −0.42 → pins sank into the wall)
+  pitBackZ: -19.738,          // v1.8: measured visual pit back wall inner face
   zs: 1,
   oilEndZ: -11.58,            // 38 ft
   oilTransitionZ: -13.72,     // 45 ft
@@ -71,17 +72,41 @@ export const LANE = {
 
 /** v1.6 — physical containment around the lane (generous gutters + thick walls + kickback + clamps).
  *  The bowl ball radius is 0.1085 m: the physical gutter channel is 0.241 m wide (lane edge 0.527 → wall 0.768)
- *  so the ball drops cleanly into the gutter and can never squeeze through the outer wall. */
+ *  so the ball drops cleanly into the gutter and can never squeeze through the outer wall.
+ *  v1.8: the runtime walls come from DECK_FIT below (measured from the club GLB); these legacy constants
+ *  stay exported for the unit-test contract. */
 export const BOWL_BOUNDS = {
-  wallInnerX: 0.762,        // inner face of the outer gutter wall (identical to v1.5)
+  wallInnerX: 0.762,        // legacy outer gutter wall face (v1.5/v1.6) — runtime now uses DECK_FIT.gutterOuterX
   wallThick: 0.14,          // thick solid wall → nothing tunnels through it
   wallTopY: 0.25,
-  pinMaxX: 0.706,           // pin centres clamped inside ±0.706 (wall 0.762 − pin radius margin)
+  pinMaxX: 0.706,           // legacy pin centre clamp (lane/gutter region)
   pinMinZ: -19.62, pinMaxZ: -16.40,   // pit backstop … just in front of the foul-side pin escape line
-  pinMinY: -0.45,           // pit floor is -0.42 → fallen pins may rest in the pit
-  ballMaxX: 0.652,          // wallInnerX − BALL_R − 1.5 mm margin (clamp only when the ball penetrates the wall)
-  ballMinY: -0.33, ballMaxZ: 3.7, ballMinZ: -19.60,
+  pinMinY: -0.24,           // v1.8: visual pit floor −0.223 → a pin resting in the pit sits above −0.24
+  ballMaxX: 0.652,          // legacy ball clamp (v1.6)
+  ballMinY: -0.48, ballMaxZ: 3.7, ballMinZ: -19.60,
   maxSpeed: 26,
+};
+
+/** v1.8 — measured visual layout of the play lane (bowling_club_opt.glb vertex survey, world metres):
+ *  · gutter trough (M_metall): inner rim 0.547 → outer rim 0.810, bottom −0.121, end face −18.972
+ *  · pin-deck kickback walls (M_plast): inner face 0.538, top 0.468, z −18.221 … −19.158 (gutter tunnel opening 0.118)
+ *  · pit box (M_material): inner walls 0.518, floor −0.223, back wall −19.738, front = deck end −19.158
+ *  Every physical floor / wall below is aligned to these numbers, so a ball or pin can never render inside
+ *  a mesh wall again (the real-device report: pins half-buried in the kickback, ball tunnelling through the gutter end). */
+export const DECK_FIT = {
+  gutterInnerX: 0.549,      // physical gutter channel inner face (measured rim 0.547 + 2 mm arc margin)
+  gutterOuterX: 0.808,      // physical gutter channel outer face (measured rim 0.810 − 2 mm) → channel 0.259 m ≥ 0.24 m
+  gutterFloorY: -0.121,     // measured trough bottom
+  gutterExitZ: -18.90,      // channel floor stops here → the ball drops into the dark pit mouth before the visual end face
+  deckWallInnerX: 0.538,    // measured kickback inner wall face (pin deck)
+  kickbackTopY: 0.468,      // measured kickback top
+  archBottomY: 0.118,       // measured gutter-tunnel opening height (clears the sunken gutter ball: top 0.096 < 0.118)
+  deckFrontZ: -18.221,      // kickback walls front edge
+  deckEndZ: -19.158,        // measured pin-deck end = pit box front
+  pitSideInnerX: 0.518,     // measured pit box inner wall face
+  pitBackZ: -19.738,        // measured pit back wall inner face
+  pitFloorY: -0.223,        // measured pit floor
+  chuteFloorY: -0.36,       // gutter-exit chute floor (below the −0.2 hide line → the ball leaves view naturally)
 };
 
 /** 10-pin starting spots (USBC 12" spacing), pin id 1..10. */
@@ -114,6 +139,42 @@ export function pinLatheProfile() {
   for (const [y, r] of PIN_PROFILE) P.push([r, y]);
   P.push([0, PIN_HEIGHT]);
   return P;
+}
+
+/* v1.8 — hull station table for the orientation-aware clamp (same 16 stations as the convex hull). */
+const _EXT_STATIONS = (() => {
+  const s = [[0, PIN_BASE_RADIUS]];
+  for (const [y, r] of PIN_PROFILE) s.push([y, r]);
+  s.push([PIN_HEIGHT, 0]);
+  return s;
+})();
+
+/** World-axis extents (relative to the body origin) of the pin hull for a rotation quaternion.
+ *  Used by the safety clamp so a fallen pin can never poke its head/tip through a wall even if a
+ *  collider is missed — the bound follows the actual tilted geometry, not just the body origin. */
+export function pinHullExtents(q, out = {}) {
+  const x = q.x, y = q.y, z = q.z, w = q.w;
+  // rotation matrix rows (world = R · local)
+  const R = [
+    [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+    [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+    [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+  ];
+  for (let a = 0; a < 3; a++) {
+    const row = R[a];
+    const cb = Math.sqrt(row[0] * row[0] + row[2] * row[2]);
+    let mn = Infinity, mx = -Infinity;
+    for (let i = 0; i < _EXT_STATIONS.length; i++) {
+      const sy = _EXT_STATIONS[i][0], rr = _EXT_STATIONS[i][1];
+      const c = row[1] * sy, rad = rr * cb;
+      if (c - rad < mn) mn = c - rad;
+      if (c + rad > mx) mx = c + rad;
+    }
+    if (a === 0) { out.minX = mn; out.maxX = mx; }
+    else if (a === 1) { out.minY = mn; out.maxY = mx; }
+    else { out.minZ = mn; out.maxZ = mx; }
+  }
+  return out;
 }
 
 export class BowlingPhysics {
@@ -151,41 +212,87 @@ export class BowlingPhysics {
       w.createCollider(R.ColliderDesc.cuboid(L.halfWidth, 0.05, 3.1).setTranslation(0, -0.05, 3.05)
         .setFriction(0.05).setFrictionCombineRule(R.CoefficientCombineRule.Min).setRestitution(0), b);
     }
-    // v1.6: gutter + outer wall. The INNER faces (lane edge 0.527, gutter floor top -0.045, wall inner 0.762)
-    // are pixel-identical to v1.5 so shot physics / scoring is unchanged; the outer wall is now a thick
-    // (0.14 m) solid cuboid and the ball/pin clamp guard in step() makes tunnelling impossible.
+    // v1.8 — gutter + outer wall REBUILT from the measured club geometry (DECK_FIT):
+    //   inner lip (lane edge 0.527 → rim 0.549, top flush y=0) · trough floor at the measured bottom −0.121 ·
+    //   thick outer wall with its inner face at the measured outer rim 0.808 → channel 0.259 m ≥ 0.24 m.
+    //   The floor stops at gutterExitZ (−18.90) so the ball drops through the open tunnel end into the pit
+    //   mouth instead of hitting the visual end face at −18.972.
     const B = BOWL_BOUNDS;
+    const D = DECK_FIT;
     for (const sx of [-1, 1]) {
-      const gx = sx * (L.halfWidth + L.gutterW / 2);
-      const b = fixed();
-      w.createCollider(R.ColliderDesc.cuboid(L.gutterW / 2, 0.05, 3.0 + L.length / 2 + 0.2).setTranslation(gx, -L.gutterDepth - 0.05, (3.0 - L.length) / 2 - 0.3)
-        .setFriction(0.03).setFrictionCombineRule(R.CoefficientCombineRule.Min).setRestitution(0.05), b);
-      // thick outer wall — inner face stays at ±(halfWidth + gutterW) = ±0.762 exactly like v1.5
-      const b2 = fixed();
-      const wallInner = L.halfWidth + L.gutterW;
-      w.createCollider(R.ColliderDesc.cuboid(B.wallThick / 2, 0.30, 3.0 + L.length / 2 + 0.2)
-        .setTranslation(sx * (wallInner + B.wallThick / 2), -0.05, (3.0 - L.length) / 2 - 0.3)
-        .setFriction(0.1).setRestitution(0.1), b2);
+      const zFront = 4.4, zExit = D.gutterExitZ;
+      const gLen = zFront - zExit, gZc = (zFront + zExit) / 2;
+      {
+        const b = fixed();
+        w.createCollider(R.ColliderDesc.cuboid((D.gutterInnerX - L.halfWidth) / 2, -D.gutterFloorY / 2, gLen / 2)
+          .setTranslation(sx * (L.halfWidth + D.gutterInnerX) / 2, D.gutterFloorY / 2, gZc)
+          .setFriction(0.08).setRestitution(0.05).setRestitutionCombineRule(R.CoefficientCombineRule.Min), b);
+      }
+      {
+        const b = fixed();
+        w.createCollider(R.ColliderDesc.cuboid((D.gutterOuterX - D.gutterInnerX) / 2, 0.04, gLen / 2)
+          .setTranslation(sx * (D.gutterInnerX + D.gutterOuterX) / 2, D.gutterFloorY - 0.04, gZc)
+          .setFriction(0.05).setFrictionCombineRule(R.CoefficientCombineRule.Min).setRestitution(0.04).setRestitutionCombineRule(R.CoefficientCombineRule.Min), b);
+      }
+      {
+        // thick outer wall — inner face at the measured outer rim 0.808, spans the lane + gutter-exit chute
+        const b = fixed();
+        const wallInner = D.gutterOuterX, thick = B.wallThick;
+        const zBack = D.pitBackZ - 0.06;
+        const wLen = zFront - zBack, wZc = (zFront + zBack) / 2;
+        w.createCollider(R.ColliderDesc.cuboid(thick / 2, 0.33, wLen / 2)
+          .setTranslation(sx * (wallInner + thick / 2), -0.03, wZc)
+          .setFriction(0.1).setRestitution(0.1), b);
+      }
+      {
+        // gutter-exit chute floor: 0.24 m lower than the trough → the ball falls out of view into the dark pit
+        const b = fixed();
+        const z0 = D.gutterExitZ, z1 = D.pitBackZ;
+        w.createCollider(R.ColliderDesc.cuboid((D.gutterOuterX - D.pitSideInnerX) / 2, 0.04, (z0 - z1) / 2)
+          .setTranslation(sx * (D.pitSideInnerX + D.gutterOuterX) / 2, D.chuteFloorY - 0.04, (z0 + z1) / 2)
+          .setFriction(0.4).setRestitution(0.05).setRestitutionCombineRule(R.CoefficientCombineRule.Min), b);
+      }
     }
-    // Pin deck is the lane's dry zone already. Pit floor (below deck level behind pitStart)
+    // v1.8 — kickback side walls aligned to the measured GLB walls (inner face 0.538 deck · 0.518 pit box):
+    //   the upper body is solid above the gutter-tunnel arch (y 0.118 → 0.468) and a thin strip closes the
+    //   inner face below it, so a pin can never slide sideways through the kickback into the wall mesh.
+    for (const sx of [-1, 1]) {
+      // pin-deck kickback wall (z −18.221 … −19.158), inner face x = 0.538
+      {
+        const z0 = D.deckFrontZ, z1 = D.deckEndZ; const len = z0 - z1, zc = (z0 + z1) / 2;
+        const b1 = fixed();
+        w.createCollider(R.ColliderDesc.cuboid(0.05, (D.kickbackTopY - D.archBottomY) / 2, len / 2)
+          .setTranslation(sx * (D.deckWallInnerX + 0.05), (D.kickbackTopY + D.archBottomY) / 2, zc)
+          .setFriction(0.5).setRestitution(0.05).setRestitutionCombineRule(R.CoefficientCombineRule.Min), b1);
+        const b2 = fixed();
+        w.createCollider(R.ColliderDesc.cuboid((D.gutterInnerX - D.deckWallInnerX) / 2, D.archBottomY / 2, len / 2)
+          .setTranslation(sx * (D.deckWallInnerX + D.gutterInnerX) / 2, D.archBottomY / 2, zc)
+          .setFriction(0.5).setRestitution(0.05).setRestitutionCombineRule(R.CoefficientCombineRule.Min), b2);
+      }
+      // pit box side wall (z −19.158 … −19.738), inner face x = 0.518
+      {
+        const z0 = D.deckEndZ, z1 = D.pitBackZ; const len = z0 - z1, zc = (z0 + z1) / 2;
+        const b = fixed();
+        w.createCollider(R.ColliderDesc.cuboid(0.05, (D.kickbackTopY - D.pitFloorY) / 2, len / 2)
+          .setTranslation(sx * (D.pitSideInnerX + 0.05), (D.kickbackTopY + D.pitFloorY) / 2, zc)
+          .setFriction(0.5).setRestitution(0.05).setRestitutionCombineRule(R.CoefficientCombineRule.Min), b);
+      }
+    }
+    // v1.8 — pit box from the measured GLB (M_material): floor −0.223, back wall −19.738
     {
-      const p0 = L.pitStart, p1 = L.pitEnd; const plen = Math.abs(p1 - p0);
+      const p0 = D.deckEndZ, p1 = D.pitBackZ; const plen = Math.abs(p1 - p0);
       const b = fixed();
-      w.createCollider(R.ColliderDesc.cuboid(L.halfWidth + L.gutterW + 0.05, 0.05, plen / 2 + 0.05)
-        .setTranslation(0, L.pitFloorY - 0.05, (p0 + p1) / 2)
-        .setFriction(0.7).setRestitution(0.05), b);
-      // pit front wall: the vertical face under the end of the pin deck (keeps a ball in the pit)
-      const fw = fixed();
-      w.createCollider(R.ColliderDesc.cuboid(L.halfWidth + L.gutterW + 0.05, 0.135, 0.03).setTranslation(0, L.pitFloorY + 0.135, p0 - 0.02)
-        .setFriction(0.4).setRestitution(0.1), fw);
-      // back wall (pin curtain / pit backstop)
+      w.createCollider(R.ColliderDesc.cuboid(D.pitSideInnerX, 0.05, plen / 2)
+        .setTranslation(0, D.pitFloorY - 0.05, (p0 + p1) / 2)
+        .setFriction(0.7).setRestitution(0.05).setRestitutionCombineRule(R.CoefficientCombineRule.Min), b);
+      // back wall (measuring inner face at −19.738), spanning the pit box + both gutter chutes
       const bw = fixed();
-      w.createCollider(R.ColliderDesc.cuboid(L.halfWidth + L.gutterW + 0.1, 1.2, 0.05).setTranslation(0, 0.6, L.pitEnd - 0.05)
-        .setRestitution(0.15).setFriction(0.3), bw);
-      // wide apron under the whole pin-deck / pit area
+      w.createCollider(R.ColliderDesc.cuboid(D.gutterOuterX + 0.1, 1.0, 0.05).setTranslation(0, 0.4, D.pitBackZ - 0.05)
+        .setRestitution(0.05).setRestitutionCombineRule(R.CoefficientCombineRule.Min).setFriction(0.3), bw);
+      // wide apron under the whole pin-deck / pit area (last-resort floor safety)
       const apr = fixed();
       w.createCollider(R.ColliderDesc.cuboid(3.6, 0.05, 1.5).setTranslation(0, -0.51, -18.6)
-        .setFriction(0.7).setRestitution(0.05), apr);
+        .setFriction(0.7).setRestitution(0.05).setRestitutionCombineRule(R.CoefficientCombineRule.Min), apr);
     }
   }
 
@@ -331,35 +438,66 @@ export class BowlingPhysics {
     this._updateBallState();
   }
 
-  /** v1.6 safety net: clamp ball + pins inside the physical walls and kill NaN / runaway velocities. */
+  /** v1.8 safety net — region-aware clamps aligned with the MEASURED visual walls/floors:
+   *   · lane / gutter : side limit = gutter outer rim 0.808, gutter floor −0.121, exit chute floor −0.36
+   *   · pin deck      : kickback inner face 0.538 (extent-aware for pins, so a lying pin's head/tip can't
+   *                     poke through the wall mesh)
+   *   · pit box       : side walls 0.518, floor −0.223, back wall −19.738
+   *  Also kills NaN / runaway velocities. */
   _clampBodies() {
-    const B = BOWL_BOUNDS;
+    const B = BOWL_BOUNDS, D = DECK_FIT, L = this.lane;
     if (this.ball) {
       const b = this.ball.body;
       const t = b.translation(), v = b.linvel();
       let { x, y, z } = t; let vx2 = v.x, vy2 = v.y, vz2 = v.z; let changed = false;
       if (![x, y, z].every(Number.isFinite)) { x = 0; y = BALL_R + 0.001; z = 0.5; vx2 = vy2 = vz2 = 0; changed = true; }
-      if (x > B.ballMaxX) { x = B.ballMaxX; if (vx2 > 0) vx2 = -vx2 * 0.15; changed = true; }
-      if (x < -B.ballMaxX) { x = -B.ballMaxX; if (vx2 < 0) vx2 = -vx2 * 0.15; changed = true; }
+      const inGutterBand = Math.abs(x) > L.halfWidth + 0.004;
+      let xLim;
+      if (z >= D.deckFrontZ) xLim = D.gutterOuterX - BALL_R;                                    // lane + gutter channel
+      else if (z >= D.deckEndZ) xLim = inGutterBand ? (D.gutterOuterX - BALL_R) : (D.deckWallInnerX - BALL_R);
+      else xLim = inGutterBand ? (D.gutterOuterX - BALL_R) : (D.pitSideInnerX - BALL_R);
+      if (x > xLim) { x = xLim; if (vx2 > 0) vx2 = -vx2 * 0.15; changed = true; }
+      if (x < -xLim) { x = -xLim; if (vx2 < 0) vx2 = -vx2 * 0.15; changed = true; }
       if (y < B.ballMinY) { y = B.ballMinY; if (vy2 < 0) vy2 = 0; changed = true; }
       if (z > B.ballMaxZ) { z = B.ballMaxZ; if (vz2 > 0) vz2 = 0; changed = true; }
-      if (z < B.ballMinZ) { z = B.ballMinZ; if (vz2 < 0) vz2 = 0; changed = true; }
+      if (z < D.pitBackZ + BALL_R) { z = D.pitBackZ + BALL_R; if (vz2 < 0) vz2 = 0; changed = true; }
       const sp = Math.hypot(vx2, vy2, vz2);
       if (sp > B.maxSpeed) { const k = B.maxSpeed / sp; vx2 *= k; vy2 *= k; vz2 *= k; changed = true; }
       if (changed) { b.setTranslation({ x, y, z }, true); b.setLinvel({ x: vx2, y: vy2, z: vz2 }, true); }
     }
+    const ext = this._pinExt || (this._pinExt = {});
+    const EPS = 0.003;   // never wake a sleeping pin for sub-millimetre contact penetration
     for (const p of this.pins) {
       if (p.removed || !p.collider) continue;
       const b = p.body;
-      const t = b.translation(), v = b.linvel();
+      const t = b.translation(), v = b.linvel(), r = b.rotation();
       let { x, y, z } = t; let vx2 = v.x, vy2 = v.y, vz2 = v.z; let changed = false;
       if (![x, y, z].every(Number.isFinite)) { x = p.home.x; y = 0; z = p.home.z; vx2 = vy2 = vz2 = 0; changed = true; }
-      if (x > B.pinMaxX) { x = B.pinMaxX; if (vx2 > 0) vx2 = -vx2 * 0.2; changed = true; }
-      if (x < -B.pinMaxX) { x = -B.pinMaxX; if (vx2 < 0) vx2 = -vx2 * 0.2; changed = true; }
-      if (z < B.pinMinZ) { z = B.pinMinZ; if (vz2 < 0) vz2 = -vz2 * 0.2; changed = true; }
-      if (z > B.pinMaxZ) { z = B.pinMaxZ; if (vz2 > 0) vz2 = 0; changed = true; }
-      if (y < B.pinMinY) { y = B.pinMinY; if (vy2 < 0) vy2 = 0; changed = true; }
-      if (changed) { b.setTranslation({ x, y, z }, true); b.setLinvel({ x: vx2, y: vy2, z: vz2 }, true); }
+      pinHullExtents(r, ext);
+      const inGutterBand = Math.abs(x) > L.halfWidth + 0.01;
+      // side walls — lane/gutter outer wall · deck kickback · pit box
+      let xLim;
+      if (z >= D.deckEndZ) xLim = inGutterBand ? D.gutterOuterX : D.deckWallInnerX;
+      else xLim = inGutterBand ? D.gutterOuterX : D.pitSideInnerX;
+      if (x + ext.maxX > xLim + EPS) { x = xLim - ext.maxX; if (vx2 > 0) vx2 = 0; changed = true; }
+      if (x + ext.minX < -xLim - EPS) { x = -xLim - ext.minX; if (vx2 < 0) vx2 = 0; changed = true; }
+      // back wall (visual inner face −19.738) measured to the pin's FARTHEST hull point
+      if (z + ext.minZ < D.pitBackZ - EPS) { z = D.pitBackZ - ext.minZ; if (vz2 < 0) vz2 = 0; changed = true; }
+      if (z > B.pinMaxZ + EPS) { z = B.pinMaxZ; if (vz2 > 0) vz2 = 0; changed = true; }
+      // floor — gutter trough / exit chute for the gutter band, pit floor behind the deck, lane/deck y=0
+      let floor;
+      if (inGutterBand) floor = z >= D.gutterExitZ ? D.gutterFloorY : D.chuteFloorY;
+      else floor = z >= D.deckEndZ ? 0 : D.pitFloorY;
+      if (y + ext.minY < floor - EPS) { y = floor - ext.minY; if (vy2 < 0) vy2 = 0; changed = true; }
+      if (y > 1.2) { y = 1.2; if (vy2 > 0) vy2 = 0; changed = true; }
+      if (changed) {
+        // v1.8: hard projection only — bleed the offending velocity instead of bouncing (a cornered pin
+        // must calm down and sleep, never jitter between two measured walls).
+        const av = b.angvel();
+        b.setTranslation({ x, y, z }, true);
+        b.setLinvel({ x: vx2, y: vy2, z: vz2 }, true);
+        b.setAngvel({ x: av.x * 0.55, y: av.y * 0.55, z: av.z * 0.55 }, true);
+      }
     }
   }
 

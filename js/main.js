@@ -4,19 +4,19 @@
  */
 import * as THREE from 'three';
 import { HDRLoader } from '../vendor/jsm/loaders/HDRLoader.js';
-import { AudioManager, JINGLE_VOL } from './audio.js?v=1.7';
-import { CRT } from './crt.js?v=1.7';
-import { PoolGame } from './pool-scene.js?v=1.7';
-import { BowlingGame } from './bowling-scene.js?v=1.7';
-import { HubStage } from './hub.js?v=1.7';
-import { POOL_MODES } from './pool-rules.js?v=1.7';
-import * as Net from './net.js?v=1.7';
-import { store as accountStore } from './account.js?v=1.7';
-import { initAccountUI, refreshAccountUI } from './account-ui.js?v=1.7';
-import { initAdmin } from './admin.js?v=1.7';
-import { initProgressionUI, refreshProgressUI, maybeShowWhatsNew } from './progression-ui.js?v=1.7';
-import { Presence } from './presence.js?v=1.7';
-import { countBowlingMarks } from './account.js?v=1.7';
+import { AudioManager, JINGLE_VOL, setHapticsEnabled, HAPTIC_KEY } from './audio.js?v=1.8';
+import { CRT } from './crt.js?v=1.8';
+import { PoolGame } from './pool-scene.js?v=1.8';
+import { BowlingGame } from './bowling-scene.js?v=1.8';
+import { HubStage } from './hub.js?v=1.8';
+import { POOL_MODES } from './pool-rules.js?v=1.8';
+import * as Net from './net.js?v=1.8';
+import { store as accountStore } from './account.js?v=1.8';
+import { initAccountUI, refreshAccountUI } from './account-ui.js?v=1.8';
+import { initAdmin } from './admin.js?v=1.8';
+import { initProgressionUI, refreshProgressUI, maybeShowWhatsNew } from './progression-ui.js?v=1.8';
+import { Presence } from './presence.js?v=1.8';
+import { countBowlingMarks } from './account.js?v=1.8';
 
 const $ = (id) => document.getElementById(id);
 const show = (el) => el && el.classList.remove('hidden');
@@ -43,9 +43,14 @@ let bowlOpts = {
 };
 let lastGame = null;
 let presence = null;          // v1.6 live presence badge
+let presenceState = null;     // v1.8: latest presence snapshot (count + visible list)
+let presenceRefreshTimer = 0;
 let progressionReady = false;
 let muted = false;
+const SOUND_KEY = 'cl_sound_v18';
 let bannerTimers = { pool: 0, bowl: 0 };
+let turnBannerTimers = { pool: 0, bowl: 0 };
+let poolTurnKey = '', bowlTurnKey = '';
 let poolHudState = {};
 let bowlHudState = {};
 
@@ -255,6 +260,77 @@ function applyGfx(low, persist = true) {
 }
 function toggleGfx() { applyGfx(!gfxLow); try { app.audio.unlock(); app.audio.play('ui_select'); } catch (_) {} toast(gfxLow ? '그래픽 낮음 — 발열·배터리 절약' : '그래픽 높음 — 선명한 화질', 1800); }
 
+/* ============================== v1.8 — loading overlay · real % gauge ============================== */
+const loadingCtl = {
+  el: null, bar: null, pctEl: null, stageEl: null, shown: false, target: 0, shownPct: 0, raf: 0, hideTimer: 0, bound: false,
+  init() {
+    if (this.bound) return; this.bound = true;
+    this.el = $('loading'); this.bar = $('loading-bar-fill'); this.pctEl = $('loading-pct'); this.stageEl = $('loading-stage');
+  },
+  show(stage = '불러오는 중') {
+    this.init(); if (!this.el) return;
+    clearTimeout(this.hideTimer);
+    this.el.style.display = ''; this.el.classList.remove('gone', 'done');
+    this.el.setAttribute('aria-hidden', 'false');
+    this.target = 0; this.shownPct = 0; this.shown = true;
+    if (this.stageEl) this.stageEl.textContent = stage;
+    this._paint();
+    if (!this.raf) this._loop();
+  },
+  /** Set the real progress target (0–100, monotonic) and optionally the stage label. */
+  set(pct, stage) {
+    this.init(); if (!this.el) return;
+    if (!this.shown) this.show(stage || '불러오는 중');
+    const v = Math.max(0, Math.min(100, Number(pct) || 0));
+    this.target = Math.max(this.target, v);
+    if (stage && this.stageEl) this.stageEl.textContent = stage;
+    this._paint();
+  },
+  /** 0..1 fraction of an arbitrary sub-stage mapped into [lo, hi]. */
+  span(lo, hi, frac, stage) {
+    const f = Math.max(0, Math.min(1, Number(frac) || 0));
+    this.set(lo + (hi - lo) * f, stage);
+  },
+  _paint() {
+    const v = Math.round(this.shownPct);
+    if (this.bar) this.bar.style.width = this.shownPct.toFixed(1) + '%';
+    if (this.pctEl) this.pctEl.textContent = v + '%';
+    if (this.el) this.el.style.setProperty('--load-p', (this.shownPct / 100).toFixed(3));
+    if (window.__loading) { window.__loading.pct = Math.round(this.shownPct * 10) / 10; window.__loading.target = this.target; window.__loading.visible = this.shown; window.__loading.stage = this.stageEl ? this.stageEl.textContent : ''; }
+  },
+  _loop() {
+    this.raf = requestAnimationFrame(() => {
+      if (!this.shown) { this.raf = 0; return; }
+      const d = this.target - this.shownPct;
+      if (d > 0.02) this.shownPct += Math.max(0.35, d * 0.16);   // eased counter — never frozen, never jumps
+      if (this.shownPct > this.target) this.shownPct = this.target;
+      this._paint();
+      this._loop();
+    });
+  },
+  /** Reach 100 %, hold a blink, then fade out (CSS .gone) and hide. Reusable for Rapier loading. */
+  finish(cb) {
+    this.init(); if (!this.el) { try { cb && cb(); } catch (_) {} return; }
+    this.target = 100;
+    const t0 = performance.now();
+    const done = () => {
+      if (!this.shown) { try { cb && cb(); } catch (_) {} return; }
+      if (this.shownPct < 99.95 && performance.now() - t0 < 800) { requestAnimationFrame(done); return; }
+      this.shownPct = 100; this._paint();
+      this.el.classList.add('done');
+      this.el.classList.add('gone');
+      this.el.setAttribute('aria-hidden', 'true');
+      this.shown = false;
+      if (this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; }
+      this.hideTimer = setTimeout(() => { if (this.el) this.el.style.display = 'none'; }, 640);
+      try { cb && cb(); } catch (_) {}
+    };
+    requestAnimationFrame(done);
+  },
+};
+window.__loading = { pct: 0, target: 0, visible: true, stage: '' };
+window.__loadingCtl = loadingCtl;
+
 /* ------------------------------ boot ------------------------------ */
 async function boot() {
   canvas = $('stage-canvas');
@@ -271,26 +347,39 @@ async function boot() {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   app.renderer = renderer;
 
-  $('loading-text').textContent = 'ENVIRONMENT';
+  // v1.8: real % loading gauge — every boot stage reports its own progress
+  loadingCtl.show('시스템 준비');
+  loadingCtl.set(4, '환경광 불러오는 중');
   const hdr = await new HDRLoader().loadAsync('assets/hdr/billiard_hall_1k.hdr');
   hdr.mapping = THREE.EquirectangularReflectionMapping;
   const pmrem = new THREE.PMREMGenerator(renderer);
   app.envMap = pmrem.fromEquirectangular(hdr).texture;
   app.hdrTexture = hdr;
+  loadingCtl.set(20, '텍스처 준비');
 
   const tl = new THREE.TextureLoader();
-  const loadTex = async (name, url, srgb) => { const t = await tl.loadAsync(url); t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy()); app.textures[name] = t; return t; };
-  await Promise.all([
-    loadTex('felt', 'assets/tex/felt_color.jpg', true), loadTex('feltN', 'assets/tex/felt_normal.jpg', false),
-    loadTex('wood', 'assets/tex/wood_color.jpg', true), loadTex('woodN', 'assets/tex/wood_normal.jpg', false),
-    loadTex('floor', 'assets/tex/floor_color.jpg', true), loadTex('floorN', 'assets/tex/floor_normal.jpg', false),
-  ]);
+  const texJobs = [
+    ['felt', 'assets/tex/felt_color.jpg', true], ['feltN', 'assets/tex/felt_normal.jpg', false],
+    ['wood', 'assets/tex/wood_color.jpg', true], ['woodN', 'assets/tex/wood_normal.jpg', false],
+    ['floor', 'assets/tex/floor_color.jpg', true], ['floorN', 'assets/tex/floor_normal.jpg', false],
+  ];
+  let texDone = 0;
+  const loadTex = async (name, url, srgb) => {
+    const t = await tl.loadAsync(url); t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy()); app.textures[name] = t;
+    texDone++; loadingCtl.span(20, 42, texDone / texJobs.length, '텍스처 준비');
+    return t;
+  };
+  await Promise.all(texJobs.map(([n, u, s]) => loadTex(n, u, s)));
   await app.crt.init();
+  loadingCtl.set(48, '당구대 불러오는 중');
 
-  $('loading-text').textContent = 'TABLES';
-  pool = new PoolGame(app); await pool.init(); app.pool = pool;
-  $('loading-text').textContent = 'BOWLING ALLEY';
-  bowling = new BowlingGame(app); await bowling.init(null); app.bowling = bowling;   // Rapier loads on the first bowling game
+  pool = new PoolGame(app);
+  await pool.init((f) => loadingCtl.span(48, 77, f, '당구대 불러오는 중'));
+  app.pool = pool;
+  loadingCtl.set(78, '볼링 레인 불러오는 중');
+  bowling = new BowlingGame(app);
+  await bowling.init(null, (f) => loadingCtl.span(78, 94, f, '볼링 레인 불러오는 중')); app.bowling = bowling;   // Rapier loads on the first bowling game
+  loadingCtl.set(95, '계정 · 스킨 준비');
   // v1.2: the menu screens are static key visuals (hero images + cards) — no 3D hub stage is built
   hub = { update() {}, resize() {}, scene: null, camera: null }; app.hub = hub;
 
@@ -324,9 +413,11 @@ async function boot() {
   // v1.6: solo progression UI (daily / pass / boss) + live presence + What's New (once per version)
   try { initProgression(); } catch (e) { console.warn('[progress] init failed', e); }
   try { applyGfx(gfxLow, false); } catch (e) { console.warn('[gfx] apply failed', e); }
+  loadingCtl.set(98, '마무리 중');
   refreshResumeUI(); refreshBestUI();
   window.addEventListener('resize', onResize);
   window.addEventListener('orientationchange', () => setTimeout(onResize, 250));
+  try { if (window.visualViewport) window.visualViewport.addEventListener('resize', () => onResize(), { passive: true }); } catch (_) {}
   document.addEventListener('gesturestart', (e) => e.preventDefault());
   window.addEventListener('pagehide', () => {
     if (net.code) { try { Net.fb.delKeepalive(`${Net.ROOT}/${net.code}/players/${net.pid}`); } catch (_) {} }
@@ -344,7 +435,15 @@ async function boot() {
 
   screen = 'hub'; stage = 'hub';
   applyScreenVisibility();
-  const ld = $('loading'); if (ld) { ld.classList.add('gone'); setTimeout(() => { ld.style.display = 'none'; ld.remove(); }, 460); }
+  // v1.8: restore the persisted sound/haptic setting (소리·진동) and finish the loading gauge
+  try {
+    let saved = ''; try { saved = localStorage.getItem(SOUND_KEY) || ''; } catch (_) {}
+    if (saved === 'off') { muted = true; app.audio.setMuted(true); }
+    try { setHapticsEnabled(!muted); } catch (_) {}
+    applySoundUI();
+  } catch (_) {}
+  loadingCtl.set(100, '준비 완료');
+  loadingCtl.finish();
   // ?room=CODE → invite popup
   const q = new URLSearchParams(location.search).get('room');
   if (q) openJoinModal({ code: Net.normalizeCode(q), kicker: '초대', title: '초대받은 방에 참가' });
@@ -383,13 +482,18 @@ window.__qaRender = () => {
 };
 
 function onResize() {
-  const w = innerWidth, h = innerHeight;
+  // v1.8: defensive resize — never feed NaN / 0 into the renderer or cameras (iOS rotation / split-screen glitches)
+  let w = Number(innerWidth), h = Number(innerHeight);
+  if (!Number.isFinite(w) || w < 1) w = Math.max(1, document.documentElement.clientWidth || 1);
+  if (!Number.isFinite(h) || h < 1) h = Math.max(1, document.documentElement.clientHeight || 1);
   app.width = w; app.height = h;
+  try { document.documentElement.style.setProperty('--vh', (h * 0.01).toFixed(2) + 'px'); } catch (_) {}
+  if (!app.renderer) return;
   app.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap()));
   app.renderer.setSize(w, h, false);
-  if (hub) hub.resize(w, h);
-  if (pool) pool.resize(w, h);
-  if (bowling) bowling.resize(w, h);
+  if (hub) { try { hub.resize(w, h); } catch (_) {} }
+  if (pool) { try { pool.resize(w, h); } catch (_) {} }
+  if (bowling) { try { bowling.resize(w, h); } catch (_) {} }
 }
 
 /* ------------------------------ screens ------------------------------ */
@@ -429,11 +533,56 @@ function initProgression() {
   try { maybeShowWhatsNew(); } catch (_) {}
 }
 function updatePresenceBadges(st) {
+  presenceState = st || null;
   for (const id of ['presence-hub', 'presence-pool', 'presence-bowl']) {
     const el = $(id); if (!el) continue;
-    if (st && st.online && st.count > 0) { el.classList.remove('hidden'); el.classList.add('online'); const b = el.querySelector('b'); if (b) b.textContent = `${st.count}명 접속 중`; }
-    else el.classList.add('hidden');
+    if (st && st.online && st.count > 0) {
+      el.classList.remove('hidden'); el.classList.add('online');
+      const b = el.querySelector('b'); if (b) b.textContent = `${st.count}명 접속 중`;
+      el.setAttribute('aria-label', `현재 접속자 ${st.count}명 보기`);
+    } else el.classList.add('hidden');
   }
+  // live-update the open "현재 접속자" modal whenever a fresh presence snapshot arrives
+  try { const m = $('presence-modal'); if (m && !m.classList.contains('hidden')) renderPresenceModal(); } catch (_) {}
+}
+
+/* ============================== v1.8 — "현재 접속자" modal ============================== */
+const PRESENCE_PAGE_LABEL = { hub: '메인 허브', pool: '당구', bowling: '볼링' };
+function renderPresenceModal() {
+  const listEl = $('presence-list'); if (!listEl) return;
+  const st = presenceState || { online: false, count: 0, list: [] };
+  const list = Array.isArray(st.list) ? st.list.slice() : [];
+  const mySid = presence ? presence.sid : '';
+  const countEl = $('presence-count');
+  if (countEl) countEl.textContent = st.online ? `${list.length}명` : '오프라인';
+  if (!list.length) {
+    listEl.innerHTML = `<li class="pm-empty">${st.online ? '지금 접속 중인 사용자가 없습니다.' : '접속자 정보를 불러올 수 없습니다.'}</li>`;
+    return;
+  }
+  list.sort((a, b) => (b.sid === mySid ? 1 : 0) - (a.sid === mySid ? 1 : 0));   // 나 먼저, 나머지는 최신순
+  listEl.innerHTML = list.map((p) => {
+    const me = p.sid === mySid;
+    const name = esc(String(p.name || '').trim() || '게스트');
+    const loc = PRESENCE_PAGE_LABEL[p.page] || '메인 허브';
+    const initial = esc(Array.from(String(p.name || '').trim() || 'G')[0].toUpperCase());
+    return `<li class="pm-row${me ? ' me' : ''}"><span class="pm-avatar" aria-hidden="true">${initial}</span><span class="pm-body"><b class="pm-name">${name}</b><small class="pm-loc">${esc(loc)}</small></span>${me ? '<em class="pm-me">나</em>' : ''}</li>`;
+  }).join('');
+}
+async function openPresenceModal() {
+  const m = $('presence-modal'); if (!m) return;
+  show(m);
+  renderPresenceModal();
+  try { if (presence && presence.refreshCount) await presence.refreshCount(); } catch (_) {}
+  renderPresenceModal();
+  clearInterval(presenceRefreshTimer);
+  presenceRefreshTimer = setInterval(() => {
+    if (m.classList.contains('hidden')) { clearInterval(presenceRefreshTimer); presenceRefreshTimer = 0; return; }
+    try { presence && presence.refreshCount(); } catch (_) {}
+  }, 5000);
+}
+function closePresenceModal() {
+  hide($('presence-modal'));
+  if (presenceRefreshTimer) { clearInterval(presenceRefreshTimer); presenceRefreshTimer = 0; }
 }
 /** v1.6 boss battle launcher (from the boss modal). */
 function startBossGame(sport, stage, boss) {
@@ -578,6 +727,7 @@ function startPoolLocal(mode, opts) {
   app.audio.unlock();
   try { rememberPool(); } catch (_) {}
   cleanGameFx();
+  poolTurnKey = '';
   showScreen('poolGame');
   lastGame = { kind: 'pool', mode, opts };
   app.onHud = poolHud; app.onBanner = (m, d) => banner('pool', m, d); app.onGameOver = onGameOver;
@@ -590,12 +740,15 @@ function startPoolLocal(mode, opts) {
 
 async function ensureRapier() {
   if (!rapierMod) {
-    const ld = $('loading');
-    if (ld) { show(ld); ld.classList.remove('gone'); $('loading-text').textContent = 'LANE'; }
+    // v1.8: the same dark-charcoal + gold % gauge covers the Rapier physics engine load
+    loadingCtl.show('물리 엔진 준비');
+    loadingCtl.set(12, '물리 엔진 준비');
     rapierMod = (await import('../vendor/rapier.mjs')).default;
+    loadingCtl.set(55, '물리 엔진 초기화');
     await rapierMod.init();
     bowling.setRapier(rapierMod);
-    if (ld) { ld.classList.add('gone'); setTimeout(() => { ld.style.display = 'none'; ld.remove(); }, 420); }
+    loadingCtl.set(100, '레인 준비 완료');
+    loadingCtl.finish();
   }
 }
 
@@ -604,6 +757,7 @@ async function startBowlingLocal(mode, opts) {
   try { rememberBowl(); } catch (_) {}
   await ensureRapier();
   cleanGameFx();
+  bowlTurnKey = '';
   showScreen('bowlGame');
   lastGame = { kind: 'bowling', mode, opts };
   app.onHud = bowlHud; app.onBanner = (m, d) => banner('bowl', m, d); app.onGameOver = onGameOver;
@@ -733,6 +887,7 @@ async function beginOnlineGame(room, st) {
 function startPoolOnline(mode, names, slot, init) {
   app.audio.unlock();
   cleanGameFx();
+  poolTurnKey = '';
   showScreen('poolGame');
   app.onHud = poolHud; app.onBanner = (m, d) => banner('pool', m, d); app.onGameOver = onGameOver;
   onResize();
@@ -757,6 +912,7 @@ async function startBowlingOnline(mode, names, slot, games, teamOpts = {}) {
   app.audio.unlock();
   await ensureRapier();
   cleanGameFx();
+  bowlTurnKey = '';
   showScreen('bowlGame');
   app.onHud = bowlHud; app.onBanner = (m, d) => banner('bowl', m, d); app.onGameOver = onGameOver;
   onResize();
@@ -892,6 +1048,19 @@ function updateNickUI() {
 }
 
 /* ------------------------------ banners ------------------------------ */
+/** v1.8 — elegant elastic turn-transition banner ("플레이어 차례" / "AI 차례"). Fast tempo: 1.5 s on screen. */
+function showTurnBanner(which, text, kicker, isAI) {
+  const el = $(which === 'pool' ? 'pool-turn-banner' : 'bowl-turn-banner'); if (!el) return;
+  const nameEl = el.querySelector('.tb-name'); const kickEl = el.querySelector('.tb-kicker');
+  if (nameEl) nameEl.textContent = text;
+  if (kickEl) kickEl.textContent = kicker || (isAI ? 'AI TURN' : 'YOUR TURN');
+  el.classList.toggle('ai', !!isAI);
+  el.classList.remove('show');
+  void el.offsetWidth;                     // restart the elastic CSS keyframes
+  el.classList.add('show');
+  clearTimeout(turnBannerTimers[which]);
+  turnBannerTimers[which] = setTimeout(() => el.classList.remove('show'), 1500);
+}
 function banner(which, msg, dur = 2) {
   const el = $(which === 'pool' ? 'pool-msg' : 'bowl-msg');
   if (!el) return;
@@ -1005,6 +1174,18 @@ function poolHud(h) {
   if (tgt) tgt.textContent = (s.mode === '3cushion' || s.mode === '4ball') ? `목표 ${s.target}점` : '';
   const gb = $('pool-guide-btn');
   if (gb) { gb.classList.toggle('sel', !s.hard); const gl = $('pool-guide-label'); if (gl) gl.textContent = s.hard ? '하드' : '가이드'; }
+  // v1.8: elastic turn-transition banner whenever the turn changes (aim state only — not mid-roll)
+  if (s.state === 'aim' && s.turn !== undefined && s.mode && s.mode !== 'practice') {
+    const key = `${s.turn}|${s.isAI ? 1 : 0}|${s.myTurn === false ? 0 : 1}`;
+    if (key !== poolTurnKey) {
+      const firstTurn = !poolTurnKey;   // opening turn always greets, even when the break is ball-in-hand
+      poolTurnKey = key;
+      const isAI = !!s.isAI;
+      const duo = !!(s.players && s.players.length > 1);
+      const who = isAI ? 'AI 차례' : duo ? `${s.turnName || '플레이어'} 차례` : (s.myTurn === false ? '상대 차례' : '플레이어 차례');
+      if (firstTurn || !s.ballInHand) showTurnBanner('pool', who, isAI ? 'AI TURN' : 'YOUR TURN', isAI);
+    }
+  }
 }
 
 function drawSpinWidget(side, vert) {
@@ -1068,6 +1249,16 @@ function bowlHud(h) {
   if (s.standing) renderBowlPinMap(s.standing);
   if (s.rolls10) renderBowlSheet(s); else { const el = $('bowl-sheet'); if (el && el.innerHTML) el.innerHTML = ''; }
   if (s.state === 'rolling' || s.state === 'swing' || s.state === 'impact') { bowlHudState.__thrown = true; hideBowlSwipeHint(true); }
+  // v1.8: elastic turn-transition banner whenever the bowler changes (not in spare challenge)
+  if (s.state === 'aim' && s.turn !== undefined && s.mode && s.mode !== 'spare') {
+    const key = `${s.turn}|${s.isAI ? 1 : 0}|${s.myTurn === false ? 0 : 1}`;
+    if (key !== bowlTurnKey) {
+      bowlTurnKey = key;
+      const isAI = !!s.isAI;
+      const who = isAI ? 'AI 차례' : (s.isTeam ? `${s.playerName || '플레이어'} 차례` : (s.players > 1 ? `${(s.names && s.names[s.turn]) || s.playerName || '플레이어'} 차례` : '플레이어 차례'));
+      showTurnBanner('bowl', who, isAI ? 'AI TURN' : 'YOUR TURN', isAI);
+    }
+  }
 }
 function onRollButton() {
   if (!bowling || !bowling._canThrow()) return;
@@ -1488,6 +1679,19 @@ function wireUI() {
   $('btn-help').addEventListener('click', () => { app.audio.play('ui_click'); show($('help-modal')); });
   $('help-close').addEventListener('click', () => { app.audio.play('ui_back'); hide($('help-modal')); });
   $('btn-sound').addEventListener('click', toggleMute);
+  // v1.8: the "● N명 접속 중" badges open the live "현재 접속자" modal (hub + both lobbies)
+  for (const id of ['presence-hub', 'presence-pool', 'presence-bowl']) {
+    const badge = $(id); if (!badge) continue;
+    badge.addEventListener('click', (e) => { e.stopPropagation(); try { app.audio.play('ui_click'); } catch (_) {} openPresenceModal(); });
+  }
+  const pmClose = $('presence-close'); if (pmClose) pmClose.addEventListener('click', () => { try { app.audio.play('ui_back'); } catch (_) {} closePresenceModal(); });
+  const pmOk = $('presence-ok'); if (pmOk) pmOk.addEventListener('click', () => { try { app.audio.play('ui_confirm'); } catch (_) {} closePresenceModal(); });
+  const pmRefresh = $('presence-refresh'); if (pmRefresh) pmRefresh.addEventListener('click', async () => { try { app.audio.play('ui_select'); } catch (_) {} try { if (presence) await presence.refreshCount(); } catch (_) {} renderPresenceModal(); });
+  const pmModal = $('presence-modal'); if (pmModal) pmModal.addEventListener('click', (e) => { if (e.target === pmModal) closePresenceModal(); });
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' && e.key !== 'Esc') return;
+    const m = $('presence-modal'); if (m && !m.classList.contains('hidden')) { e.preventDefault(); closePresenceModal(); }
+  });
   const nc = $('nick-chip'); if (nc) nc.addEventListener('click', () => { $('nick-input').value = Net.getNick(); show($('nick-modal')); });
 
   // pool lobby (v1.5): 플레이 → mode select, 스킨 상점(큐대 탭), 친구 멀티, 내 계정
@@ -1740,17 +1944,26 @@ function syncSubBars() {
   for (const id of ['pool-home-account', 'bowl-home-account']) { const el = $(id); if (el) el.classList.toggle('signed', signed); }
 }
 
-function toggleMute() {
-  muted = !muted; app.audio.unlock(); app.audio.setMuted(muted);
-  const lbl = muted ? '소리 꺼짐' : '소리 켜짐';
+function applySoundUI() {
+  const lbl = muted ? '소리·진동 꺼짐' : '소리·진동 켜짐';
   const bs = $('btn-sound-label'); if (bs) bs.textContent = lbl;
   const use = muted ? '#i-mute' : '#i-sound';
   for (const id of ['btn-sound', 'pool-home-sound', 'bowl-home-sound', 'pool-select-sound', 'bowl-select-sound', 'pool-mute', 'bowl-mute']) {
-    const el = $(id); if (el) { const u = el.querySelector('use'); if (u) u.setAttribute('href', use); }
+    const el = $(id); if (!el) continue;
+    const u = el.querySelector('use'); if (u) u.setAttribute('href', use);
+    el.setAttribute('aria-pressed', muted ? 'false' : 'true');
   }
+  const b = $('btn-sound'); if (b) b.setAttribute('aria-label', muted ? '소리·진동 켜기' : '소리·진동 끄기');
+}
+function toggleMute() {
+  muted = !muted; app.audio.unlock(); app.audio.setMuted(muted);
+  // v1.8: the one "소리/진동" setting governs both SFX and mobile haptics (muted → no vibration)
+  try { setHapticsEnabled(!muted); if (app.audio.setHaptics) app.audio.setHaptics(!muted); } catch (_) {}
+  try { localStorage.setItem(SOUND_KEY, muted ? 'off' : 'on'); } catch (_) {}
+  applySoundUI();
 }
 
 boot().catch((e) => {
   console.error('boot failed', e);
-  const l = $('loading-text'); if (l) l.textContent = 'LOAD ERROR: ' + (e && e.message ? e.message : e);
+  try { loadingCtl.show('불러오기 실패'); loadingCtl.set(0, 'LOAD ERROR: ' + (e && e.message ? e.message : e)); } catch (_) {}
 });

@@ -4,13 +4,14 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
-import { PoolPhysics, makePocketTable, makeCaromTable, powerToSpeed, speedToPower } from './pool-physics.js?v=1.7';
-import { PoolRules, chooseAIShot, POOL_MODES, POCKET_LABELS as POCKET_NAMES, isSolid, isStripe } from './pool-rules.js?v=1.7';
-import { CUE_SKINS, findSkin } from './skins.js?v=1.7';
+import { PoolPhysics, makePocketTable, makeCaromTable, powerToSpeed, speedToPower } from './pool-physics.js?v=1.8';
+import { PoolRules, chooseAIShot, POOL_MODES, POCKET_LABELS as POCKET_NAMES, isSolid, isStripe } from './pool-rules.js?v=1.8';
+import { CUE_SKINS, findSkin } from './skins.js?v=1.8';
 import { EffectComposer } from '../vendor/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from '../vendor/jsm/postprocessing/RenderPass.js';
 import { OutputPass } from '../vendor/jsm/postprocessing/OutputPass.js';
-import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=1.7';
+import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=1.8';
+import { spatialFromCamera, hapticPatternFor } from './audio.js?v=1.8';
 
 export const FELT_Y = 0.7614; // measured felt surface height of pool_table.glb (metres)
 // v1.2 cue power curve lives in pool-physics.js (powerToSpeed / speedToPower) so Node tests can import it
@@ -125,7 +126,10 @@ export class PoolGame {
     this.balls = [];        // {id, mesh, placed...}
     this.templates = null;  // ball GLB templates
     this.caromTemplates = null;
-    this.aim = 0;           // radians in xz plane: dir = (cos, sin) → (x, z)
+    this.aim = 0;           // radians in xz plane: dir = (cos, sin) → (x, z)   (v1.8: the TARGET angle)
+    this.aimSmooth = -Math.PI / 2;   // v1.8: damped visual aim (LERP) — cue, guide and camera draw this
+    this.aimLag = 0;                 // v1.8: remaining |target − smooth| in radians (QA probe)
+    this.aiAim = null;               // v1.8: AI fake aim-adjustment state (0.6–1.1 s smooth drift before the strike)
     this.power = 0.5;
     this.spin = { side: 0, vert: 0 };
     this.cameraMode = 'low'; // 'low' (over-the-cue) | 'high' (3/4 view) | 'top' (2D tactical)
@@ -166,7 +170,7 @@ export class PoolGame {
   myTurn() { return !this.multi || (this.rules && this.rules.turn === this.multi.slot); }
   canAct() { return this.state === 'aim' && this.myTurn() && this.rules && !this.rules.isAI(); }
 
-  async init() {
+  async init(onProgress) {
     const R = this.app.renderer;
     this.gfxHigh = !(this.app && this.app.gfxLow);
     this.scene.environment = this.app.envMap;
@@ -177,14 +181,18 @@ export class PoolGame {
     this.scene.backgroundBlurriness = 0.0;
     this.scene.environmentIntensity = 0.55;
     this.scene.backgroundIntensity = 0.45;   // v1.4: dimmer hall so the warm pool-table light carries the scene
-    // ---- load GLBs in parallel
+    // ---- load GLBs in parallel (v1.8: real byte progress → loading % gauge)
     const loader = new GLTFLoader();
-    const load = (u) => new Promise((res, rej) => loader.load(u, res, undefined, rej));
+    const totalFiles = 3; let doneFiles = 0;
+    const report = (frac) => { try { if (onProgress) onProgress(Math.max(0, Math.min(1, (doneFiles + frac) / totalFiles))); } catch (_) {} };
+    const load = (u) => new Promise((res, rej) => loader.load(u, (g) => { doneFiles++; report(0); res(g); }, (ev) => { try { if (ev && ev.total > 0 && ev.loaded >= 0) report(Math.min(0.98, ev.loaded / ev.total)); } catch (_) {} }, rej));
+    report(0);
     const [table, light, ballsGltf] = await Promise.all([
       load('assets/models/pool_table.glb'),
       load('assets/models/pool_table_light.glb'),
       load('assets/models/billiard_balls.glb'),
     ]);
+    report(0);
     // ---- pocket table (real GLB, felt plane at y = FELT_Y)
     this.pocketTableGroup = table.scene;
     this.pocketTableGroup.traverse((o) => {
@@ -1074,6 +1082,7 @@ export class PoolGame {
     this.state = 'aim';
     this.cameraMode = 'low';
     this.aim = -Math.PI / 2; // toward -z (down the length of both tables)
+    this.aimSmooth = this.aim; this.aimLag = 0; this.aiAim = null;
     this.power = 0.55;
     this.spin = { side: 0, vert: 0 };
     this.orbit.az = 0; this.orbit.el = 0.7; this.orbit.dist = this.kind === 'carom' ? 3.2 : 2.75;
@@ -1131,6 +1140,7 @@ export class PoolGame {
     this.homeT = 0;
     this.orbitAzUser = 0; this.orbitElUser = 0;
     this.aim = -Math.PI / 2;
+    this.aimSmooth = this.aim; this.aimLag = 0; this.aiAim = null;
     // v1.7: reset gameplay-feel state for the home diorama
     this.hitStop = 0; this.timeScale = 1; this.matchSlow = null; this._cineW = 0; this._matchPocket = -1; this.shake = 0; this._dynFov = 0;
     this.lightPulse = 0; this.lightPulseT = 0;
@@ -1201,7 +1211,7 @@ export class PoolGame {
     const portrait = this.portrait;
     const dist = (this.kind === 'carom' ? 1.02 : 0.92) * (portrait ? 1.22 : 1);
     const hgt = (this.kind === 'carom' ? 0.40 : 0.34) * (portrait ? 1.08 : 1);
-    const dirX = Math.cos(this.aim), dirZ = Math.sin(this.aim);
+    const dirX = Math.cos(this.aimSmooth), dirZ = Math.sin(this.aimSmooth);
     const want = new THREE.Vector3(cue.x - dirX * dist, FELT_Y + this.r + hgt, cue.z - dirZ * dist);
     const targetPos = new THREE.Vector3(cue.x + dirX * 1.30, FELT_Y + 0.05, cue.z + dirZ * 1.30);
     if (instant) { this.camView.pos.copy(want); this.camView.tgt.copy(targetPos); }
@@ -1216,7 +1226,7 @@ export class PoolGame {
     const sim = new PoolPhysics(this.table);
     sim.balls = this.physics.snapshot();
     const speed = powerToSpeed(this.power);
-    const dx = Math.cos(this.aim), dz = Math.sin(this.aim);
+    const dx = Math.cos(this.aimSmooth), dz = Math.sin(this.aimSmooth);
     sim.strike(cueId, dx, dz, speed, this.spin.side, 0.42 + this.spin.vert * 0.85);
     const ev = { hits: [], cushions: [], pockets: [], ballsHit: [] };
     const pts = [[cue.x, cue.z]];
@@ -1374,6 +1384,21 @@ export class PoolGame {
 
   /** v1.2 hard mode: hide the aim guides (aim by feel). Restores them when switched off. */
   toggleGuide() { this.hard = !this.hard; this.aimDirty = true; this.app.audio.play('ui_select', { volume: 0.7 }); this._syncHud(); this.app.onBanner && this.app.onBanner(this.hard ? '하드 모드 — 가이드 숨김' : '가이드 표시', 1.6); }
+
+  /** v1.8 — LERP/damping aim: `aim` is the target (drag · ◀▶ · tap · AI · online), `aimSmooth` is what the
+   *  cue, aim guide and camera draw. Exponential damping ≈ 67 ms time-constant: weighty, never sluggish —
+   *  a fast swipe still catches up within ~0.2 s and the ◀▶ micro buttons keep their exact 0.0045 rad step. */
+  _updateAimSmoothing(dt) {
+    const raw = this.aim - this.aimSmooth;
+    const d = Math.atan2(Math.sin(raw), Math.cos(raw));            // shortest arc (−π..π)
+    const step = Math.max(0, Math.min(0.1, Number(dt) || 0));
+    const k = 1 - Math.exp(-step * 15);
+    if (Math.abs(d) < 0.00002) { this.aimSmooth = this.aim; this.aimLag = 0; return; }
+    this.aimSmooth += d * k;
+    this.aimSmooth = Math.atan2(Math.sin(this.aimSmooth), Math.cos(this.aimSmooth));
+    this.aimLag = Math.abs(d) * (1 - k);
+    this.aimDirty = true;
+  }
   setGuide(hard) { this.hard = !!hard; this.aimDirty = true; this._syncHud(); }
 
   /* -------------------- HUD sync -------------------- */
@@ -1429,6 +1454,8 @@ export class PoolGame {
     const cue = this.physics.getBall(cueId);
     if (!cue || !cue.active) return;
     if (this._camLock) return;
+    // v1.8: the shot always leaves along the exact target line — snap the damped visual aim so cue & guide match
+    this.aimSmooth = this.aim; this.aimLag = 0;
     this.state = 'striking';
     this.rules.beginShot(this.physics);
     this.shotSeq = this.rules.shots;
@@ -1442,6 +1469,11 @@ export class PoolGame {
     const a = this.app.audio;
     // v1.4 layered real one-shots: leather/wood tip tick always, plus the recorded rack crack on a break
     a.play('pool_tip', { volume: 0.38 + this.power * 0.52, rate: 0.92 + this.power * 0.18, cutoff: 5200 + this.power * 7000 });
+    // v1.8: mobile haptics — power-proportional short buzz (a break gets the triple pulse); no-op on iOS/desktop
+    try {
+      const pat = hapticPatternFor(this.power > 0.86 ? 'poolBreak' : 'poolShot', this.power);
+      if (pat && typeof a.vibrate === 'function') a.vibrate(pat);
+    } catch (_) {}
     if (this.mode !== 'carom' && this.power > 0.86) a.play('pool_break', { volume: 0.52 + this.power * 0.42, rate: 0.95 + Math.random() * 0.08, cutoff: 9000 });
     else if (this.mode === 'carom') a.play('pool_cue', { volume: 0.28 + this.power * 0.3, rate: 0.94 + this.power * 0.1, cutoff: 6500 });
     // v1.7: break-shot feel — stronger proportional shake, soft light pulse on a break, fine chalk dust off the tip.
@@ -1459,15 +1491,39 @@ export class PoolGame {
   }
 
   _scheduleAI() {
-    this.aiPending = true;
+    this.aiPending = true; this.aiAim = null;
     this.aiTimer = 0.60 + Math.random() * 0.30;   // v1.6: snappier AI turn (0.6–0.9 s)
     this.app.onHud && this.app.onBanner('AI 생각 중...', 0.9);
   }
 
-  _doAIShoot() {
-    this.aiPending = false;
+  /** v1.8 — AI humanisation: before the real strike the AI "lines up" with a smooth 0.6–1.1 s drift and
+   *  micro-adjustments (fake aim adjustment), then settles exactly on its chosen line and shoots. */
+  _beginAIAim() {
     const shot = chooseAIShot(this.rules, this.physics, this.table);
+    this.aiPending = false;
+    const raw = shot.angle - this.aim;
+    this.aiAim = {
+      t: 0, dur: 0.6 + Math.random() * 0.5, from: this.aim, delta: Math.atan2(Math.sin(raw), Math.cos(raw)),
+      final: shot.angle, shot, ph1: Math.random() * TAU, ph2: Math.random() * TAU, f1: 1.0 + Math.random() * 0.8,
+    };
+  }
+  _updateAIAim(dt) {
+    const a = this.aiAim; if (!a) return;
+    a.t += dt;
+    const k = Math.max(0, Math.min(1, a.t / a.dur));
+    const e = 1 - Math.pow(1 - k, 3);                         // ease-out towards the chosen line
+    const env = Math.pow(1 - k, 1.4);                         // wobble fades to zero → ends exactly on target
+    const wob = (Math.sin(k * Math.PI * 2 * a.f1 + a.ph1) * 0.050 + Math.sin(k * Math.PI * 2 * a.f1 * 2.3 + a.ph2) * 0.022) * env;
+    this.aim = a.from + a.delta * e + wob;
+    this.aimDirty = true;
+    if (a.t >= a.dur) { this.aiAim = null; this.aim = a.final; this._doAIShoot(a.shot); }
+  }
+
+  _doAIShoot(preShot) {
+    this.aiPending = false; this.aiAim = null;
+    const shot = preShot || chooseAIShot(this.rules, this.physics, this.table);
     this.aim = shot.angle;
+    this.aimSmooth = this.aim; this.aimLag = 0;
     this.power = speedToPower(shot.power);
     const side = shot.side ?? 0; const vert = (shot.vert ?? 0.42);
     this.spin.side = side; this.spin.vert = clamp((vert - 0.42) / 0.85, -0.5, 0.5);
@@ -1611,11 +1667,17 @@ export class PoolGame {
       this.power = clamp(0.06 + this.powerHoldT / 1.25, 0.06, 1);
       this.app.onHud && this.app.onHud({ power: this.power, charging: true });
     }
-    // AI scheduling
+    // AI scheduling (v1.8: after the short think → 0.6–1.1 s human-looking aim adjustment → strike)
     if (this.aiPending) {
       this.aiTimer -= dt;
-      if (this.aiTimer <= 0 && this.state === 'aim' && !this.ballInHand) this._doAIShoot();
+      if (this.aiTimer <= 0 && this.state === 'aim' && !this.ballInHand) this._beginAIAim();
     }
+    if (this.aiAim) {
+      if (this.state === 'aim' && !this.ballInHand) this._updateAIAim(dt);
+      else this.aiAim = null;
+    }
+    // v1.8: damped aim — the visual aim chases the target angle every frame while aiming
+    this._updateAimSmoothing(dt);
     // cue strike animation
     if (this.state === 'striking' && this.cueAnim) {
       const ca = this.cueAnim; ca.t += dt;
@@ -1709,8 +1771,8 @@ export class PoolGame {
         m.quaternion.premultiply(q);
       }
     }
-    // aim guide
-    if (this.aimDirty && this.state === 'aim' && !this.rules.isAI() && !this.ballInHand && this.myTurn()) {
+    // aim guide (recomputed whenever the target OR the damped visual aim moved)
+    if ((this.aimDirty || this.aimLag > 0.0004) && this.state === 'aim' && !this.rules.isAI() && !this.ballInHand && this.myTurn()) {
       this.aimDirty = false;
       this._computeGuide();
     }
@@ -1758,6 +1820,14 @@ export class PoolGame {
     this.app.onBanner && this.app.onBanner(this.rules.pushOutPending ? 'PUSH OUT 콜 — 이번 샷은 자유롭게' : 'PUSH OUT 취소', 1.6);
   }
 
+  /** v1.8 — 3D audio: camera-relative stereo pan + gentle distance gain for a point on the table. */
+  _spatial(x, z, spread = 0.85) {
+    try {
+      this.camera.updateMatrixWorld();
+      return spatialFromCamera(this.camera, x, FELT_Y + this.r, z, { panSpread: spread, ref: 0.9, rolloff: 0.22, minGain: 0.42 });
+    } catch (_) { return { pan: 0, gain: 1 }; }
+  }
+
   _playPoolSounds(ev) {
     const a = this.app.audio; if (!a) return;
     let n = 0;
@@ -1765,8 +1835,10 @@ export class PoolGame {
       if (n++ > 4) break;
       const sp = h.speed;
       const name = sp > 2.6 ? 'pool_clack_hi' : sp > 0.9 ? 'pool_clack_med' : 'pool_clack_weak';
-      a.play(name, { volume: clamp(0.25 + sp / 6, 0.2, 1), rate: clamp(0.9 + Math.random() * 0.18 + sp * 0.02, 0.85, 1.25), cutoff: clamp(1800 + sp * 1300, 1800, 9000) });
-      if (sp > 2.6) a.play('pool_clack_strong', { volume: clamp(0.2 + sp / 9, 0.2, 0.7), rate: clamp(0.86 + Math.random() * 0.16, 0.8, 1.15) });
+      // v1.8: velocity → volume / pitch / filter (slow = dull 'tok', fast = bright 'clack') + x-position stereo pan
+      const sx = this._spatial(h.x, h.z, 1.6);
+      a.play(name, { volume: clamp(0.25 + sp / 6, 0.2, 1), rate: clamp(0.9 + Math.random() * 0.18 + sp * 0.02, 0.85, 1.25), cutoff: clamp(1800 + sp * 1300, 1800, 9000), pan: sx.pan, atten: sx.gain });
+      if (sp > 2.6) a.play('pool_clack_strong', { volume: clamp(0.2 + sp / 9, 0.2, 0.7), rate: clamp(0.86 + Math.random() * 0.16, 0.8, 1.15), pan: sx.pan, atten: sx.gain });
       // v1.4: subtle spark burst on hard ball-ball hits + break
       if (sp > 2.2) {
         this._burst(h.x, h.z, 0xfff0d0, sp > 3.4 ? 22 : 12, clamp(sp / 3.2, 0.6, 1.5));
@@ -1779,8 +1851,9 @@ export class PoolGame {
     for (const c of ev.cushions) {
       if (n++ > 7) break;
       if (c.speed < 0.12) continue;
-      if (c.speed > 1.4) a.play('pool_cushion_heavy', { volume: clamp(0.32 + c.speed / 6, 0.3, 0.92), rate: clamp(0.94 + Math.random() * 0.12, 0.88, 1.1), cutoff: clamp(3200 + c.speed * 1400, 3200, 11000) });
-      else a.play('pool_cushion', { volume: clamp(0.2 + c.speed / 4.5, 0.15, 0.85), rate: clamp(0.92 + Math.random() * 0.16, 0.85, 1.15), cutoff: 3600 });
+      const sc = this._spatial(c.x, c.z, 1.6);
+      if (c.speed > 1.4) a.play('pool_cushion_heavy', { volume: clamp(0.32 + c.speed / 6, 0.3, 0.92), rate: clamp(0.94 + Math.random() * 0.12, 0.88, 1.1), cutoff: clamp(3200 + c.speed * 1400, 3200, 11000), pan: sc.pan, atten: sc.gain });
+      else a.play('pool_cushion', { volume: clamp(0.2 + c.speed / 4.5, 0.15, 0.85), rate: clamp(0.92 + Math.random() * 0.16, 0.85, 1.15), cutoff: 3600, pan: sc.pan, atten: sc.gain });
       // v1.7: fine felt dust kicked up off the cushion + a touch of shake on hard rebounds
       if (c.speed > 1.2) {
         this._spawnDustPuff(c.x, FELT_Y + this.r * 0.9, c.z, -(c.nx || 0) * 0.35, -(c.nz || 0) * 0.35, c.speed > 2.6 ? 7 : 4, 0.14 + c.speed * 0.05, 0.85);
@@ -1788,9 +1861,10 @@ export class PoolGame {
       }
     }
     for (const p of ev.pockets) {
-      a.play('pool_pocket_drop', { volume: 0.82, rate: 0.95 + Math.random() * 0.1 });
-      a.play('pool_pocket', { volume: 0.45, rate: 0.96 + Math.random() * 0.08 });
       const pk = this.table.pockets[p.pocket];
+      const pkSp = pk ? this._spatial(pk.x, pk.z, 1.4) : { pan: 0, gain: 1 };
+      a.play('pool_pocket_drop', { volume: 0.82, rate: 0.95 + Math.random() * 0.1, pan: pkSp.pan, atten: pkSp.gain });
+      a.play('pool_pocket', { volume: 0.45, rate: 0.96 + Math.random() * 0.08, pan: pkSp.pan, atten: pkSp.gain });
       if (pk) {
         this._burst(pk.x * 0.9, pk.z * 0.9, 0xffd27a, 30, 1.35);       // gold ring spark burst at the pocket mouth
         this.shake = Math.max(this.shake, 0.006);
@@ -1875,7 +1949,7 @@ export class PoolGame {
       if (bm) { bm.mesh.visible = true; bm.mesh.position.set(p.place.x, FELT_Y + this.r, p.place.z); bm.sunk = false; }
       this.ballInHand = false; this.rules.ballInHand = false; this.placePos = null;
     }
-    this.aim = p.angle; this.power = clamp(p.power, 0.05, 1);
+    this.aim = p.angle; this.aimSmooth = this.aim; this.aimLag = 0; this.aiAim = null; this.power = clamp(p.power, 0.05, 1);
     this.spin = { side: clamp(p.side || 0, -0.5, 0.5), vert: clamp(p.vert || 0, -0.5, 0.5) };
     this.shotSeq = p.seq;
     this.remoteAim = null; this.remoteLine.visible = false; this.remoteDot.visible = false;
@@ -2058,7 +2132,7 @@ export class PoolGame {
     const show = cue && cue.active && ((aimOk && !(this.rules.isAI() && this.aiPending)) || this.state === 'striking');
     this.cue.visible = !!show;
     if (!show) return;
-    const dx = Math.cos(this.aim), dz = Math.sin(this.aim);
+    const dx = Math.cos(this.aimSmooth), dz = Math.sin(this.aimSmooth);
     let pull = 0.02 + (this.power - 0.5) * 0.07;
     if (this.cueAnim) pull = this.cueAnim.pull ?? 0;
     else if (this.powerHeld) pull = (this.power - 0.5) * 0.09 + 0.03;
@@ -2086,8 +2160,8 @@ export class PoolGame {
     const portrait = this.portrait;
     const dist = (this.kind === 'carom' ? 1.02 : 0.92) * (portrait ? 1.22 : 1);
     const hgt = (this.kind === 'carom' ? 0.40 : 0.34) * (portrait ? 1.08 : 1);
-    const dirX = Math.cos(this.aim), dirZ = Math.sin(this.aim);
-    const az0 = this.aim + (this.orbitAzUser ?? 0);
+    const dirX = Math.cos(this.aimSmooth), dirZ = Math.sin(this.aimSmooth);
+    const az0 = this.aimSmooth + (this.orbitAzUser ?? 0);
     const aimPos = cue && cue.active
       ? new THREE.Vector3(cue.x - Math.cos(az0) * dist, FELT_Y + this.r + hgt, cue.z - Math.sin(az0) * dist)
       : this.camera.position.clone();
@@ -2130,7 +2204,7 @@ export class PoolGame {
   }
 
   _shotPose(sc, target) {
-    const az = this.aim + Math.PI - 0.30;
+    const az = this.aimSmooth + Math.PI - 0.30;
     const el = 0.78, dist = this.portrait ? 2.9 : 2.6;
     const p = target.clone().add(new THREE.Vector3(Math.cos(az) * Math.cos(el) * dist, Math.sin(el) * dist, Math.sin(az) * Math.cos(el) * dist));
     return { pos: p, tgt: target.clone(), fov: this.baseFov };
@@ -2201,8 +2275,8 @@ export class PoolGame {
           const cue = this.physics.getBall(this.rules.activeCueId());
           const dist = (this.kind === 'carom' ? 1.02 : 0.92) * (portrait ? 1.22 : 1);
           const hgt = (this.kind === 'carom' ? 0.40 : 0.34) * (portrait ? 1.08 : 1);
-          const dirX = Math.cos(this.aim), dirZ = Math.sin(this.aim);
-          const az = this.aim + (this.orbitAzUser ?? 0);
+          const dirX = Math.cos(this.aimSmooth), dirZ = Math.sin(this.aimSmooth);
+          const az = this.aimSmooth + (this.orbitAzUser ?? 0);
           sc.retPos = cue && cue.active ? new THREE.Vector3(cue.x - Math.cos(az) * dist, FELT_Y + this.r + hgt, cue.z - Math.sin(az) * dist) : this.camView.pos.clone();
           sc.retTgt = cue && cue.active ? new THREE.Vector3(cue.x + dirX * 1.30, FELT_Y + 0.05, cue.z + dirZ * 1.30) : this.camView.tgt.clone();
           sc.phase = 'return'; sc.retT = 0;
@@ -2275,16 +2349,16 @@ export class PoolGame {
     // 3D views: 'low' = chin-on-cue AIM_LOW, 'high' = 3/4 view
     const goalPos = _pv1, goalTgt = _pv2;
     const cue = this.physics.getBall(this.rules.activeCueId()) || this.physics.getBall(0);
-    const dirX = Math.cos(this.aim), dirZ = Math.sin(this.aim);
+    const dirX = Math.cos(this.aimSmooth), dirZ = Math.sin(this.aimSmooth);
     if (cue && cue.active) {
       if (this.cameraMode === 'low') {
-        const az = this.aim + (this.orbitAzUser ?? 0);
+        const az = this.aimSmooth + (this.orbitAzUser ?? 0);
         const dist = (this.kind === 'carom' ? 1.02 : 0.92) * (this.portrait ? 1.22 : 1);
         const hgt = (this.kind === 'carom' ? 0.40 : 0.34) * (this.portrait ? 1.08 : 1);
         goalPos.set(cue.x - Math.cos(az) * dist, FELT_Y + this.r + hgt, cue.z - Math.sin(az) * dist);
         goalTgt.set(cue.x + dirX * 1.30, FELT_Y + 0.05, cue.z + dirZ * 1.30);
       } else {
-        const az = this.aim + 0.62 + (this.orbitAzUser ?? 0);
+        const az = this.aimSmooth + 0.62 + (this.orbitAzUser ?? 0);
         const el = clamp(0.64 + (this.orbitElUser ?? 0), 0.3, 1.2);
         const dist = (this.kind === 'carom' ? 2.55 : 2.05) * (this.portrait ? 1.36 : 1);
         goalPos.set(cue.x - Math.cos(az) * Math.cos(el) * dist, FELT_Y + Math.sin(el) * dist, cue.z - Math.sin(az) * Math.cos(el) * dist);
@@ -2325,6 +2399,10 @@ export class PoolGame {
   }
 
   resize(w, h, dpr) {
+    // v1.8: defensive resize — NaN / zero / negative sizes (iOS rotation glitches) can never break the camera
+    w = Number(w); h = Number(h);
+    if (!Number.isFinite(w) || w <= 0) w = Math.max(1, this.app.width || 1);
+    if (!Number.isFinite(h) || h <= 0) h = Math.max(1, this.app.height || 1);
     this.camera.aspect = w / h;
     this.portrait = w < h;
     this.baseFov = this.portrait ? 56 : 42;   // v1.2: portrait 56° / landscape 42° (benchmark P0-6)

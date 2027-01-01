@@ -14,17 +14,17 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
-import { BowlingPhysics, LANE, BALL_R, pinLatheProfile, pinSpots, ballSpeed, BOWL_SPEED } from './bowling-physics.js?v=1.7';
-import { BowlingRules, SPARE_STAGES, pinX } from './bowling-rules.js?v=1.7';
-import { CRT_SOUNDS, JINGLE_VOL } from './audio.js?v=1.7';
-import { BALL_SKINS, findSkin } from './skins.js?v=1.7';
+import { BowlingPhysics, LANE, BALL_R, pinLatheProfile, pinSpots, ballSpeed, BOWL_SPEED } from './bowling-physics.js?v=1.8';
+import { BowlingRules, SPARE_STAGES, pinX } from './bowling-rules.js?v=1.8';
+import { CRT_SOUNDS, JINGLE_VOL, panFromX, hapticPatternFor } from './audio.js?v=1.8';
+import { BALL_SKINS, findSkin } from './skins.js?v=1.8';
 import { FUNNY_POOLS, pickFunnyClip, FunnyPicker } from './funny-anims.js?v=1.6';
-import { bowlingAIShot } from './bowling-ai.js?v=1.7';
+import { bowlingAIShot } from './bowling-ai.js?v=1.8';
 import { EffectComposer } from '../vendor/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from '../vendor/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from '../vendor/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from '../vendor/jsm/postprocessing/OutputPass.js';
-import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=1.7';
+import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=1.8';
 
 /* ---------------- Bowling Club model layout (assets/models/bowling_club_layout.json) ---------------- */
 const CLUB = {
@@ -59,7 +59,7 @@ const SHOW_DEF = {
 // v1.6 — every outcome (incl. an ordinary 1–9 pin OPEN roll) plays a random funny non-AI clip from its
 // pool (js/funny-anims.js · 35 LottieFiles MP4s in assets/crt/funny/). setShowMedia(kind, url) still
 // overrides any kind with a custom clip/image for debugging.
-const FUNNY_VER = '?v=1.7';
+const FUNNY_VER = '?v=1.8';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -184,17 +184,24 @@ export class BowlingGame {
     this.envPulse = 0; this.envPulseT = 0; this.envPulseDur = 0.85; this.envPulseAmt = 0.24;
     this.sparkPool = null; this.dustPool = null; this.dustMotes = null; this.lightCones = [];
     this.ballHoles = null; this._dynFov = 0; this.gfxHigh = true; this.envLights = [];
+    // ---- v1.8: damped aim-x (LERP) · AI fake aim adjustment · instanced side pins
+    this.aimSmoothX = 0; this.aiAim = null; this.sidePinsMesh = null; this.sidePinCount = 0;
   }
 
   setRapier(RAPIER) { if (RAPIER) this.RAPIER = RAPIER; }
   _myTurn() { return !this.multi || (this.rules && this.rules.turn === this.multi.slot); }
 
-  async init(RAPIER) {
+  async init(RAPIER, onProgress) {
     this.RAPIER = RAPIER || null;
     this.gfxHigh = !(this.app && this.app.gfxLow);
     const loader = new GLTFLoader();
-    const load = (u) => new Promise((res, rej) => loader.load(u, res, undefined, rej));
+    // v1.8: real byte progress for the loading % gauge (2 GLBs)
+    let doneFiles = 0;
+    const report = (frac) => { try { if (onProgress) onProgress(Math.max(0, Math.min(1, (doneFiles + frac) / 2))); } catch (_) {} };
+    const load = (u) => new Promise((res, rej) => loader.load(u, (g) => { doneFiles++; report(0); res(g); }, (ev) => { try { if (ev && ev.total > 0 && ev.loaded >= 0) report(Math.min(0.98, ev.loaded / ev.total)); } catch (_) {} }, rej));
+    report(0);
     const [club, ballGltf] = await Promise.all([load('assets/models/bowling_club_opt.glb'), load('assets/models/bowling_ball.glb')]);
+    report(0);
     this.scene.environment = this.app.envMap;
     this.scene.environmentIntensity = 0.55;
     this.scene.background = new THREE.Color(0x05070c);
@@ -211,6 +218,7 @@ export class BowlingGame {
     this._buildMoody();        // v1.4: UE5-style dark moody alley (lights · amber lanes · metal gutters · AO · bloom)
     this._buildGuide();        // v1.4: predicted hook-curve dotted guide on the lane
     this._buildV17Polish();    // v1.7: volumetric pin-deck shaft + dust · cove light · rim lights · pooled particles
+    this._buildPitMouth();     // v1.8: dark pit mouth behind the opened gutter ends (measured GLB layout)
     this._mobile = !!this.app.isMobile;
     this.ready = true;
   }
@@ -271,8 +279,57 @@ export class BowlingGame {
         if (touched) { pos.needsUpdate = true; g.computeBoundingBox(); g.computeBoundingSphere(); }
       });
     }
+    // v1.8 — remove the cap triangles that close the play lane's two gutter troughs at the measured end
+    // face (z = −18.972) so a gutter ball drops into the dark pit mouth (see _buildPitMouth) instead of
+    // sinking through a wall mesh.
+    this.gutterExitTris = this._openGutterExit(root);
     root.updateMatrixWorld(true);
     this.clubRoot = root;
+  }
+
+  /** v1.8 — measured gutter end face (GLB vertex survey): z = −18.972 world, world |x| in [0.50 … 0.86].
+   *  Drops those triangle caps from the club geometry (root-local coords: world x = local x · CLUB_SX + CLUB_OFFX). */
+  _openGutterExit(root) {
+    const CAP_Z = -18.972, TOL = 0.004;
+    const bands = [[0.50, 0.86], [-0.86, -0.50]].map(([a, b]) => [(a - CLUB_OFFX) / CLUB_SX, (b - CLUB_OFFX) / CLUB_SX]);
+    const seen = new Set();
+    let removed = 0;
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      const g = o.geometry;
+      if (!g || !g.index || seen.has(g)) return;
+      seen.add(g);
+      const pos = g.attributes.position, idx = g.index.array;
+      const atCap = (i) => Math.abs(pos.getZ(i) - CAP_Z) < TOL;
+      const inBand = (i) => { const x = pos.getX(i); return bands.some(([lo, hi]) => x >= lo && x <= hi); };
+      const keep = []; let cut = 0;
+      for (let i = 0; i < idx.length; i += 3) {
+        const a = idx[i], b = idx[i + 1], c = idx[i + 2];
+        if (atCap(a) && atCap(b) && atCap(c) && inBand(a) && inBand(b) && inBand(c)) { cut++; continue; }
+        keep.push(a, b, c);
+      }
+      if (cut) {
+        removed += cut;
+        g.setIndex(keep);
+        g.computeBoundingBox(); g.computeBoundingSphere();
+      }
+    });
+    return removed;
+  }
+
+  /** v1.8 — dark pit mouth: an interior-facing charcoal chamber right behind each opened gutter end
+   *  (measured void: world x 0.50 … 0.83, z −18.86 … −19.78, y −0.44 … 0.14). BackSide → the opening
+   *  reads as a deep dark hole; a gutter ball falls in and is hidden below the −0.2 pit line. */
+  _buildPitMouth() {
+    const mat = new THREE.MeshStandardMaterial({ color: 0x06070a, roughness: 0.97, metalness: 0.0, side: THREE.BackSide, envMapIntensity: 0.02 });
+    const g = new THREE.Group(); g.name = 'GutterPitMouthV18';
+    for (const sx of [-1, 1]) {
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.33, 0.58, 0.92), mat);
+      box.position.set(sx * 0.665, -0.15, -19.32);
+      g.add(box);
+    }
+    this.pitMouthGroup = g;
+    this.scene.add(g);
   }
 
   /** v1.2 PBR balance: matte lanes & walls (no plastic sheen), satin plastic, metal only on hardware. */
@@ -609,13 +666,29 @@ export class BowlingGame {
       this.pinMeshes[id] = { wrap, mesh: m };
     }
     // v1.4: live pins on the side lanes (L1 / L3 / L4) so the alley reads as a busy 4-lane club
+    // v1.8: all 30 decorative pins are drawn with ONE InstancedMesh — 1 draw call instead of 30 (+ shadows)
     this.sidePins = [];
-    for (const cx of [-1.932, 1.879, 3.812]) {
-      for (const sp of pinSpots()) {
-        const m = new THREE.Mesh(geo, mat); m.position.set(cx + sp.x, 0, sp.z); m.castShadow = true; m.receiveShadow = true;
-        this.scene.add(m); this.sidePins.push(m);
+    const sideLaneX = [-1.932, 1.879, 3.812];
+    const spots = pinSpots();
+    const pinCount = sideLaneX.length * spots.length;
+    const inst = new THREE.InstancedMesh(geo, mat, pinCount);
+    inst.name = 'SidePinsInstanced';
+    inst.castShadow = true; inst.receiveShadow = true;
+    const dummy = new THREE.Object3D();
+    let pi = 0;
+    for (const cx of sideLaneX) {
+      for (const sp of spots) {
+        dummy.position.set(cx + sp.x, 0, sp.z);
+        dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        inst.setMatrixAt(pi++, dummy.matrix);
+        this.sidePins.push({ x: cx + sp.x, y: 0, z: sp.z });
       }
     }
+    inst.instanceMatrix.needsUpdate = true;
+    try { inst.computeBoundingSphere(); } catch (_) {}
+    this.scene.add(inst);
+    this.sidePinsMesh = inst; this.sidePinCount = pinCount;
   }
 
   _buildBall(gltf) {
@@ -1047,6 +1120,7 @@ export class BowlingGame {
   enterHome() {
     this.multi = null; this.pendingResult = null;
     this.rules = null; this.state = 'home'; this.homeT = 0;
+    this.aiAim = null; this.aimSmoothX = 0;
     this.pinsetter = null; this.ballReturn = null;
     this._stopShow();
     // v1.7: calm home state — no leftover hit-stop / pulse / particles
@@ -1097,11 +1171,14 @@ export class BowlingGame {
     this.rules = new BowlingRules(mode, opts);
     this.multi = opts.multi ? { slot: opts.slot | 0, names: (opts.names || []).slice() } : null;
     this.pendingResult = null; this.shotSeq = 0;
+    // v1.8: reset damped aim / AI aim adjustment
+    this.aiAim = null; this.aimSmoothX = 0;
     this.app.audio.stopLoop('bowl_roll_loop');
     this._rollLoopOn = false;
     if (!this.physics) this.physics = new BowlingPhysics(this.RAPIER);
     this.physics.clearBall();
     this.aim = { x: 0.0, power: 0.62, angle: 0, spin: 0.15, z: 0.06 };
+    this.aimSmoothX = this.aim.x; this.aiAim = null;
     this.timeScale = 1; this.slowmo = null; this.slowmoDone = false;
     this.hitStop = 0; this.shake = 0; this._matchPointRoll = false; this._dynFov = 0;
     this.envPulse = 0; this.envPulseT = 0;
@@ -1121,10 +1198,22 @@ export class BowlingGame {
   stop() {
     this.app.audio.stopLoop('bowl_roll_loop');
     this._rollLoopOn = false;
+    this.aiAim = null;
     if (this.physics) this.physics.clearBall();
     this._stopShow();
     this.state = 'idle';
     this.zoom = null;
+  }
+
+  /** v1.8 — LERP/damping aim-x: `aim.x` is the target (drag · uiSetAim), `aimSmoothX` is what the ball on the
+   *  approach, the hook guide and the aim camera draw (≈ 62 ms time-constant → weighty but responsive). */
+  _updateAimSmoothing(dt) {
+    const tx = Number(this.aim && this.aim.x);
+    const target = Number.isFinite(tx) ? tx : 0;
+    const step = Math.max(0, Math.min(0.1, Number(dt) || 0));
+    const k = 1 - Math.exp(-step * 16);
+    const d = target - this.aimSmoothX;
+    if (Math.abs(d) < 1e-5) this.aimSmoothX = target; else this.aimSmoothX += d * k;
   }
 
   _aimFov() { const w = this.app.width || innerWidth, h = this.app.height || innerHeight; return h > w ? 34 : 30; }
@@ -1171,7 +1260,7 @@ export class BowlingGame {
     // v1.7 safety: aiming never carries hit-stop / slow-motion / camera shake
     this.hitStop = 0; this.shake = 0; this.timeScale = 1; this.slowmo = null;
     this._updateHud();
-    if (this.rules.isAI()) { this.aiPending = true; this.aiTimer = 0.7 + Math.random() * 0.3; }   // v1.6 tempo: 0.7–1.0 s
+    if (this.rules.isAI()) { this.aiPending = true; this.aiAim = null; this.aiTimer = 0.7 + Math.random() * 0.3; }   // v1.6 tempo: 0.7–1.0 s
   }
 
   _updateHud() {
@@ -1319,6 +1408,14 @@ export class BowlingGame {
     this.zoom = null; this.impactBlend = null; this.impactT = 0; this.shake = 0;
     if (this.guideGroup) this.guideGroup.visible = false;
     this.app.audio.play('pool_cue', { volume: 0.30, rate: 1.15 });
+    // v1.8: mobile haptics — power-proportional short pulse on the local human's release (AI / remote / iOS = no-op)
+    try {
+      const human = !remote && !(this.rules && this.rules.isAI());
+      if (human && this.aim.power >= 0.45 && typeof this.app.audio.vibrate === 'function') {
+        const pat = hapticPatternFor('pinHit', this.aim.power);
+        if (pat) this.app.audio.vibrate(pat);
+      }
+    } catch (_) {}
     // v1.3: the rolling loop is NOT started here — update() starts it only once the ball is really
     // rolling on the lane (speed > 0.5 m/s, before the pin deck) and stops it at the deck / stop.
     this._rollLoopOn = false;
@@ -1371,9 +1468,33 @@ export class BowlingGame {
     // 30 simulated games per level: easy ≈ 90–115, medium ≈ 130–160, hard ≈ 175–215)
     const shot = bowlingAIShot({ level: r.aiLevel, standing, mode: r.mode });
     shot.z = 0.06;
-    this.aim.x = shot.x; this.aim.angle = shot.angleDeg; this.aim.power = clamp((shot.speed - BOWL_SPEED.base) / BOWL_SPEED.span, 0.05, 1); this.aim.spin = shot.spin;
-    this._updateHud();
-    this._doThrow(shot);
+    // v1.8 — humanisation: instead of snapping the ball and throwing, the AI slides its stance left/right
+    // with tiny adjustments for 0.6–1.1 s, then settles exactly on the chosen line and throws.
+    this.aiAim = {
+      t: 0, dur: 0.6 + Math.random() * 0.5, from: this.aim.x, final: shot.x, shot,
+      ph1: Math.random() * Math.PI * 2, ph2: Math.random() * Math.PI * 2, f1: 1.0 + Math.random() * 0.8,
+      hudT: -1,
+    };
+  }
+
+  _updateAIAim(dt) {
+    const a = this.aiAim; if (!a) return;
+    a.t += dt;
+    const k = Math.max(0, Math.min(1, a.t / a.dur));
+    const e = 1 - Math.pow(1 - k, 3);
+    const env = Math.pow(1 - k, 1.4);
+    const wob = (Math.sin(k * Math.PI * 2 * a.f1 + a.ph1) * 0.045 + Math.sin(k * Math.PI * 2 * a.f1 * 2.3 + a.ph2) * 0.020) * env;
+    this.aim.x = clamp(a.from + (a.final - a.from) * e + wob, -0.40, 0.40);
+    // HUD ~15 fps while the AI lines up (not every frame — avoids re-rendering the pin map each tick)
+    const tick = Math.floor(a.t * 15);
+    if (tick !== a.hudT) { a.hudT = tick; this._updateHud(); }
+    if (a.t >= a.dur) {
+      const shot = a.shot;
+      this.aiAim = null;
+      this.aim.x = shot.x; this.aim.angle = shot.angleDeg; this.aim.power = clamp((shot.speed - BOWL_SPEED.base) / BOWL_SPEED.span, 0.05, 1); this.aim.spin = shot.spin;
+      this._updateHud();
+      this._doThrow(shot);
+    }
   }
 
   /** Replay another client's throw (online room). */
@@ -1439,6 +1560,13 @@ export class BowlingGame {
       this.aiTimer -= dt;
       if (this.aiTimer <= 0) { this.aiPending = false; this._scheduleAI(); }
     }
+    // v1.8 — human-looking AI aim adjustment (0.6–1.1 s smooth slide) before the actual throw
+    if (this.aiAim) {
+      if (this.state === 'aim' && !this.pinsetter) this._updateAIAim(dt);
+      else this.aiAim = null;
+    }
+    // v1.8 — damped aim-x (ball on the approach · hook guide · aim camera)
+    this._updateAimSmoothing(dt);
     // v1.4: back-swing → forward swing → release onto the lane
     if (this.state === 'swing' && this.swing) {
       const sw = this.swing; sw.t += dt; const k = clamp(sw.t / sw.dur, 0, 1);
@@ -1488,8 +1616,13 @@ export class BowlingGame {
       const nearDeck = bs.z < LANE.headPinZ + 2.2;
       const canRoll = this.state === 'rolling' && !bs.inPit && !bs.inGutter && !nearDeck && bs.speed > 0.5;
       if (canRoll) {
-        if (!this._rollLoopOn) { this.app.audio.startLoop('bowl_roll_loop', { gain: 0.20, rate: 0.8, cutoff: 4200 }); this._rollLoopOn = true; }
-        this.app.audio.updateLoop('bowl_roll_loop', { gain: clamp(0.05 + bs.speed / 22, 0.04, 0.32) * (1 - 0.3 * s), rate: clamp(0.62 + bs.speed / 13, 0.55, 1.5), cutoff: lerp(4200, 1400, s) });
+        // v1.8 — positional lane audio: pan follows the ball's x · oil zone (0–0.58) = soft low-pass rumble ·
+        // dry backend (0.58–0.92) = slightly brighter, crisper friction · gentle distance fade down the lane
+        const panRoll = panFromX(bs.x, 0.44, 0.9);
+        const cutoffRoll = s < 0.58 ? lerp(2500, 1300, clamp(s / 0.58, 0, 1)) : lerp(1300, 4600, clamp((s - 0.58) / 0.34, 0, 1));
+        const distG = 1 / (1 + s * 0.55);
+        if (!this._rollLoopOn) { this.app.audio.startLoop('bowl_roll_loop', { gain: 0.20, rate: 0.8, cutoff: cutoffRoll, pan: panRoll }); this._rollLoopOn = true; }
+        this.app.audio.updateLoop('bowl_roll_loop', { gain: clamp(0.05 + bs.speed / 22, 0.04, 0.32) * (1 - 0.3 * s) * distG, rate: clamp(0.62 + bs.speed / 13, 0.55, 1.5), cutoff: cutoffRoll, pan: panRoll });
       } else if (this._rollLoopOn) {
         this.app.audio.stopLoop('bowl_roll_loop', 0.05);
         this._rollLoopOn = false;
@@ -1513,9 +1646,9 @@ export class BowlingGame {
     }
     if (!this.pinsetter) this._syncPinsFromPhysics();
     if (this.state === 'aim' && !this.ballReturn && this.ballGroup.visible) {
-      this.ballMesh.position.set(this.aim.x, BALL_R + 0.001, this.aim.z);
+      this.ballMesh.position.set(this.aimSmoothX, BALL_R + 0.001, this.aim.z);
       this.ballMesh.quaternion.identity();
-      if (this.ballShadow) { this.ballShadow.visible = true; this.ballShadow.position.set(this.aim.x, 0.0075, this.aim.z); this.ballShadow.material.opacity = 0.9; this.ballShadow.scale.setScalar(1); }
+      if (this.ballShadow) { this.ballShadow.visible = true; this.ballShadow.position.set(this.aimSmoothX, 0.0075, this.aim.z); this.ballShadow.material.opacity = 0.9; this.ballShadow.scale.setScalar(1); }
     }
     // v1.4: hook-curve guide + pin-deck gold flash decay
     this._updateGuide();
@@ -1544,13 +1677,24 @@ export class BowlingGame {
       if (e.type === 'pinHit') {
         this.pinsHitThisRoll++;
         const now = performance.now();
+        // v1.8: pin-position stereo pan (pin x → left/right) + short haptic on the first hard smash
+        const pmHit = this.pinMeshes[e.pin];
+        const hitX = pmHit ? pmHit.wrap.position.x : 0;
+        const hitY = pmHit ? Math.max(0.08, pmHit.wrap.position.y + 0.22) : 0.24;
+        const hitZ = pmHit ? pmHit.wrap.position.z : LANE.headPinZ;
+        const pinPan = panFromX(hitX, 0.44, 0.9);
+        if (this.pinsHitThisRoll === 1 && e.speed > 2.2) {
+          try {
+            const pat = hapticPatternFor('pinHit', clamp(e.speed / 9, 0, 1));
+            if (pat && typeof a.vibrate === 'function') a.vibrate(pat);
+          } catch (_) {}
+        }
         // v1.7 game feel: impact-proportional camera shake + 22–45 ms hit-stop on the first heavy rack smash
         if (e.speed > 1.2) this.shake = Math.max(this.shake, clamp(e.speed * 0.0014, 0.002, 0.012));
         if (this.pinsHitThisRoll === 1 && e.speed > 2.4 && this.hitStop <= 0) this.hitStop = clamp(0.022 + (e.speed - 2.4) * 0.006, 0.022, 0.045);
         // v1.7: sparks + enamel dust at the pin when the ball first clatters into the rack
         if (this.pinsHitThisRoll <= 2 && e.speed > 2.2) {
-          const pm = this.pinMeshes[e.pin];
-          const px = pm ? pm.wrap.position.x : 0, py = pm ? Math.max(0.08, pm.wrap.position.y + 0.22) : 0.24, pz = pm ? pm.wrap.position.z : LANE.headPinZ;
+          const px = hitX, py = hitY, pz = hitZ;
           if (this.sparkPool) {
             const cnt = this._fxCount(e.speed > 3.4 ? 12 : 6);
             for (let i = 0; i < cnt; i++) {
@@ -1575,19 +1719,19 @@ export class BowlingGame {
           const rr = this._soundCount % 3;
           // v1.4 layered real pin audio: heavy ball-pin crack → cascading multi-pin scatter (varied pitch / delay / layer)
           if (this.pinsHitThisRoll <= 2) {
-            a.play('bowl_crack', { volume: 0.55 + 0.40 * v, rate: 0.93 + Math.random() * 0.14 });
-            a.play(rr === 0 ? 'bowl_scatter_a' : rr === 1 ? 'bowl_scatter_b' : 'bowl_scatter_c', { volume: 0.42 + 0.35 * v, rate: 0.93 + Math.random() * 0.14 });
+            a.play('bowl_crack', { volume: 0.55 + 0.40 * v, rate: 0.93 + Math.random() * 0.14, pan: pinPan });
+            a.play(rr === 0 ? 'bowl_scatter_a' : rr === 1 ? 'bowl_scatter_b' : 'bowl_scatter_c', { volume: 0.42 + 0.35 * v, rate: 0.93 + Math.random() * 0.14, pan: pinPan });
           } else {
             const sc = rr === 0 ? 'bowl_scatter_a' : rr === 1 ? 'bowl_scatter_b' : 'bowl_scatter_c';
-            a.play(sc, { volume: 0.30 + 0.34 * v, rate: 0.90 + Math.random() * 0.24 });
-            if (rr === 1) a.play('bowl_pin_knock', { volume: 0.30 + 0.30 * v, rate: 0.95 + Math.random() * 0.25 });
+            a.play(sc, { volume: 0.30 + 0.34 * v, rate: 0.90 + Math.random() * 0.24, pan: pinPan });
+            if (rr === 1) a.play('bowl_pin_knock', { volume: 0.30 + 0.30 * v, rate: 0.95 + Math.random() * 0.25, pan: pinPan });
           }
-          if (this.pinsHitThisRoll === 3) a.play('bowl_scatter_b', { volume: 0.62 });
+          if (this.pinsHitThisRoll === 3) a.play('bowl_scatter_b', { volume: 0.62, pan: pinPan });
           this._soundCount = (this._soundCount || 0) + 1;
         }
       } else if (e.type === 'gutter' && e.speed > 0.4) {
         const now = performance.now();
-        if (now - (this._lastGutter || 0) > 600) { this._lastGutter = now; a.play('bowl_gutter_thud', { volume: 0.78, rate: 0.96 + Math.random() * 0.08 }); }
+        if (now - (this._lastGutter || 0) > 600) { this._lastGutter = now; a.play('bowl_gutter_thud', { volume: 0.78, rate: 0.96 + Math.random() * 0.08, pan: panFromX((this.physics.ballState && this.physics.ballState.x) || 0, 0.5, 0.9) }); }
       } else if (e.type === 'pinPin') {
         const now = performance.now();
         if (now - this.lastPinSoundT > 60 && e.speed > 0.3) {
@@ -1724,6 +1868,14 @@ export class BowlingGame {
         else a.play(n, { volume: 0.6 });
         if (n === 'jingle_strike' || n === 'jingle_turkey' || n === 'jingle_double') a.play('bowl_strike', { volume: 0.6 });
       }, i * 300));
+      // v1.8: mobile haptics — strike triple pulse / spare double, only for the local human's own roll
+      try {
+        const human = this.multi ? this._myTurn() : !(this.rules && this.rules.isAI());
+        if (human && (kind === 'strike' || kind === 'double' || kind === 'turkey' || kind === 'spare') && typeof a.vibrate === 'function') {
+          const pat = hapticPatternFor(kind === 'spare' ? 'spare' : 'strike', 1);
+          if (pat) a.vibrate(pat);
+        }
+      } catch (_) {}
       if (!list.length && out.pins > 0) {   // v1.6: OPEN roll — no jingle, keep the v1.5 pin-hit feedback
         if (!this._soundCount) a.play('bowl_pin_hit', { volume: 0.75 });
         a.play('pool_clack_med', { volume: 0.35 });
@@ -1959,8 +2111,8 @@ export class BowlingGame {
       // APPROACH v1.2 (FOV 30/34, eye height 1.62): pulled back to z=4.40 so the ball on the approach
       // (z=0.06) stays in frame at the bottom edge while the 18 m lane compresses behind it
       // v1.4: pitched a touch lower so the ball on the approach stays visible above the slim bottom bar
-      goalPos.set(this.aim.x * 0.60, 1.60, 4.42);
-      goalTgt.set(this.aim.x * 1.0, -0.72, -8.0);
+      goalPos.set(this.aimSmoothX * 0.60, 1.60, 4.42);
+      goalTgt.set(this.aimSmoothX * 1.0, -0.72, -8.0);
       goalFov = aimFov;
       this._dynFov = 0;
       k = 1 - Math.exp(-dt * 5.0); kf = 1 - Math.exp(-dt * 6.0);
@@ -2502,7 +2654,7 @@ export class BowlingGame {
     g.visible = visible;
     if (!visible) return;
     // path: x(z) = x0 + ½·a·t², t = (z0 − z)/v, lateral accel a = −spin·K (matches the physics hook direction: +spin curls left)
-    const x0 = this.aim.x, z0 = this.aim.z - 0.14, v = Math.max(2, ballSpeed(this.aim.power));
+    const x0 = this.aimSmoothX, z0 = this.aim.z - 0.14, v = Math.max(2, ballSpeed(this.aim.power));
     const spin = this.aim.spin || 0;
     const K = 0.95;   // v1.5: stronger visible bend for the same spin dial value
     const a = -spin * K;
@@ -2553,6 +2705,10 @@ export class BowlingGame {
   }
 
   resize(w, h) {
+    // v1.8: defensive resize — NaN / zero sizes (iOS rotation glitches) can never break the aspect or composer
+    w = Number(w); h = Number(h);
+    if (!Number.isFinite(w) || w <= 0) w = Math.max(1, this.app.width || 1);
+    if (!Number.isFinite(h) || h <= 0) h = Math.max(1, this.app.height || 1);
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
     if (this.composer) {
       try {

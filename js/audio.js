@@ -89,6 +89,93 @@ export const LOOP_ALLOW = { bowl_roll_loop: true };
 export const SFX_MASTER = 0.5;
 export const SFX_BASE_VOLUME = 0.9;
 
+/* ---------------- v1.8 — 3D positional audio helpers (pure · unit-testable) ----------------
+ * Stereo pan −1 (left) … +1 (right) + gentle distance attenuation. Everything is clamped, never NaN,
+ * and every node is created inside try/catch by the AudioManager so a browser without StereoPannerNode
+ * (older iOS Safari) simply plays the sound centred — no error is ever thrown. */
+export function clampPan(p) {
+  const n = Number(p);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(-1, Math.min(1, n));
+}
+
+/** Pan from an object's world X across a lane/table half-width (used by the bowling lane). */
+export function panFromX(x, halfWidth, spread = 1) {
+  const hw = Math.abs(Number(halfWidth)) || 1;
+  const v = Number(x);
+  if (!Number.isFinite(v)) return 0;
+  return clampPan((v / hw) * (Number(spread) || 1));
+}
+
+/** Gentle 1/(1 + rolloff·excess) distance falloff, clamped to [minGain, 1]. */
+export function distanceGain(dist, ref = 1, rolloff = 0.25, minGain = 0.35) {
+  const d = Number(dist);
+  if (!Number.isFinite(d)) return 1;
+  const excess = Math.max(0, d - Math.max(0, ref));
+  const g = 1 / (1 + Math.max(0, rolloff) * excess);
+  return Math.max(minGain, Math.min(1, g));
+}
+
+/** Result-sound attenuation curve for a loud hit (0..1 power) — never below 0.5, never above 1. */
+export function powerGain(power, min = 0.5, max = 1) {
+  const p = Number(power);
+  if (!Number.isFinite(p)) return max;
+  return Math.max(min, Math.min(max, min + (max - min) * Math.max(0, Math.min(1, p))));
+}
+
+/**
+ * Project a world point against a listener (camera) to get stereo pan + distance gain.
+ * `cam` only needs `.position {x,y,z}` and `.matrixWorld.elements` (three.js camera) — the
+ * camera's right vector is the first basis column (e[0], e[1], e[2]). Pure JS so Node can test it.
+ */
+export function spatialFromCamera(cam, x, y, z, opts = {}) {
+  try {
+    const e = cam && cam.matrixWorld && cam.matrixWorld.elements;
+    const pos = cam && cam.position;
+    if (!e || !pos) return { pan: 0, gain: 1, dist: 0 };
+    const dx = Number(x) - pos.x, dy = Number(y) - pos.y, dz = Number(z) - pos.z;
+    if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) return { pan: 0, gain: 1, dist: 0 };
+    const dist = Math.hypot(dx, dy, dz) || 1e-6;
+    const side = (dx * e[0] + dy * e[1] + dz * e[2]) / dist;      // −1 left … +1 right of the view
+    const pan = clampPan(side * (opts.panSpread ?? 0.85));
+    const gain = distanceGain(dist, opts.ref ?? 1.0, opts.rolloff ?? 0.22, opts.minGain ?? 0.4);
+    return { pan, gain, dist };
+  } catch (_) { return { pan: 0, gain: 1, dist: 0 }; }
+}
+
+/* ---------------- v1.8 — mobile haptics (navigator.vibrate · guarded for iOS / desktop) ---------------- */
+export const HAPTIC_KEY = 'cl_haptic_v18';
+let hapticEnabled = true;
+let hapticHits = 0;
+/** Enable / disable vibration (wired to the "소리/진동" setting). */
+export function setHapticsEnabled(on) { hapticEnabled = !!on; }
+export function hapticsEnabled() { return hapticEnabled; }
+export function hapticsSupported() {
+  try { return typeof navigator !== 'undefined' && !!navigator && typeof navigator.vibrate === 'function'; } catch (_) { return false; }
+}
+/** Safe vibration: returns true only when the device really accepted the pattern. iOS Safari (no API) → false, 0 errors. */
+export function vibrate(pattern) {
+  if (!hapticEnabled) return false;
+  try {
+    if (typeof navigator === 'undefined' || !navigator || typeof navigator.vibrate !== 'function') return false;
+    const ok = navigator.vibrate(pattern);
+    hapticHits++;
+    return ok !== false;
+  } catch (_) { return false; }
+}
+export function hapticCount() { return hapticHits; }
+export function resetHapticCount() { hapticHits = 0; }
+/** Power-proportional shot buzz: soft taps stay silent, a strong hit gives one short pulse. */
+export function hapticPatternFor(kind, power = 0.5) {
+  const p = Math.max(0, Math.min(1, Number.isFinite(Number(power)) ? Number(power) : 0.5));
+  if (kind === 'poolBreak') return p > 0.86 ? [25, 35, 18] : null;
+  if (kind === 'poolShot') { if (p < 0.45) return null; return [Math.round(14 + p * 14)]; }
+  if (kind === 'strike') return [25, 35, 18];
+  if (kind === 'spare') return [20, 26, 16];
+  if (kind === 'pinHit') { if (p < 0.35) return null; return [Math.round(16 + p * 18)]; }
+  return null;
+}
+
 
 export class AudioManager {
   constructor() {
@@ -152,8 +239,30 @@ export class AudioManager {
   }
 
   resume() {
-    if (this.ctx && this.ctx.state !== 'running') { try { this.ctx.resume(); } catch (_) {} }
+    if (this.ctx && this.ctx.state !== 'running' && this.ctx.state !== 'closed') {
+      try { const pr = this.ctx.resume(); if (pr && pr.catch) pr.catch(() => {}); } catch (_) {}
+    }
   }
+
+  /** v1.8: safe StereoPannerNode factory (returns null on browsers without it → sound plays centred). */
+  _makePanner(pan, glide = 0) {
+    try {
+      if (!this.ctx || typeof this.ctx.createStereoPanner !== 'function') return null;
+      const p = this.ctx.createStereoPanner();
+      if (!p || !p.pan) return null;
+      const v = clampPan(pan);
+      if (glide > 0 && typeof p.pan.setTargetAtTime === 'function') p.pan.setTargetAtTime(v, this.ctx.currentTime, glide);
+      else p.pan.value = v;
+      return p;
+    } catch (_) { return null; }
+  }
+
+  /** v1.8: mobile haptics through the same master switch as the sound (muted → no vibration). */
+  vibrate(pattern) {
+    if (this.muted) return false;
+    return vibrate(pattern);
+  }
+  setHaptics(on) { setHapticsEnabled(on); }
 
   _preload() { this._ensureAll(); }
 
@@ -229,7 +338,8 @@ export class AudioManager {
   _playNow(name, opts = {}) {
     try {
       const buf = this.buffers[name];
-      if (!buf) return;
+      if (!buf || !this.ctx) return;
+      if (this.ctx.state === 'closed') return;
       // v1.2: cap simultaneous one-shot voices at 12 (oldest is stolen)
       const now = this.ctx.currentTime;
       this.voiceEnds = this.voiceEnds.filter((v) => v.end > now);
@@ -240,7 +350,9 @@ export class AudioManager {
       src.buffer = buf;
       src.playbackRate.value = rate0;
       const g = this.ctx.createGain();
-      g.gain.value = this.effectiveVolume(name, opts);
+      // v1.8: optional distance attenuation (0..1) multiplies the usual gain — never boosts
+      const atten = opts.atten === undefined ? 1 : Math.max(0, Math.min(1, Number(opts.atten) || 0));
+      g.gain.value = this.effectiveVolume(name, opts) * atten;
       // v1.4: optional per-shot low-pass so hit brightness tracks impact strength (soft taps are duller, breaks crack)
       if (opts.cutoff) {
         try {
@@ -249,7 +361,13 @@ export class AudioManager {
           src.connect(f); f.connect(g);
         } catch (_) { src.connect(g); }
       } else src.connect(g);
-      g.connect(opts.bus || this.master);
+      // v1.8: stereo pan (−1 left … +1 right) through StereoPannerNode; absent API → plain centred output
+      let tail = g;
+      if (opts.pan !== undefined && opts.pan !== null) {
+        const pn = this._makePanner(opts.pan, opts.panGlide || 0);
+        if (pn) { try { g.connect(pn); tail = pn; } catch (_) { tail = g; } }
+      }
+      tail.connect(opts.bus || this.master);
       src.start(this.ctx.currentTime + (opts.delay ?? 0));
       this.stats.played++; this.stats.byName[name] = (this.stats.byName[name] || 0) + 1;
     } catch (e) { console.warn('[audio] play failed', name, e); }
@@ -288,19 +406,27 @@ export class AudioManager {
       filter.type = 'lowpass'; filter.Q.value = 0.7;
       filter.frequency.value = Math.max(80, Math.min(18000, opts.cutoff ?? 18000));
       const g = this.ctx.createGain(); g.gain.value = opts.gain ?? 0.5;
-      src.connect(filter); filter.connect(g); g.connect(this.master);
+      src.connect(filter); filter.connect(g);
+      // v1.8: optional stereo pan on the loop (bowling ball rolling across the lane → follows its x)
+      let panNode = opts.pan !== undefined ? this._makePanner(opts.pan, 0) : null;
+      if (panNode) { try { g.connect(panNode); panNode.connect(this.master); } catch (_) { panNode = null; } }
+      if (!panNode) g.connect(this.master);
       src.start();
-      this.loops[name] = { src, gain: g, filter, target: opts.gain ?? 0.5 };
+      this.loops[name] = { src, gain: g, filter, panNode, target: opts.gain ?? 0.5 };
       this.stats.loopsStarted++;
     } catch (e) { console.warn('[audio] loop failed', name, e); }
   }
 
-  updateLoop(name, { rate, gain, cutoff } = {}) {
+  updateLoop(name, { rate, gain, cutoff, pan } = {}) {
     const l = this.loops[name]; if (!l || !this.ctx) return;
     const t = this.ctx.currentTime;
     if (rate !== undefined) l.src.playbackRate.setTargetAtTime(Math.max(0.3, Math.min(3, rate)), t, 0.05);
     if (gain !== undefined) l.gain.gain.setTargetAtTime(Math.max(0, gain), t, 0.08);
     if (cutoff !== undefined && l.filter) l.filter.frequency.setTargetAtTime(Math.max(80, Math.min(18000, cutoff)), t, 0.06);
+    // v1.8: live stereo pan (StereoPannerNode.pan.setTargetAtTime) — silent no-op when unsupported
+    if (pan !== undefined && l.panNode) {
+      try { l.panNode.pan.setTargetAtTime(clampPan(pan), t, 0.08); } catch (_) { try { l.panNode.pan.value = clampPan(pan); } catch (_) {} }
+    }
   }
 
   stopLoop(name, fade = 0.12) {

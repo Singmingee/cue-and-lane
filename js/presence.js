@@ -11,23 +11,36 @@
  * The pure helpers (countActivePresence / parsePresence) have no DOM or network so unit tests
  * can check the stale-session rule directly.
  */
-import { FB_BASE } from './net.js?v=1.7';
+import { FB_BASE } from './net.js?v=1.8';
 
 export const PRESENCE_ROOT = '/cue-and-lane/presence';
 export const PRESENCE_MAX_AGE_MS = 60000;
 export const HEARTBEAT_MS = 22000;
 
-/** Count fresh sessions (ts within maxAge of now). Accepts the raw RTDB object. */
-export function countActivePresence(obj, now = Date.now(), maxAge = PRESENCE_MAX_AGE_MS) {
-  if (!obj || typeof obj !== 'object') return 0;
-  let n = 0;
+/** v1.8 — list fresh sessions (same 60 s ghost filter as the count) for the "현재 접속자" modal.
+ *  Returns [{ sid, name, page, ts }] newest first. Pure (no DOM / network) so Node tests can check it. */
+export function listActivePresence(obj, now = Date.now(), maxAge = PRESENCE_MAX_AGE_MS) {
+  if (!obj || typeof obj !== 'object') return [];
+  const out = [];
   for (const k of Object.keys(obj)) {
     const s = obj[k];
     if (!s || typeof s !== 'object') continue;
     const ts = Number(s.ts) || 0;
-    if (ts > 0 && now - ts <= maxAge && ts <= now + 5000) n++;
+    if (!(ts > 0 && now - ts <= maxAge && ts <= now + 5000)) continue;
+    out.push({
+      sid: String(k),
+      name: typeof s.name === 'string' ? s.name.slice(0, 24) : '',
+      page: typeof s.page === 'string' ? s.page : 'hub',
+      ts,
+    });
   }
-  return n;
+  out.sort((a, b) => b.ts - a.ts);
+  return out;
+}
+
+/** Count fresh sessions (ts within maxAge of now). Accepts the raw RTDB object. */
+export function countActivePresence(obj, now = Date.now(), maxAge = PRESENCE_MAX_AGE_MS) {
+  return listActivePresence(obj, now, maxAge).length;
 }
 
 function newSessionId() {
@@ -44,7 +57,7 @@ export class Presence {
     this.name = '';
     this.running = false;
     this.timer = 0;
-    this.state = { online: false, count: 0, error: '' };
+    this.state = { online: false, count: 0, list: [], error: '' };
     this._onHide = null;
     this._onVis = null;
     this._listeners = new Set();
@@ -70,10 +83,12 @@ export class Presence {
       if (!res || !res.ok) throw new Error('http_' + (res ? res.status : 0));
       const text = await res.text();
       const obj = text ? JSON.parse(text) : null;
-      const count = countActivePresence(obj, Date.now());
-      this.state = { online: true, count: Math.max(1, count), error: '' };
+      const now = Date.now();
+      const list = listActivePresence(obj, now);
+      const count = list.length;
+      this.state = { online: true, count: Math.max(1, count), list, error: '' };
     } catch (e) {
-      this.state = { online: false, count: 0, error: (e && e.message) || 'offline' };
+      this.state = { online: false, count: 0, list: [], error: (e && e.message) || 'offline' };
     }
     this._emit();
     return this.state;

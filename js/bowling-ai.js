@@ -12,7 +12,7 @@
  *   hard       175–215   (strong, but not always a strike)
  *   master / grandmaster — boss-only stages (climbing toward perfect)
  */
-import { pinX } from './bowling-rules.js?v=1.7';
+import { pinX } from './bowling-rules.js?v=1.8';
 
 /** Box–Muller normal noise (mean 0, sd 1), injectable rng for deterministic tests. */
 export function gauss(rng = Math.random) {
@@ -22,8 +22,10 @@ export function gauss(rng = Math.random) {
   return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
 }
 
-/** strike-ball reference: stance 0.22 m right · 8.4 m/s · 0.12 hook → calibrated pocket entry */
-export const AI_POCKET = { x: 0.20, speed: 8.4, angleDeg: 0.0, spin: 0.12 };
+/** strike-ball reference · v1.8 recalibrated against the measured pin-deck walls (kickback inner face 0.538,
+ *  pit box 0.518, sunk gutter): stance 0.26 m right · 8.4 m/s · 0.14 hook → pocket entry ≈ 0.077 m, 63 % strike
+ *  under a hard-profile release spread (the v1.6 ball x 0.20 / spin 0.12 entered at 0.038 m and left the 7 pin). */
+export const AI_POCKET = { x: 0.26, speed: 8.4, angleDeg: 0.0, spin: 0.14 };
 
 export const BOWL_AI_PROFILES = {
   easy: {

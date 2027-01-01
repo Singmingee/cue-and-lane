@@ -1502,3 +1502,69 @@ textarea.adm-in.adm-ta { width: 100%; height: auto; padding: 8px 10px; resize: v
 @keyframes bannerElastic { from { scale: 0.72; opacity: 0.2; } to { scale: 1; opacity: 1; } }
 .banner.elastic, .p14-banner.elastic { animation: bannerElastic 0.42s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
 .power-meter.tension { animation: powerGlow 0.34s ease-in-out infinite alternate; }
+
+/* ============================================================================
+   CUE & LANE v1.8 — loading % gauge · turn-transition banner · presence modal · clickable badge
+   ============================================================================ */
+
+/* --- clickable "● N명 접속 중" badge (hub + lobbies) --- */
+.presence-badge { cursor: pointer; transition: border-color 0.16s, background 0.16s, transform 0.12s, box-shadow 0.16s; }
+.presence-badge:hover, .presence-badge:focus-visible { border-color: rgba(120, 255, 180, 0.9); background: rgba(10, 44, 28, 0.92); box-shadow: 0 0 16px rgba(52, 216, 123, 0.28); outline: none; }
+.presence-badge:active { transform: scale(0.96); }
+
+/* --- dark charcoal + gold loading overlay with a real % bar --- */
+.loading { background: radial-gradient(120% 90% at 50% 42%, #15181d 0%, #0b0d10 46%, #050608 100%); opacity: 1; visibility: visible; transition: opacity 0.55s ease, visibility 0.55s ease; }
+.loading.gone { opacity: 0; visibility: hidden; pointer-events: none; }
+.loading::before { content: ''; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(60% 40% at 50% 46%, rgba(212, 162, 89, 0.10), rgba(212, 162, 89, 0) 70%); }
+.loading-panel { position: relative; width: min(420px, 78vw); display: flex; flex-direction: column; align-items: center; gap: 18px; }
+.loading-brand { display: flex; align-items: center; gap: 12px; color: #f6ead2; }
+.loading-sym { width: 40px; height: 40px; color: var(--brass-hi); filter: drop-shadow(0 0 14px rgba(231, 189, 125, 0.45)); }
+.loading-word { font-family: var(--font-display); font-weight: 800; letter-spacing: 0.34em; font-size: 18px; text-transform: uppercase; }
+.loading-word em { color: var(--brass-hi); font-style: normal; }
+.loading-bar { position: relative; width: 100%; height: 8px; border-radius: 999px; background: rgba(255, 255, 255, 0.07); border: 1px solid rgba(231, 189, 125, 0.34); overflow: hidden; box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.6); }
+.loading-bar i { position: absolute; inset: 0 auto 0 0; width: 0%; border-radius: 999px; background: linear-gradient(90deg, #8a5a1c 0%, #d4a259 45%, #ffe7ad 100%); box-shadow: 0 0 18px rgba(231, 189, 125, 0.65); transition: width 0.18s ease-out; }
+.loading-bar::after { content: ''; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, 0.35) 50%, transparent 70%); transform: translateX(-100%); animation: loadSheen 1.6s ease-in-out infinite; }
+@keyframes loadSheen { 0% { transform: translateX(-100%); } 70%, 100% { transform: translateX(100%); } }
+.loading-meta { width: 100%; display: flex; align-items: baseline; justify-content: space-between; font-family: var(--font-display); letter-spacing: 0.14em; }
+.loading-meta #loading-stage { font-size: 11px; font-weight: 700; color: rgba(243, 241, 235, 0.62); letter-spacing: 0.24em; }
+.loading-meta #loading-pct { font-size: 22px; font-weight: 800; color: var(--brass-hi); letter-spacing: 0.06em; font-variant-numeric: tabular-nums; }
+.loading.done .loading-bar i { box-shadow: 0 0 26px rgba(255, 231, 173, 0.95); }
+
+/* --- elastic turn-transition banner --- */
+.turn-banner { position: absolute; left: 50%; top: 30%; z-index: 12; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 12px 36px 14px; transform: translate(-50%, -50%) scale(0.72); opacity: 0; pointer-events: none; text-align: center; }
+.turn-banner::before { content: ''; position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg, rgba(10, 12, 15, 0) 0%, rgba(10, 12, 15, 0.78) 22%, rgba(10, 12, 15, 0.9) 50%, rgba(10, 12, 15, 0.78) 78%, rgba(10, 12, 15, 0) 100%); border-top: 1px solid rgba(231, 189, 125, 0.35); border-bottom: 1px solid rgba(231, 189, 125, 0.35); }
+.turn-banner .tb-kicker { font-family: var(--font-display); font-weight: 800; font-size: 11px; letter-spacing: 0.42em; text-indent: 0.42em; color: var(--brass-hi); }
+.turn-banner .tb-name { font-family: var(--font-display); font-weight: 800; font-size: clamp(24px, 4.4vw, 38px); letter-spacing: 0.06em; color: #fff6e2; text-shadow: 0 2px 22px rgba(0, 0, 0, 0.75), 0 0 26px rgba(231, 189, 125, 0.35); white-space: nowrap; }
+.turn-banner .tb-line { display: block; width: 0; height: 2px; margin-top: 4px; border-radius: 2px; background: linear-gradient(90deg, transparent, var(--brass-hi), transparent); }
+.turn-banner.show { animation: turnBannerIn 0.46s cubic-bezier(0.22, 1.4, 0.36, 1) both; }
+.turn-banner.show .tb-name { animation: turnNameIn 0.5s cubic-bezier(0.22, 1.5, 0.36, 1) both; }
+.turn-banner.show .tb-line { animation: turnLineIn 0.62s cubic-bezier(0.22, 1.2, 0.36, 1) 0.06s both; }
+.turn-banner.ai .tb-kicker { color: #9fd0ff; }
+.turn-banner.ai .tb-name { text-shadow: 0 2px 22px rgba(0, 0, 0, 0.75), 0 0 26px rgba(110, 170, 255, 0.4); }
+.turn-banner.ai .tb-line { background: linear-gradient(90deg, transparent, #9fd0ff, transparent); }
+.turn-banner.ai::before { border-color: rgba(140, 185, 255, 0.34); }
+.turn-banner.tb-bowl { top: 27%; }
+@keyframes turnBannerIn { 0% { opacity: 0; transform: translate(-50%, -50%) scale(0.72) translateY(14px); } 55% { opacity: 1; transform: translate(-50%, -50%) scale(1.04) translateY(0); } 100% { opacity: 1; transform: translate(-50%, -50%) scale(1); } }
+@keyframes turnNameIn { 0% { opacity: 0; letter-spacing: 0.22em; filter: blur(3px); } 100% { opacity: 1; letter-spacing: 0.06em; filter: blur(0); } }
+@keyframes turnLineIn { 0% { width: 0; opacity: 0; } 100% { width: 78%; opacity: 1; } }
+
+/* --- "현재 접속자" modal --- */
+.presence-card h2 { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.presence-count { font-style: normal; font-family: var(--font-display); font-weight: 800; font-size: 15px; letter-spacing: 0.04em; color: #241605; background: linear-gradient(180deg, #ffe7ad, #e5b257); padding: 3px 11px; border-radius: 999px; box-shadow: 0 2px 10px rgba(212, 162, 89, 0.35); }
+.overlay-card .presence-sub { margin: 6px 0 12px; font-size: 13px; color: rgba(243, 240, 230, 0.72); }
+.pm-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: min(46vh, 360px); overflow-y: auto; touch-action: pan-y; }
+.pm-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; background: rgba(255, 255, 255, 0.045); border: 1px solid rgba(255, 255, 255, 0.08); }
+.pm-row.me { background: linear-gradient(90deg, rgba(231, 189, 125, 0.16), rgba(231, 189, 125, 0.05)); border-color: rgba(231, 189, 125, 0.45); }
+.pm-avatar { width: 34px; height: 34px; flex: none; display: grid; place-items: center; border-radius: 50%; font-family: var(--font-display); font-weight: 800; font-size: 15px; color: #241605; background: linear-gradient(180deg, #ffe7ad, #d4a259); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6); }
+.pm-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; text-align: left; }
+.pm-name { font-size: 15px; font-weight: 800; color: #fff6e2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-loc { font-size: 11.5px; font-weight: 700; letter-spacing: 0.04em; color: rgba(243, 240, 230, 0.6); }
+.pm-me { font-style: normal; font-family: var(--font-display); font-weight: 800; font-size: 11px; letter-spacing: 0.1em; color: #241605; background: var(--brass-hi); padding: 3px 9px; border-radius: 999px; }
+.pm-empty { padding: 26px 10px; text-align: center; color: rgba(243, 240, 230, 0.6); font-size: 13.5px; border-radius: 12px; border: 1px dashed rgba(231, 189, 125, 0.3); background: rgba(255, 255, 255, 0.025); }
+
+@media (max-width: 480px) {
+  .turn-banner { padding: 10px 18px 12px; top: 31%; }
+  .turn-banner.tb-bowl { top: 28%; }
+  .turn-banner .tb-name { font-size: clamp(21px, 6.4vw, 30px); }
+  .loading-meta #loading-pct { font-size: 19px; }
+}
