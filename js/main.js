@@ -33,7 +33,7 @@ let screen = 'hub';           // ui screen: hub | poolHome | bowlHome | room | p
 let poolOpts = { mode: '8ball', opp: 'ai-medium', target: null, hard: false };
 let bowlOpts = {
   mode: 'classic', opp: 'ai-medium', games: 1,
-  format: 'solo', teams: 3, members: 3, teamNet: 'local',
+  format: 'solo', teams: 3, members: 3, teamNet: 'local', hard: false,
   teamNames: ['A', 'B', 'C', 'D'], memberNames: [[], [], [], []],
 };
 let lastGame = null;
@@ -58,9 +58,9 @@ async function boot() {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(innerWidth, innerHeight, false);
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFShadowMap;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.0;
+  renderer.toneMappingExposure = 0.92;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   app.renderer = renderer;
 
@@ -100,6 +100,13 @@ async function boot() {
   });
   await accountStore.restore();
   refreshAccountUI();
+  try {
+    const cv = $('coin-val'), al = $('btn-account-label'), ab = $('btn-account');
+    if (cv) new MutationObserver(syncSubBars).observe(cv, { childList: true, characterData: true, subtree: true });
+    if (al) new MutationObserver(syncSubBars).observe(al, { childList: true, characterData: true, subtree: true });
+    if (ab) new MutationObserver(syncSubBars).observe(ab, { attributes: true, attributeFilter: ['class'] });
+    syncSubBars();
+  } catch (_) {}
   window.__account = accountStore; // QA probes
   window.addEventListener('resize', onResize);
   window.addEventListener('orientationchange', () => setTimeout(onResize, 250));
@@ -133,7 +140,7 @@ function tick(dt) {
   if (!app.renderer) return;
   if (stage === 'hub' || document.body.classList.contains('stage-hidden')) return;   // menu screens: the hero background covers the canvas
   if (stage === 'pool') { pool.update(dt); app.renderer.render(pool.scene, pool.camera); }
-  else if (stage === 'bowl') { bowling.update(dt); app.renderer.render(bowling.scene, bowling.camera); }
+  else if (stage === 'bowl') { bowling.update(dt); bowling.render ? bowling.render(app.renderer) : app.renderer.render(bowling.scene, bowling.camera); }
 }
 
 // QA helper: render the active stage immediately (used by the screenshot grabber)
@@ -153,7 +160,7 @@ window.__qaRender = () => {
   if (!app.renderer) return;
   if (stage === 'hub') return;
   if (stage === 'pool') { app.renderer.render(pool.scene, pool.camera); }
-  else if (stage === 'bowl') { app.renderer.render(bowling.scene, bowling.camera); }
+  else if (stage === 'bowl') { bowling.render ? bowling.render(app.renderer) : app.renderer.render(bowling.scene, bowling.camera); }
 };
 
 function onResize() {
@@ -190,7 +197,7 @@ function cleanGameFx() {
   if (pool) { pool.onShot = null; pool.onShotEnd = null; }
   if (bowling) { bowling.onShot = null; bowling.onShotEnd = null; }
   hide($('overlay'));
-  resetGauge();
+  hideBowlSwipeHint(false); resetBowlSheet();
 }
 
 function goHub() {
@@ -236,15 +243,16 @@ function poolOptionsFromUI(mode, opp) {
   return { mode, players: 1, aiLevel: opp.replace('ai-', ''), ...tgt, ...hard };
 }
 function bowlOptionsFromUI(mode, opp, games) {
-  if (mode === 'spare') return { players: 1, solo: true };
+  const gy = bowlOpts.hard ? { hard: true } : {};
+  if (mode === 'spare') return { players: 1, solo: true, ...gy };
   if (bowlOpts.format === 'team') {
     const teams = collectTeams();
     const names = []; teams.forEach((t) => t.members.forEach((m) => names.push(m)));
-    return { players: names.length, games, teams, names, solo: false };
+    return { players: names.length, games, teams, names, solo: false, ...gy };
   }
-  if (opp === '2p') return { players: 2, games };
-  if (opp === 'solo') return { players: 1, solo: true, games };
-  return { players: 2, aiLevel: opp.replace('ai-', ''), names: ['플레이어', 'AI'], games };
+  if (opp === '2p') return { players: 2, games, ...gy };
+  if (opp === 'solo') return { players: 1, solo: true, games, ...gy };
+  return { players: 2, aiLevel: opp.replace('ai-', ''), names: ['플레이어', 'AI'], games, ...gy };
 }
 
 /** Team league setup read from the bowling-home team inputs (2~4 teams × 1~4 members). */
@@ -325,6 +333,9 @@ async function startBowlingLocal(mode, opts) {
   onResize();
   bowling.attachInput(canvas);
   bowling.onShot = null; bowling.onShotEnd = null;
+  if (bowling.showGuide !== undefined) bowling.showGuide = !(opts && opts.hard);
+  hideBowlSwipeHint(false);
+  resetBowlSheet();
   bowling.start(mode, opts);
 }
 
@@ -473,6 +484,9 @@ async function startBowlingOnline(mode, names, slot, games, teamOpts = {}) {
   app.onHud = bowlHud; app.onBanner = (m, d) => banner('bowl', m, d); app.onGameOver = onGameOver;
   onResize();
   bowling.attachInput(canvas);
+  if (bowling.showGuide !== undefined) bowling.showGuide = true;
+  hideBowlSwipeHint(false);
+  resetBowlSheet();
   bowling.start(mode, { players: names.length, multi: true, names, slot, games, ...teamOpts });
   bowling.onShot = (p) => {
     if (!net.code) return;
@@ -613,6 +627,29 @@ function banner(which, msg, dur = 2) {
 }
 
 /* ------------------------------ pool HUD ------------------------------ */
+const BALL_HEX = { 1:'#f2c518', 2:'#1f4fbf', 3:'#d4372a', 4:'#6f2c8f', 5:'#e3721d', 6:'#1f7a45', 7:'#7a2626', 8:'#18181a', 9:'#f2c518', 10:'#1f4fbf', 11:'#d4372a', 12:'#6f2c8f', 13:'#e3721d', 14:'#1f7a45', 15:'#7a2626' };
+function ballIconsHtml(ids) {
+  if (!ids) return '';
+  const arr = ids.filter((id) => id !== 0).sort((a, b) => a - b);
+  return arr.map((id) => {
+    const col = BALL_HEX[id] || '#8a8f98';
+    const stripe = id > 8 ? ' stripe' : '';
+    return `<span class="mb${stripe}" style="--c:${col}" title="${id}번"><b>${id}</b></span>`;
+  }).join('');
+}
+function poolPowerUI(s) {
+  const pct = Math.round((s.power ?? 0.55) * 100);
+  const fill = $('pool-power-fill'), thumb = $('pool-power-thumb'), val = $('pool-power-val');
+  if (fill) fill.style.height = pct + '%';
+  if (thumb) thumb.style.bottom = pct + '%';
+  if (val) val.textContent = pct;
+  const tag = $('pool-power-tag'), box = $('pool-power-ui');
+  if (tag) tag.textContent = pct >= 86 ? '브레이크!' : pct >= 60 ? '강하게' : pct >= 35 ? '보통' : '부드럽게';
+  if (box) box.classList.toggle('break', pct >= 86);
+  const slider = $('pool-power'); if (slider && document.activeElement !== slider) slider.value = pct;
+  const track = $('pool-power-track'); if (track) track.setAttribute('aria-valuenow', String(pct));
+}
+
 function poolHud(h) {
   if (!h) return;
   if (h.mode) poolHudState = { ...poolHudState, ...h }; else Object.assign(poolHudState, h);
@@ -621,7 +658,7 @@ function poolHud(h) {
   if (s.players) {
     $('pool-players').innerHTML = s.players.map((n, i) => {
       const sc = s.scores && s.scores[i] ? s.scores[i] : '';
-      return `<span class="pl${i === s.turn ? ' active' : ''}">${esc(n)}${sc ? ' · ' + esc(sc) : ''}</span>`;
+      return `<span class="pl${i === s.turn ? ' active' : ''}">${esc(n)}${sc ? ' ' + esc(sc) : ''}</span>`;
     }).join('');
   }
   if (s.turnName !== undefined) {
@@ -629,14 +666,9 @@ function poolHud(h) {
     if (s.extra) t += ' · ' + s.extra;
     $('pool-turn').textContent = t;
   }
-  if (s.power !== undefined) {
-    const pct = Math.round(s.power * 100);
-    const slider = $('pool-power');
-    if (document.activeElement !== slider) slider.value = pct;
-    $('pool-power-val').textContent = pct;
-    $('pool-power-fill').style.width = pct + '%';
-  }
+  if (s.power !== undefined) poolPowerUI(s);
   if (s.spin) drawSpinWidget(s.spin.side, s.spin.vert);
+  if (s.balls !== undefined) { const el = $('pool-ball-icons'); if (el) el.innerHTML = ballIconsHtml(s.balls); }
   if (s.cameraMode) $('pool-cam-mode').textContent = ({ low: '근접', high: '3/4', top: '탑뷰' }[s.cameraMode] || s.cameraMode);
   // v1.2 official-rule controls: 8-ball call pocket / 9-ball push out
   const onEightNow = s.mode === '8ball' && s.onEight;
@@ -661,7 +693,7 @@ function poolHud(h) {
   const tgt = $('pool-target-tag');
   if (tgt) tgt.textContent = (s.mode === '3cushion' || s.mode === '4ball') ? `목표 ${s.target}점` : '';
   const gb = $('pool-guide-btn');
-  if (gb) { gb.classList.toggle('selected', !!s.hard); const gl = $('pool-guide-label'); if (gl) gl.textContent = s.hard ? '하드 모드' : '가이드 켜짐'; }
+  if (gb) { gb.classList.toggle('sel', !s.hard); const gl = $('pool-guide-label'); if (gl) gl.textContent = s.hard ? '하드' : '가이드'; }
 }
 
 function drawSpinWidget(side, vert) {
@@ -708,7 +740,6 @@ function bowlHud(h) {
   for (let i = 0; i < n; i++) names.push((s.names && s.names[i]) || (i === 0 ? '플레이어' : `플레이어 ${i + 1}`));
   const totals = s.totals || [];
   if (s.mode !== 'spare' && s.isTeam) {
-    // team league: live team totals on the top strip (current team glows)
     $('bowl-players').innerHTML = (s.teamNames || []).map((tn, i) => `<span class="pl${i === s.turnTeam ? ' active' : ''}">${esc(tn)} · ${s.teamTotals ? s.teamTotals[i] : 0}</span>`).join('');
   } else if (s.mode !== 'spare') {
     const shown = names.length > 6 ? names.slice(0, 6) : names;
@@ -720,55 +751,174 @@ function bowlHud(h) {
   $('bowl-turn').textContent = s.myTurn === false ? '상대 차례' : (s.isAI ? 'AI 투구' : (s.isTeam ? `${teamPrefix}${s.playerName || ''}` : (s.players > 1 ? (s.playerName || '') : '')));
   const can = !!s.canThrow;
   $('bowl-throw').classList.toggle('disabled', !can);
-  $('bowl-hint').textContent = s.myTurn === false ? '상대 차례를 기다리는 중' : (s.isAI ? 'AI가 투구합니다' : (s.state === 'aim' ? '위로 스와이프해서 투구 · 좌우로 드래그해서 위치 이동' : ''));
+  $('bowl-hint').textContent = s.myTurn === false ? '상대 차례를 기다리는 중' : (s.isAI ? 'AI가 투구합니다' : (s.state === 'aim' ? '파워 미터 드래그 · 스핀 다이얼 회전 · 투구 버튼 또는 위로 스와이프' : ''));
   setRulerMarker(s.x || 0);
-}
-
-let gauge = { active: false, stage: 'power', t: 0, needle: 0, power: 0, spin: 0 };
-function resetGauge() {
-  gauge.active = false;
-  const g = $('bowl-gauge'); if (g) { g.classList.add('idle'); g.classList.remove('hook'); }
-}
-function updateGauge(dt) {
-  const g = $('bowl-gauge'); if (!g) return;
-  if (gauge.active && !(bowling && bowling._canThrow && bowling._canThrow())) resetGauge();
-  if (!gauge.active) {
-    g.classList.add('idle'); g.classList.remove('hook');
-    $('gauge-label').textContent = '파워'; $('gauge-val').textContent = '—'; $('gauge-needle').style.left = '0%';
-    return;
-  }
-  g.classList.remove('idle'); g.classList.toggle('hook', gauge.stage === 'hook');
-  gauge.t += dt * (gauge.stage === 'power' ? 0.92 : 1.22);
-  const ph = gauge.t % 2; const tri = ph < 1 ? ph : 2 - ph;   // 0 → 1 → 0 sweep
-  if (gauge.stage === 'power') {
-    gauge.needle = tri;
-    $('gauge-label').textContent = '파워';
-    $('gauge-val').textContent = Math.round((0.2 + 0.8 * tri) * 100) + '%';
-  } else {
-    gauge.needle = tri * 2 - 1;
-    $('gauge-label').textContent = '훅';
-    $('gauge-val').textContent = gauge.needle > 0.05 ? 'L ' + Math.round(gauge.needle * 90) : gauge.needle < -0.05 ? 'R ' + Math.round(-gauge.needle * 90) : '일직선';
-  }
-  $('gauge-needle').style.left = (tri * 100).toFixed(1) + '%';
+  bowlPowerUI(s);
+  if (s.standing) renderBowlPinMap(s.standing);
+  if (s.rolls10) renderBowlSheet(s); else { const el = $('bowl-sheet'); if (el && el.innerHTML) el.innerHTML = ''; }
+  if (s.state === 'rolling' || s.state === 'swing' || s.state === 'impact') { bowlHudState.__thrown = true; hideBowlSwipeHint(true); }
 }
 function onRollButton() {
   if (!bowling || !bowling._canThrow()) return;
   app.audio.unlock();
-  if (!gauge.active) {
-    gauge = { active: true, stage: 'power', t: 0, needle: 0, power: 0, spin: 0 };
-    app.audio.play('ui_select', { volume: 0.7 });
-    return;
-  }
-  if (gauge.stage === 'power') {
-    gauge.power = clamp(0.2 + 0.8 * gauge.needle, 0.2, 1);
-    gauge.stage = 'hook'; gauge.t = 0;
-    app.audio.play('ui_confirm', { volume: 0.7 });
-    return;
-  }
-  gauge.spin = clamp(gauge.needle * 0.9, -0.9, 0.9);
-  gauge.active = false;
   app.audio.play('ui_confirm', { volume: 0.7 });
-  bowling.uiThrowGauge(gauge.power, gauge.spin);
+  bowlHudState.__thrown = true; hideBowlSwipeHint(true);
+  bowling.uiThrow();
+}
+
+/* ---------------- v1.4 bowling controls: power meter (drag) + spin dial (drag) + tap throw ---------------- */
+const SPIN_MAX = 0.9;
+function spinLabel(sp) {
+  if (sp > 0.04) return `좌 ${Math.round(sp * 100)}`;
+  if (sp < -0.04) return `우 ${Math.round(-sp * 100)}`;
+  return '직구';
+}
+function spinDialPos(sp) {
+  const a = -(sp / SPIN_MAX) * (Math.PI / 2 * 0.94);
+  const cx = 110 + 92 * Math.sin(a), cy = 112 - 92 * Math.cos(a);
+  return { left: (cx / 220) * 100, top: (cy / 132) * 100 };
+}
+function bowlPowerUI(s) {
+  const p = clamp(s.power !== undefined ? s.power : 0.62, 0, 1);
+  const speed = (5.6 + 4.2 * p) * 3.6;                       // km/h: 20.2 ~ 35.3
+  const pct = p * 100;
+  const set = (id, prop, v) => { const el = $(id); if (el) el.style[prop] = v; };
+  set('bowl-pm-fill', 'width', pct.toFixed(1) + '%');
+  set('bowl-pm-thumb', 'left', pct.toFixed(1) + '%');
+  const num = $('bowl-speed-num'); if (num) num.textContent = speed.toFixed(1);
+  const bar = $('bowl-pm-bar'); if (bar) bar.classList.toggle('best', pct >= 57 && pct <= 79);
+  const slider = $('bowl-spin');
+  const sp = clamp(s.spin !== undefined ? s.spin : 0.15, -SPIN_MAX, SPIN_MAX);
+  if (slider && document.activeElement !== slider) slider.value = Math.round((sp / SPIN_MAX) * 100);
+  const pos = spinDialPos(sp);
+  set('bowl-spin-thumb', 'left', pos.left.toFixed(2) + '%');
+  set('bowl-spin-thumb', 'top', pos.top.toFixed(2) + '%');
+  const sv = $('bowl-spin-val'); if (sv) sv.textContent = spinLabel(sp);
+}
+function hideBowlSwipeHint(hide) {
+  const el = $('bowl-swipe-hint'); if (!el) return;
+  if (hide === undefined) hide = true;
+  el.classList.toggle('gone', !!hide);
+  if (hide) el.classList.add('hidden'); else el.classList.remove('hidden', 'gone');
+}
+let bowlSheetKey = '';
+function resetBowlSheet() { bowlSheetKey = ''; const sh = $('bowl-sheet'); if (sh) sh.innerHTML = ''; const pm = $('bowl-pinmap'); if (pm) pm.innerHTML = ''; }
+function renderBowlPinMap(standing) {
+  const el = $('bowl-pinmap'); if (!el) return;
+  const stand = new Set(standing || []);
+  const layout = [[1], [2, 3], [4, 5, 6], [7, 8, 9, 10]];
+  const cells = [];
+  for (let r = 0; r < 4; r++) {
+    const cols = layout[r];
+    const colFor = (k) => { const span = 7; const start = (span - (cols.length * 2 - 1)) / 2 + 1; return start + k * 2; };
+    for (let c = 1; c <= 7; c++) {
+      const k = cols.findIndex((_, ki) => colFor(ki) === c);
+      const id = k >= 0 ? cols[k] : null;
+      cells.push(id ? `<i class="${stand.has(id) ? '' : 'down'}" title="${id}번 핀"></i>` : '<i class="void"></i>');
+    }
+  }
+  el.innerHTML = cells.join('');
+}
+function rollMark(v, ballIdx, isTenth) {
+  if (v === undefined || v === null) return '';
+  if (v === 10 && ballIdx === 0) return 'X';
+  return String(v);
+}
+function renderBowlSheet(s) {
+  const el = $('bowl-sheet'); if (!el) return;
+  if (!s.rolls10) { if (el.innerHTML) el.innerHTML = ''; return; }
+  // rolls flat array → frames (with 10th frame up to 3 rolls)
+  const frames = [];
+  let idx = 0;
+  for (let f = 0; f < 10; f++) {
+    if (f < 9) {
+      const r1 = s.rolls10[idx]; let r2;
+      if (r1 === 10) { r2 = undefined; idx += 1; }
+      else { r2 = s.rolls10[idx + 1]; idx += 2; }
+      frames.push([r1, r2]);
+    } else {
+      const remaining = s.rolls10.slice(idx);
+      frames.push(remaining.slice(0, 3));
+      idx += remaining.length;
+    }
+  }
+  const scores = s.scores10 || [];
+  const key = JSON.stringify([s.rolls10, s.frame, s.game, s.games, s.turn]);
+  if (key === bowlSheetKey) return; bowlSheetKey = key;
+  const curFrame = s.mode === 'classic' ? Math.min(9, s.frame | 0) : -1;
+  el.innerHTML = frames.map((fr, f) => {
+    const isT = f === 9;
+    const cells = [];
+    for (let k = 0; k < 2; k++) {
+      const v = fr[k];
+      let txt = '', mk = '';
+      if (v !== undefined && v !== null) {
+        if (v === 10) { txt = k === 0 || isT ? 'X' : 'X'; mk = 'mark'; }
+        else if (k === 1 && fr[0] !== 10 && fr[0] !== undefined && fr[0] + v === 10) { txt = '/'; mk = 'mark'; }
+        else if (isT && k === 2 && fr[0] === 10 && fr[1] !== 10 && fr[1] + v === 10) { txt = '/'; mk = 'mark'; }
+        else if (isT && k === 2 && fr[0] !== 10 && fr[0] + fr[1] === 10) { txt = v === 10 ? 'X' : String(v); mk = v === 10 ? 'mark' : ''; }
+        else txt = v === 0 ? '-' : String(v);
+      }
+      cells.push(`<span class="${mk}">${txt}</span>`);
+    }
+    let extra = '';
+    if (isT) {
+      const v = fr[2]; let txt = '';
+      if (v !== undefined && v !== null) txt = v === 10 ? 'X' : (fr[0] !== 10 && fr[0] + fr[1] === 10 && fr[1] + v === 10 ? '/' : (v === 0 ? '-' : String(v)));
+      extra = `<span class="${txt === 'X' || txt === '/' ? 'mark' : ''}">${txt}</span>`;
+    }
+    const total = scores[f] !== undefined && scores[f] !== null ? scores[f] : '';
+    return `<div class="b14-frame${isT ? ' f10' : ''}${f === curFrame ? ' cur' : ''}"><div class="b14-frame-top"><span>${f + 1}</span><b>${total}</b></div><div class="b14-frame-rolls">${cells.join('')}${extra}</div></div>`;
+  }).join('');
+}
+function attachBowlControls() {
+  // power meter: click/drag anywhere on the bar sets power (stays locked — tap-lock built in)
+  const bar = $('bowl-pm-bar');
+  if (bar) {
+    let dragging = false;
+    const setFrom = (e) => {
+      const r = bar.getBoundingClientRect();
+      const ratio = clamp((e.clientX - r.left) / r.width, 0.06, 1);
+      if (bowling) bowling.uiSetAim({ power: ratio });
+      app.audio.play('ui_select', { volume: 0.28 });
+    };
+    bar.addEventListener('pointerdown', (e) => { if (!bowling || !bowling._canThrow()) return; dragging = true; bar.setPointerCapture && bar.setPointerCapture(e.pointerId); setFrom(e); e.stopPropagation(); });
+    bar.addEventListener('pointermove', (e) => { if (dragging) setFrom(e); });
+    const up = () => { dragging = false; };
+    bar.addEventListener('pointerup', up); bar.addEventListener('pointercancel', up);
+  }
+  // semicircular spin dial: drag left/right → curve
+  const dial = $('bowl-spin-dial');
+  if (dial) {
+    let dragging = false;
+    const setFrom = (e) => {
+      const r = dial.getBoundingClientRect();
+      const cx = r.left + r.width / 2, cy = r.top + r.height * 0.85;
+      const dx = e.clientX - cx, dy = cy - e.clientY;
+      const ang = Math.atan2(dx, Math.max(1, dy));   // 0 = up, + right
+      const sp = clamp(-ang / (Math.PI / 2 * 0.94), -1, 1) * SPIN_MAX;
+      if (bowling) bowling.uiSetAim({ spin: sp });
+      app.audio.play('ui_select', { volume: 0.22 });
+    };
+    dial.addEventListener('pointerdown', (e) => { if (!bowling || !bowling._canThrow()) return; dragging = true; dial.setPointerCapture && dial.setPointerCapture(e.pointerId); setFrom(e); e.stopPropagation(); });
+    dial.addEventListener('pointermove', (e) => { if (dragging) setFrom(e); });
+    const up = () => { dragging = false; };
+    dial.addEventListener('pointerup', up); dial.addEventListener('pointercancel', up);
+  }
+  // pool: left vertical power bar drag
+  const track = $('pool-power-track');
+  if (track) {
+    let dragging = false;
+    const setFrom = (e) => {
+      const r = track.getBoundingClientRect();
+      const ratio = clamp((r.bottom - e.clientY) / r.height, 0.05, 1);
+      if (pool) pool.setPower(ratio);
+    };
+    track.addEventListener('pointerdown', (e) => { dragging = true; track.setPointerCapture && track.setPointerCapture(e.pointerId); setFrom(e); e.stopPropagation(); });
+    track.addEventListener('pointermove', (e) => { if (dragging) setFrom(e); });
+    const up = () => { dragging = false; };
+    track.addEventListener('pointerup', up); track.addEventListener('pointercancel', up);
+  }
 }
 
 function buildRuler() {
@@ -788,6 +938,7 @@ function setRulerMarker(x) {
   const board = clamp(Math.round(20 + x / 0.02702), 1, 39);
   const m = $('ruler-marker'); if (m) m.style.left = (((board - 1) / 38) * 100).toFixed(1) + '%';
   const lab = $('ruler-idx'); if (lab) lab.textContent = 'B' + board;
+  const bl = $('bowl-board'); if (bl) bl.textContent = 'B' + board;
 }
 
 /* ------------------------------ v1.3 account profile → 3D skins + nick ------------------------------ */
@@ -858,17 +1009,29 @@ function onGameOver(info) {
   else title = w === 0 ? '승리!' : 'AI 승리';
   $('ov-title').textContent = title;
   $('ov-sub').textContent = info.message || '';
-  // v1.3: coins + stats for the account (or the guest wallet)
+  // v1.3: coins + stats for the account (or the guest wallet) — v1.4: trophy pop + count-up
   const award = awardMatchCoins(info);
   const coinEl = $('ov-coins');
+  const trophy = $('ov-trophy');
+  const won = (w === 0) || (info.isTeam && info.winnerTeam === 0) || (info.mode === 'spare' && award && award.coins >= 15);
+  if (trophy) trophy.classList.toggle('hidden', !won);
   if (coinEl) {
     if (award && award.coins > 0) {
       const p = accountStore.profile();
       const signed = accountStore.isSignedIn();
       const parts = (award.items || []).map((it) => esc(it.label)).join(' · ');
       const total = signed && p ? ` · 총 ${Number(p.coins || 0).toLocaleString('ko-KR')} 코인` : ' · 게스트 저장';
-      coinEl.innerHTML = `<span>+${award.coins} 코인</span><small>${parts}${total}</small>`;
+      coinEl.innerHTML = `<span>+<b id="ov-coin-num">0</b> 코인</span><small>${parts}${total}</small>`;
       coinEl.classList.remove('hidden');
+      const numEl = $('ov-coin-num');
+      const target = award.coins; const t0 = performance.now();
+      const step = (now) => {
+        if (!numEl || !numEl.isConnected) return;
+        const k = Math.min(1, (now - t0) / 750);
+        numEl.textContent = String(Math.round(target * (1 - Math.pow(1 - k, 3))));
+        if (k < 1) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
     } else coinEl.classList.add('hidden');
   }
   const again = $('ov-again');
@@ -880,6 +1043,7 @@ function onGameOver(info) {
 /* ------------------------------ wiring ------------------------------ */
 function updatePoolHomeUI() {
   const online = poolOpts.opp === 'online';
+  document.querySelectorAll('#pool-carousel .tile').forEach((t) => t.classList.toggle('selected', t.dataset.mode === poolOpts.mode));
   // carom game target score (3-cushion 10/15/20/30 · 4-ball 100/150/200)
   const tField = $('pool-target-field'), tWrap = $('pool-target');
   if (tField && tWrap) {
@@ -898,19 +1062,20 @@ function updatePoolHomeUI() {
   $('pool-cta-label').textContent = online ? '방 만들기' : '경기 시작';
   $('pool-join-code').classList.toggle('hidden', !online);
   $('pool-cta-note').textContent = (online ? '2인 실시간 대전 · 방 코드로 친구 초대' : (poolOpts.opp === '2p' ? '한 화면에서 2인 번갈아 플레이' : poolOpts.opp === 'solo' ? '자유롭게 즐기는 연습' : 'AI와 1:1 대전')) + (poolOpts.hard ? ' · 하드 모드(가이드 숨김)' : '');
-  const pcl = $('pool-cta-label'); if (pcl) pcl.textContent = online ? '방 만들기' : '경기 시작';
 }
 function updateBowlHomeUI() {
   const spare = bowlOpts.mode === 'spare';
   const team = !spare && bowlOpts.format === 'team';
   const online = team ? bowlOpts.teamNet === 'online' : bowlOpts.opp === 'online';
+  const tileKey = spare ? 'spare' : team ? 'team' : 'classic';
+  document.querySelectorAll('#bowl-carousel .tile').forEach((t) => t.classList.toggle('selected', t.dataset.bmode === tileKey));
+  document.querySelectorAll('#bowl-tile-games .tchip').forEach((c) => c.classList.toggle('selected', parseInt(c.dataset.games, 10) === bowlOpts.games));
   $('bowl-cta-label').textContent = online ? '방 만들기' : '경기 시작';
   $('bowl-join-code').classList.toggle('hidden', !online);
-  $('bowl-games-field').style.display = spare ? 'none' : '';
-  $('bowl-format-field').style.display = spare ? 'none' : '';
-  $('bowl-opp-field').style.display = (spare || team) ? 'none' : '';
+  $('bowl-opp-field').classList.toggle('hidden', spare || team);
   $('bowl-team-field').classList.toggle('hidden', !team);
   if (team) buildTeamInputs();
+  document.querySelectorAll('#bowl-guide-seg .seg-btn').forEach((b) => b.classList.toggle('selected', (b.dataset.guide === 'hard') === !!bowlOpts.hard));
   const n = bowlOpts.teams * bowlOpts.members;
   $('bowl-cta-note').textContent = team
     ? (online ? `볼링 팀 리그 ${bowlOpts.teams}팀 × ${bowlOpts.members}명 = ${n}명 · 온라인 방으로 초대`
@@ -931,12 +1096,17 @@ function wireUI() {
   $('btn-help').addEventListener('click', () => { app.audio.play('ui_click'); show($('help-modal')); });
   $('help-close').addEventListener('click', () => { app.audio.play('ui_back'); hide($('help-modal')); });
   $('btn-sound').addEventListener('click', toggleMute);
-  $('nick-chip').addEventListener('click', () => { $('nick-input').value = Net.getNick(); show($('nick-modal')); });
+  const nc = $('nick-chip'); if (nc) nc.addEventListener('click', () => { $('nick-input').value = Net.getNick(); show($('nick-modal')); });
 
   // pool home
   $('pool-home-back').addEventListener('click', () => { app.audio.play('ui_back'); goHub(); });
   $('pool-home-sound').addEventListener('click', toggleMute);
-  document.querySelectorAll('#pool-modes .tab').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('pool-modes'), b); poolOpts.mode = b.dataset.mode; poolOpts.target = null; updatePoolHomeUI(); }));
+  document.querySelectorAll('#pool-carousel .tile').forEach((b) => b.addEventListener('click', () => {
+    app.audio.play('ui_select');
+    poolOpts.mode = b.dataset.mode; poolOpts.target = null; updatePoolHomeUI();
+    try { b.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); } catch (_) {}
+  }));
+  const pa = $('pool-home-account'); if (pa) pa.addEventListener('click', () => { const b = $('btn-account'); if (b) b.click(); });
   document.querySelectorAll('#pool-opponents .seg-btn').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('pool-opponents'), b); poolOpts.opp = b.dataset.opp; updatePoolHomeUI(); }));
   document.querySelectorAll('#pool-guide-seg .seg-btn').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('pool-guide-seg'), b); poolOpts.hard = b.dataset.guide === 'hard'; updatePoolHomeUI(); }));
   $('pool-menu-start').addEventListener('click', () => {
@@ -949,10 +1119,26 @@ function wireUI() {
   // bowl home
   $('bowl-home-back').addEventListener('click', () => { app.audio.play('ui_back'); goHub(); });
   $('bowl-home-sound').addEventListener('click', toggleMute);
-  document.querySelectorAll('#bowl-modes .tab').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('bowl-modes'), b); bowlOpts.mode = b.dataset.mode; updateBowlHomeUI(); }));
-  document.querySelectorAll('#bowl-games .seg-btn').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('bowl-games'), b); bowlOpts.games = parseInt(b.dataset.games, 10) || 1; updateBowlHomeUI(); }));
+  document.querySelectorAll('#bowl-carousel .tile').forEach((b) => b.addEventListener('click', (e) => {
+    if (e.target.closest('.tchip')) return;
+    app.audio.play('ui_select');
+    const bm = b.dataset.bmode;
+    if (bm === 'spare') { bowlOpts.mode = 'spare'; bowlOpts.format = 'solo'; }
+    else if (bm === 'team') { bowlOpts.mode = 'classic'; bowlOpts.format = 'team'; }
+    else { bowlOpts.mode = 'classic'; bowlOpts.format = 'solo'; }
+    updateBowlHomeUI();
+    try { b.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); } catch (_) {}
+  }));
+  document.querySelectorAll('#bowl-tile-games .tchip').forEach((c) => c.addEventListener('click', (e) => {
+    e.stopPropagation();
+    app.audio.play('ui_select');
+    bowlOpts.games = parseInt(c.dataset.games, 10) || 1;
+    bowlOpts.mode = 'classic'; if (bowlOpts.format === 'team') bowlOpts.format = 'solo';
+    updateBowlHomeUI();
+  }));
   document.querySelectorAll('#bowl-opponents .seg-btn').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('bowl-opponents'), b); bowlOpts.opp = b.dataset.opp; updateBowlHomeUI(); }));
-  document.querySelectorAll('#bowl-format .seg-btn').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('bowl-format'), b); bowlOpts.format = b.dataset.format; updateBowlHomeUI(); }));
+  document.querySelectorAll('#bowl-guide-seg .seg-btn').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); bowlOpts.hard = b.dataset.guide === 'hard'; updateBowlHomeUI(); }));
+  const ba = $('bowl-home-account'); if (ba) ba.addEventListener('click', () => { const b = $('btn-account'); if (b) b.click(); });
   document.querySelectorAll('#bowl-teams .seg-btn').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('bowl-teams'), b); bowlOpts.teams = parseInt(b.dataset.teams, 10) || 3; updateBowlHomeUI(); }));
   document.querySelectorAll('#bowl-members .seg-btn').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('bowl-members'), b); bowlOpts.members = parseInt(b.dataset.members, 10) || 3; updateBowlHomeUI(); }));
   document.querySelectorAll('#bowl-team-net .seg-btn').forEach((b) => b.addEventListener('click', () => { app.audio.play('ui_select'); selectSeg($('bowl-team-net'), b); bowlOpts.teamNet = b.dataset.net; updateBowlHomeUI(); }));
@@ -1015,6 +1201,15 @@ function wireUI() {
   });
   const endShoot = () => { if (shoot.classList.contains('charging')) { shoot.classList.remove('charging'); pool.endCharge(); } };
   shoot.addEventListener('pointerup', endShoot); shoot.addEventListener('pointercancel', endShoot);
+  // v1.4 fine aim micro-buttons (◀ ▶) — one small step per press
+  const fineAim = (dir) => {
+    if (!pool || pool.state !== 'aim' || pool.rules.isAI() || pool.ballInHand || !pool.myTurn() || pool._camLock) return;
+    pool.aim += dir * 0.0045; pool.aimDirty = true; app.audio.play('ui_select', { volume: 0.25 });
+  };
+  const al = $('pool-aim-left'), ar = $('pool-aim-right');
+  if (al) al.addEventListener('click', (e) => { e.stopPropagation(); fineAim(-1); });
+  if (ar) ar.addEventListener('click', (e) => { e.stopPropagation(); fineAim(1); });
+  attachBowlControls();
 
   // bowling HUD
   $('bowl-back').addEventListener('click', () => { app.audio.play('ui_back'); onGameBack(); });
@@ -1042,8 +1237,20 @@ function wireUI() {
   });
 
   app.onFrame = (dt) => {
-    if (screen === 'bowlGame') updateGauge(dt);
     if (screen === 'poolGame' && net.code) aimSyncTick();
+  };
+  app.onPoolFx = (e) => {
+    if (!e) return;
+    if (e.type === 'pocket') {
+      const txt = e.id === 8 ? '8번 포켓!' : (e.kind === 'side' ? '사이드 포켓!' : '포켓!');
+      fxPop('pool-fx', txt, e.id === 8 ? 'ivory' : '');
+    }
+  };
+  app.onBowlFx = (kind) => {
+    const heading = kind === 'turkey' ? '터키!' : kind === 'double' ? '더블!' : kind === 'spare' ? '스페어!' : '스트라이크!';
+    fxPop('bowl-fx', heading, 'ivory');
+    const coins = kind === 'spare' ? 3 : 5;
+    fxCoin('bowl-fx', coins);
   };
   const un = () => { app.audio.unlock(); app.audio.resume(); };
   window.addEventListener('pointerdown', un, { passive: true });
@@ -1071,6 +1278,28 @@ function aimSyncTick() {
   if (key === net.lastAimKey) return;
   net.lastAimKey = key;
   Net.putAim(net.code, net.pid, d).catch(() => {});
+}
+
+/* ---------------- v1.4 FX popups ---------------- */
+function fxPop(containerId, text, cls) {
+  const c = $(containerId); if (!c) return;
+  const el = document.createElement('div'); el.className = 'fx-pop' + (cls ? ' ' + cls : ''); el.textContent = text;
+  c.appendChild(el); setTimeout(() => { try { el.remove(); } catch (_) {} }, 1250);
+}
+function fxCoin(containerId, coins) {
+  const c = $(containerId); if (!c) return;
+  const el = document.createElement('div'); el.className = 'fx-coin';
+  el.innerHTML = `<svg class="ic"><use href="#i-coin"/></svg><span>+${coins} 코인</span>`;
+  c.appendChild(el); setTimeout(() => { try { el.remove(); } catch (_) {} }, 2100);
+}
+/** Mirror the hub's coin chip + account label into the two sub-home bars. */
+function syncSubBars() {
+  const coin = ($('coin-val') && $('coin-val').textContent) || '0';
+  const lbl = ($('btn-account-label') && $('btn-account-label').textContent) || '로그인';
+  const signed = !!($('btn-account') && $('btn-account').classList.contains('signed'));
+  for (const id of ['pool-coin-val', 'bowl-coin-val']) { const el = $(id); if (el) el.textContent = coin; }
+  for (const id of ['pool-account-label', 'bowl-account-label']) { const el = $(id); if (el) el.textContent = signed ? lbl : '계정'; }
+  for (const id of ['pool-home-account', 'bowl-home-account']) { const el = $(id); if (el) el.classList.toggle('signed', signed); }
 }
 
 function toggleMute() {

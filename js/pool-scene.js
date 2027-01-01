@@ -140,6 +140,7 @@ export class PoolGame {
     this.shotCam = null;          // { phase:'recoil'|'track'|'hold'|'return', t, ... }
     this._camLock = false;
     this.baseFov = 44;
+    this.shake = 0; this.slowmoT = 0;   // v1.4: break camera shake + 8-ball slow-mo
   }
 
   isOnline() { return !!this.multi; }
@@ -151,7 +152,8 @@ export class PoolGame {
     this.scene.environment = this.app.envMap;
     this.scene.background = this.app.envMap;
     this.scene.backgroundBlurriness = 0.0;
-    this.scene.environmentIntensity = 0.72;
+    this.scene.environmentIntensity = 0.55;
+    this.scene.backgroundIntensity = 0.45;   // v1.4: dimmer hall so the warm pool-table light carries the scene
     // ---- load GLBs in parallel
     const loader = new GLTFLoader();
     const load = (u) => new Promise((res, rej) => loader.load(u, res, undefined, rej));
@@ -165,7 +167,14 @@ export class PoolGame {
     this.pocketTableGroup.traverse((o) => {
       if (o.isMesh) {
         o.castShadow = true; o.receiveShadow = true;
-        if (o.material) { o.material.envMapIntensity = 0.9; if (o.material.map) { o.material.alphaTest = 0.5; o.material.transparent = false; o.material.needsUpdate = true; } }
+        if (o.material) {
+          const m = o.material;
+          // v1.4 UE5 look: semi-gloss lacquered frame (the cloth gets its own felt overlay in _buildPoolUE5)
+          m.envMapIntensity = 0.85; m.roughness = 0.5; m.metalness = 0.0;
+          if ('clearcoat' in m) { m.clearcoat = 0.42; m.clearcoatRoughness = 0.22; }
+          m.needsUpdate = true;
+          if (m.map) { m.alphaTest = 0.5; m.transparent = false; m.needsUpdate = true; }
+        }
       }
     });
     this.scene.add(this.pocketTableGroup);
@@ -176,20 +185,24 @@ export class PoolGame {
     this.lampBaseScale = this.lamp.scale.clone();
     this.lamp.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; } });
     this.scene.add(this.lamp);
-    // ---- lights
-    const warm = 0xffe6c0;
+    // ---- lights (v1.4 UE5: warm hero spots over the table + cool back rim for contrast)
+    const warm = 0xffe2b4;
     this.spotLights = [];
     for (const z of [-0.62, 0, 0.62]) {
-      const sp = new THREE.SpotLight(warm, 15, 4.4, 0.86, 0.6, 1.5);
+      const sp = new THREE.SpotLight(warm, 15, 4.6, 0.9, 0.6, 1.6);
       sp.position.set(0.0, FELT_Y + 1.06, z);
       sp.target.position.set(0, FELT_Y, z);
       sp.castShadow = z === 0;
-      if (z === 0) { sp.shadow.mapSize.set(1024, 1024); sp.shadow.bias = -0.0008; sp.shadow.camera.near = 0.2; sp.shadow.camera.far = 3.5; }
+      if (z === 0) { sp.shadow.mapSize.set(1024, 1024); sp.shadow.bias = -0.0008; sp.shadow.camera.near = 0.2; sp.shadow.camera.far = 3.5; sp.shadow.radius = 3; }
       this.scene.add(sp); this.scene.add(sp.target);
       this.spotLights.push(sp);
     }
-    const hemi = new THREE.HemisphereLight(0xfff2dd, 0x2a2018, 0.42);
+    const hemi = new THREE.HemisphereLight(0xfff2dd, 0x221a14, 0.22);
     this.scene.add(hemi);
+    this.rimLight = new THREE.SpotLight(0x9cc4ff, 10, 6, 0.8, 0.7, 1.8);
+    this.rimLight.position.set(-1.6, FELT_Y + 1.5, -1.9); this.rimLight.target.position.set(0, FELT_Y, 0.1);
+    this.scene.add(this.rimLight, this.rimLight.target);
+    this.fillLight = new THREE.PointLight(0xffd9b0, 5.0, 5, 1.8); this.fillLight.position.set(1.1, FELT_Y + 0.9, 1.6); this.scene.add(this.fillLight);
     // ---- ball templates from billiard_balls.glb (named 1..15)
     this.templates = {};
     ballsGltf.scene.updateMatrixWorld(true);
@@ -205,9 +218,13 @@ export class PoolGame {
       g.translate(-c.x, -c.y, -c.z);
       const radius = Math.max(size.x, size.y, size.z) / 2;
       g.computeBoundingSphere();
-      const mat = o.material.clone();
-      mat.envMapIntensity = 1.0; mat.roughness = 0.22; mat.metalness = 0.0;
-      if ('clearcoat' in mat) { mat.clearcoat = 1.0; mat.clearcoatRoughness = 0.06; }
+      // v1.4: glass-like phenolic resin — MeshPhysicalMaterial (roughness 0.04 · clearcoat 1 · clearcoatRoughness 0.02 · env 1.2)
+      const src = o.material;
+      const mat = new THREE.MeshPhysicalMaterial({
+        map: src.map || null, color: src.color ? src.color.clone() : new THREE.Color(0xffffff),
+        roughness: 0.04, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.02, envMapIntensity: 1.2,
+        specularIntensity: 1.0,
+      });
       this.templates[id] = { geometry: g, material: mat, radius };
     });
     // ---- procedural balls (cue ball + carom balls)
@@ -236,6 +253,8 @@ export class PoolGame {
     this._buildGuides();
     this.scene.add(this.guideGroup);
     this.scene.add(this.remoteLine, this.remoteDot);
+    // ---- v1.4 UE5 realism: felt cloth overlay + bump + cushion AO + pocket metal rings + ball contact AO + FX
+    this._buildPoolUE5();
     // ---- ball sprite pool
     this.ballRoot = new THREE.Group(); this.scene.add(this.ballRoot);
     this.ready = true;
@@ -248,12 +267,13 @@ export class PoolGame {
     const W = 2 * T.hx, L = 2 * T.hz;
     const feltMap = tex.felt.clone(); feltMap.needsUpdate = true; feltMap.wrapS = feltMap.wrapT = THREE.RepeatWrapping; feltMap.repeat.set(5, 10);
     const feltN = tex.feltN.clone(); feltN.needsUpdate = true; feltN.wrapS = feltN.wrapT = THREE.RepeatWrapping; feltN.repeat.set(5, 10);
-    const feltMat = new THREE.MeshStandardMaterial({ map: feltMap, normalMap: feltN, color: 0x2f6ea8, roughness: 0.92, metalness: 0.0, normalScale: new THREE.Vector2(0.5, 0.5) });
-    const cushionMat = new THREE.MeshStandardMaterial({ map: feltMap, normalMap: feltN, color: 0x2a6396, roughness: 0.9 });
+    const feltBump = this._feltBumpTex ? this._feltBumpTex(5, 10) : null;
+    const feltMat = new THREE.MeshStandardMaterial({ map: feltMap, normalMap: feltN, bumpMap: feltBump, bumpScale: 0.015, color: 0x2a6a9e, roughness: 0.9, metalness: 0.0, normalScale: new THREE.Vector2(0.5, 0.5) });
+    const cushionMat = new THREE.MeshStandardMaterial({ map: feltMap, normalMap: feltN, color: 0x225d8c, roughness: 0.9, metalness: 0.0 });
     const woodMap = tex.wood.clone(); woodMap.needsUpdate = true; woodMap.wrapS = woodMap.wrapT = THREE.RepeatWrapping; woodMap.repeat.set(2, 2);
     const woodN = tex.woodN.clone(); woodN.needsUpdate = true; woodN.wrapS = woodN.wrapT = THREE.RepeatWrapping; woodN.repeat.set(2, 2);
-    const woodMat = new THREE.MeshStandardMaterial({ map: woodMap, normalMap: woodN, color: 0x7a4a26, roughness: 0.42, metalness: 0.05 });
-    const darkWood = new THREE.MeshStandardMaterial({ map: woodMap, normalMap: woodN, color: 0x4a2a14, roughness: 0.5 });
+    const woodMat = new THREE.MeshPhysicalMaterial({ map: woodMap, normalMap: woodN, color: 0x7a4a26, roughness: 0.35, metalness: 0.05, clearcoat: 0.4, clearcoatRoughness: 0.2, envMapIntensity: 0.9 });
+    const darkWood = new THREE.MeshPhysicalMaterial({ map: woodMap, normalMap: woodN, color: 0x4a2a14, roughness: 0.4, clearcoat: 0.25, clearcoatRoughness: 0.25 });
     const add = (geo, mat, x, y, z, cast = true) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = cast; m.receiveShadow = true; g.add(m); return m; };
     // bed
     add(new THREE.BoxGeometry(W + 0.1, 0.04, L + 0.1), feltMat, 0, -0.02, 0, false);
@@ -378,26 +398,43 @@ export class PoolGame {
       const mat = new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthTest: false });
       const l = new THREE.Line(geo, mat); l.frustumCulled = false; l.renderOrder = 5; return l;
     };
-    // v1.2: bold, high-contrast ribbons (WebGL ignores linewidth, so the guide lines are flat meshes)
+    // v1.2: clean aim guides — v1.4: thin, translucent DASHED ribbons (brass / ivory) instead of thick white bars
+    const dashTex = (() => {
+      const c = document.createElement('canvas'); c.width = 32; c.height = 4; const x = c.getContext('2d');
+      x.fillStyle = '#000'; x.fillRect(0, 0, 32, 4); x.fillStyle = '#fff'; x.fillRect(0, 0, 19, 4);
+      const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
+    })();
+    this._dashTex = dashTex;
     const mkRibbon = (color, opacity, order) => {
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthTest: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+      const a = dashTex.clone(); a.needsUpdate = true;
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthTest: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, alphaMap: a }));
       m.renderOrder = order; m.frustumCulled = false; m.rotation.x = -Math.PI / 2; m.visible = false; return m;
     };
-    this.guideCue = mkRibbon(0xffffff, 0.95, 6);        // cue ball path — bright white
-    this.guideObj = mkRibbon(0xffc24a, 0.98, 6);        // object ball path — brass
-    this.guideCueAfter = mkRibbon(0x8fdcff, 0.85, 5);   // cue ball after contact
-    this.guideGlow = mkRibbon(0xffffff, 0.22, 5);       // soft under-glow of the cue path
+    this.guideCue = mkRibbon(0xfff6e2, 0.82, 6);        // cue ball path — thin dashed ivory
+    // v1.4: object-ball path is solid-thin and FADES OUT toward its clipped end (alpha gradient)
+    const fade = (() => {
+      const c = document.createElement('canvas'); c.width = 64; c.height = 4; const x = c.getContext('2d');
+      const g = x.createLinearGradient(0, 0, 64, 0); g.addColorStop(0, '#ffffff'); g.addColorStop(0.55, '#bbbbbb'); g.addColorStop(1, '#000000');
+      x.fillStyle = g; x.fillRect(0, 0, 64, 4);
+      const t = new THREE.CanvasTexture(c); t.wrapS = THREE.ClampToEdgeWrapping; return t;
+    })();
+    this.guideObj = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0xe7bd7d, transparent: true, opacity: 0.92, depthTest: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, alphaMap: fade }));
+    this.guideObj.renderOrder = 6; this.guideObj.frustumCulled = false; this.guideObj.rotation.x = -Math.PI / 2; this.guideObj.visible = false;
+    this.guideCueAfter = mkRibbon(0x9fd8ff, 0.55, 5);   // cue ball after contact
+    this.guideGlow = mkRibbon(0xffe7c0, 0.10, 5);       // soft under-glow of the cue path
     // opponent's live aim line while it is their turn (online rooms)
     this.remoteLine = mkLine(0xd4a259, 0.95);
     this.remoteLine.visible = false;
     this.remoteDot = new THREE.Mesh(new THREE.SphereGeometry(0.014, 14, 10), new THREE.MeshBasicMaterial({ color: 0xd4a259, transparent: true, opacity: 0.95, depthTest: false }));
     this.remoteDot.renderOrder = 6; this.remoteDot.visible = false;
-    // ghost ball: a crisp white ring + faint disc, so the contact point reads at a glance
+    // ghost ball: a clean slim white ring + faint disc + translucent 3D ghost sphere (v1.4)
     this.ghost = new THREE.Group();
-    const gr = new THREE.Mesh(new THREE.RingGeometry(0.86, 1.0, 44), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+    const gr = new THREE.Mesh(new THREE.RingGeometry(0.93, 1.0, 48), new THREE.MeshBasicMaterial({ color: 0xfff8ea, transparent: true, opacity: 0.92, depthTest: false, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
     gr.rotation.x = -Math.PI / 2; gr.renderOrder = 7; this.ghost.add(gr);
-    const gd = new THREE.Mesh(new THREE.CircleGeometry(0.86, 44), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.20, depthTest: false, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+    const gd = new THREE.Mesh(new THREE.CircleGeometry(0.93, 48), new THREE.MeshBasicMaterial({ color: 0xfff4dc, transparent: true, opacity: 0.10, depthTest: false, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
     gd.rotation.x = -Math.PI / 2; gd.renderOrder = 6; this.ghost.add(gd);
+    const gs = new THREE.Mesh(new THREE.SphereGeometry(0.97, 28, 18), new THREE.MeshPhysicalMaterial({ color: 0xfff6e2, transparent: true, opacity: 0.22, roughness: 0.15, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.05, depthWrite: false, envMapIntensity: 1.0 }));
+    gs.position.y = 1.0; gs.renderOrder = 7; this.ghost.add(gs);
     this.aimDot = new THREE.Mesh(new THREE.SphereGeometry(0.014, 12, 8), new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false, toneMapped: false }));
     this.aimDot.renderOrder = 8;
     this.guideGroup.add(this.guideGlow, this.guideCue, this.guideObj, this.guideCueAfter, this.ghost, this.aimDot);
@@ -405,6 +442,148 @@ export class PoolGame {
     this.callRing = new THREE.Mesh(new THREE.TorusGeometry(0.075, 0.005, 10, 40), new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.95, depthTest: false }));
     this.callRing.rotation.x = -Math.PI / 2; this.callRing.renderOrder = 7; this.callRing.visible = false;
     this.scene.add(this.callRing);
+  }
+
+  /* =====================================================================================
+     v1.4 — UE5-style pool realism: felt bump · cushion AO · pocket metal · ball contact AO · FX bursts
+     ===================================================================================== */
+  _feltBumpTex(rx = 1, ry = 1) {
+    if (!this._feltBumpCache) {
+      const c = document.createElement('canvas'); c.width = c.height = 256; const x = c.getContext('2d');
+      const img = x.createImageData(256, 256);
+      let seed = 1337;
+      const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+      for (let i = 0; i < 256 * 256; i++) {
+        // fine woven felt fibre noise: horizontal micro-fibres + speckle
+        const px = i % 256, py = (i / 256) | 0;
+        const v = 118 + (rnd() - 0.5) * 64 + Math.sin(py * 1.9 + px * 0.07) * 14 + Math.sin(px * 0.5) * 6;
+        const g = Math.max(0, Math.min(255, v | 0));
+        img.data[i * 4] = g; img.data[i * 4 + 1] = g; img.data[i * 4 + 2] = g; img.data[i * 4 + 3] = 255;
+      }
+      x.putImageData(img, 0, 0);
+      this._feltBumpCache = new THREE.CanvasTexture(c);
+      this._feltBumpCache.wrapS = this._feltBumpCache.wrapT = THREE.RepeatWrapping;
+    }
+    const t = this._feltBumpCache.clone(); t.needsUpdate = true; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry);
+    return t;
+  }
+
+  _buildPoolUE5() {
+    const tex = this.app.textures;
+    const T = POCKET_TABLE;
+    const g = new THREE.Group();
+    this.pocketOverlay = g; this.scene.add(g);
+    // 1) deep tournament-green cloth with fine woven-fibre bumpMap (roughness 0.9 · metalness 0)
+    const feltMap = tex.felt.clone(); feltMap.needsUpdate = true; feltMap.wrapS = feltMap.wrapT = THREE.RepeatWrapping; feltMap.repeat.set(2.2, 4.2);
+    const feltBump = this._feltBumpTex(5.5, 10.5);
+    const clothMat = new THREE.MeshStandardMaterial({ map: feltMap, bumpMap: feltBump, bumpScale: 0.026, color: 0x0d5a32, roughness: 0.9, metalness: 0.0, envMapIntensity: 0.18 });
+    this.poolClothMat = clothMat;
+    const cloth = new THREE.Mesh(new THREE.PlaneGeometry(T.hx * 2, T.hz * 2), clothMat);
+    cloth.rotation.x = -Math.PI / 2; cloth.position.set(0, FELT_Y + 0.0012, 0); cloth.receiveShadow = true; cloth.renderOrder = 1;
+    g.add(cloth);
+    // 2) soft dark AO strips hugging the cushion noses (4 sides) + dark pocket jaws
+    const aoStripTex = makeCanvasTex(32, 8, (x, w, h) => {
+      const gr = x.createLinearGradient(0, 0, w, 0);
+      gr.addColorStop(0, 'rgba(0,0,0,0.62)'); gr.addColorStop(0.55, 'rgba(0,0,0,0.22)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+      x.fillStyle = gr; x.fillRect(0, 0, w, h);
+    });
+    aoStripTex.wrapS = aoStripTex.wrapT = THREE.ClampToEdgeWrapping;
+    const aoMat = () => new THREE.MeshBasicMaterial({ map: aoStripTex, transparent: true, depthWrite: false, toneMapped: false, opacity: 0.9 });
+    const stripW = 0.085;
+    // build the 4 AO strips with correct UV orientation (dark edge facing the cushion)
+    const mkEdge = (len, px, pz, alongX, flip) => {
+      const geo = new THREE.PlaneGeometry(alongX ? len : stripW, alongX ? stripW : len);
+      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: aoStripTex.clone(), transparent: true, depthWrite: false, toneMapped: false, opacity: 0.9 }));
+      m.material.map.needsUpdate = true;
+      m.rotation.x = -Math.PI / 2;
+      if (alongX) { m.rotation.z = 0; if (flip) m.scale.y = -1; if (!flip) m.rotation.z = Math.PI; }
+      else { m.rotation.z = Math.PI / 2; if (flip) m.scale.y = -1; }
+      m.position.set(px, FELT_Y + 0.0022, pz); m.renderOrder = 2; g.add(m);
+    };
+    mkEdge(T.hz * 2, -T.hx + stripW / 2, 0, false, false);
+    mkEdge(T.hz * 2, T.hx - stripW / 2, 0, false, true);
+    mkEdge(T.hx * 2, 0, -T.hz + stripW / 2, true, false);
+    mkEdge(T.hx * 2, 0, T.hz - stripW / 2, true, true);
+    // pocket-jaw AO discs (soft dark halos around each pocket mouth)
+    const aoCircle = makeCanvasTex(96, 96, (x, w, h) => {
+      const gr = x.createRadialGradient(w / 2, h / 2, w * 0.22, w / 2, h / 2, w * 0.5);
+      gr.addColorStop(0, 'rgba(0,0,0,0.78)'); gr.addColorStop(0.62, 'rgba(0,0,0,0.34)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+      x.fillStyle = gr; x.fillRect(0, 0, w, h);
+    });
+    this.feltAoTex = aoCircle;
+    // 3) pockets: deep dark throat + soft leather rim + slim brass/metallic inner trim (metalness 0.8 · roughness 0.25)
+    const metalMat = new THREE.MeshStandardMaterial({ color: 0xc9a35a, roughness: 0.25, metalness: 0.8, envMapIntensity: 1.3 });
+    this.pocketMetalMat = metalMat;
+    const leatherMat = new THREE.MeshStandardMaterial({ color: 0x2a1a12, roughness: 0.62, metalness: 0.02, envMapIntensity: 0.4 });
+    this.pocketLeatherMat = leatherMat;
+    const throatMat = new THREE.MeshBasicMaterial({ color: 0x020303, toneMapped: false });
+    for (const pk of T.pockets) {
+      const ao = new THREE.Mesh(new THREE.PlaneGeometry(pk.R * 2.5, pk.R * 2.5), new THREE.MeshBasicMaterial({ map: aoCircle, transparent: true, depthWrite: false, toneMapped: false, opacity: 0.85 }));
+      ao.rotation.x = -Math.PI / 2; ao.position.set(pk.x * 0.9, FELT_Y + 0.0025, pk.z * 0.9); ao.renderOrder = 2; g.add(ao);
+      // deep dark mouth
+      const throat = new THREE.Mesh(new THREE.CircleGeometry(pk.R * 0.86, 28), throatMat);
+      throat.rotation.x = -Math.PI / 2; throat.position.set(pk.x * 0.965, FELT_Y + 0.002, pk.z * 0.965); throat.renderOrder = 2; g.add(throat);
+      // leather rim
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(pk.R * 0.95, Math.min(0.014, pk.R * 0.16), 12, 36), leatherMat);
+      rim.rotation.x = Math.PI / 2; rim.position.set(pk.x * 0.96, FELT_Y + 0.03, pk.z * 0.96); g.add(rim);
+      // slim brass inner trim
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(pk.R * 0.86, 0.0065, 10, 34), metalMat);
+      ring.rotation.x = Math.PI / 2; ring.position.set(pk.x * 0.965, FELT_Y + 0.04, pk.z * 0.965); g.add(ring);
+    }
+    // 4) ball contact AO decals (one per ball, created/removed with the ball meshes)
+    const aoGrad = makeCanvasTex(64, 64, (x, w, h) => {
+      const gr = x.createRadialGradient(w / 2, h / 2, 2, w / 2, h / 2, w / 2);
+      gr.addColorStop(0, 'rgba(0,0,0,0.88)'); gr.addColorStop(0.5, 'rgba(0,0,0,0.5)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+      x.fillStyle = gr; x.fillRect(0, 0, w, h);
+    });
+    this.ballAoTex = aoGrad;
+    this.ballAO = {};
+    // 5) spark sprite for break / pocket burst FX
+    try { this.sparkTex = new THREE.TextureLoader().load('assets/fx/spark_04.png'); } catch (_) { this.sparkTex = null; }
+    this.bursts = [];
+  }
+
+  _ballAOPlane(id) {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(this.r * 3.3, this.r * 3.3), new THREE.MeshBasicMaterial({ map: this.ballAoTex, transparent: true, depthWrite: false, toneMapped: false, opacity: 0.82 }));
+    m.rotation.x = -Math.PI / 2; m.position.y = FELT_Y + 0.0018; m.renderOrder = 3; m.visible = false;
+    this.scene.add(m); this.ballAO[id] = m; return m;
+  }
+
+  /** Soft 3D spark / glow burst on the felt or at a pocket mouth. */
+  _burst(x, z, color = 0xffd27a, n = 26, power = 1) {
+    try {
+      const posArr = new Float32Array(n * 3), vel = [];
+      for (let i = 0; i < n; i++) {
+        posArr[i * 3] = x; posArr[i * 3 + 1] = FELT_Y + 0.03; posArr[i * 3 + 2] = z;
+        const a = Math.random() * Math.PI * 2, sp = (0.25 + Math.random() * 0.75) * power;
+        vel.push({ x: Math.cos(a) * sp, y: 0.35 + Math.random() * 0.85 * power, z: Math.sin(a) * sp });
+      }
+      const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+      const mat = new THREE.PointsMaterial({ color, map: this.sparkTex || null, size: 0.055 * (0.8 + power * 0.35), transparent: true, opacity: 0.95, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true, toneMapped: false });
+      const pts = new THREE.Points(geo, mat); pts.frustumCulled = false; pts.renderOrder = 9;
+      this.scene.add(pts);
+      this.bursts.push({ pts, vel, t: 0, life: 0.62 });
+    } catch (_) {}
+  }
+
+  _updateFx(dt) {
+    for (let i = this.bursts.length - 1; i >= 0; i--) {
+      const b = this.bursts[i]; b.t += dt;
+      const k = b.t / b.life;
+      const arr = b.pts.geometry.attributes.position.array;
+      for (let j = 0; j < b.vel.length; j++) {
+        const v = b.vel[j];
+        arr[j * 3] += v.x * dt; arr[j * 3 + 1] += v.y * dt; arr[j * 3 + 2] += v.z * dt;
+        v.y -= 3.2 * dt; v.x *= (1 - 1.5 * dt); v.z *= (1 - 1.5 * dt);
+      }
+      b.pts.geometry.attributes.position.needsUpdate = true;
+      b.pts.material.opacity = Math.max(0, 0.95 * (1 - k));
+      if (b.t >= b.life) {
+        this.scene.remove(b.pts);
+        try { b.pts.geometry.dispose(); b.pts.material.dispose(); } catch (_) {}
+        this.bursts.splice(i, 1);
+      }
+    }
   }
 
   /* -------------------- game lifecycle -------------------- */
@@ -420,6 +599,7 @@ export class PoolGame {
     this.remoteAim = null; this.shotSeq = 0; this.placePos = null;
     this.remoteLine.visible = false; this.remoteDot.visible = false;
     this.pocketTableGroup.visible = this.kind === 'pocket';
+    if (this.pocketOverlay) this.pocketOverlay.visible = this.kind === 'pocket';
     this._updateLampVisibility();
     this.caromGroup.visible = this.kind === 'carom';
     // ball meshes
@@ -443,6 +623,7 @@ export class PoolGame {
     this.hard = !!opts.hard;
     this.state = 'aim';
     this.shotCam = null; this._camLock = false;
+    this.shake = 0; this.slowmoT = 0;
     this.audioAmbience && this.audioAmbience();
     this._resetCameraBehindCue(true);
     this._syncHud();
@@ -462,6 +643,7 @@ export class PoolGame {
     this.multi = null; this.remoteAim = null;
     this.pocketTableGroup.visible = true;
     this.caromGroup.visible = false;
+    if (this.pocketOverlay) this.pocketOverlay.visible = true;
     this.cameraMode = 'low';
     this._updateLampVisibility();
     this._clearBallMeshes();
@@ -492,6 +674,7 @@ export class PoolGame {
   _clearBallMeshes() {
     for (const bm of this.balls) if (bm.mesh) this.ballRoot.remove(bm.mesh);
     for (const s of this.sinking) if (s.mesh) this.ballRoot.remove(s.mesh);
+    if (this.ballAO) { for (const id in this.ballAO) { const m = this.ballAO[id]; if (m) { this.scene.remove(m); try { m.geometry.dispose(); m.material.dispose(); } catch (_) {} } } this.ballAO = {}; }
     this.balls = []; this.sinking = [];
   }
 
@@ -500,7 +683,7 @@ export class PoolGame {
     let mesh;
     if (id === 0) {
       const geo = new THREE.SphereGeometry(R_POOL, 48, 32);
-      const mat = new THREE.MeshPhysicalMaterial({ map: this.cueBallTex, roughness: 0.14, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.05 });
+      const mat = new THREE.MeshPhysicalMaterial({ map: this.cueBallTex, roughness: 0.04, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.02, envMapIntensity: 1.2 });
       mesh = new THREE.Mesh(geo, mat);
     } else {
       const tpl = this.templates[id];
@@ -516,7 +699,7 @@ export class PoolGame {
     if (this.kind === 'carom') {
       const geo = new THREE.SphereGeometry(R_CAROM, 48, 32);
       const texKey = b.id === 0 ? 'white' : b.id === 1 ? 'yellow' : 'red';
-      const mat = new THREE.MeshPhysicalMaterial({ map: this.plainTex[texKey], roughness: 0.12, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.04 });
+      const mat = new THREE.MeshPhysicalMaterial({ map: this.plainTex[texKey], roughness: 0.04, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.02, envMapIntensity: 1.2 });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.castShadow = true; mesh.receiveShadow = true;
       return mesh;
@@ -530,6 +713,8 @@ export class PoolGame {
     // random initial orientation so numbers are not all aligned
     if (b.id !== 0) mesh.quaternion.setFromEuler(new THREE.Euler(Math.random() * TAU, Math.random() * TAU, Math.random() * TAU));
     this.ballRoot.add(mesh);
+    const ao = this._ballAOPlane(b.id);
+    ao.position.set(b.x, FELT_Y + 0.0018, b.z); ao.visible = b.active;
     this.balls.push({ id: b.id, mesh, sunk: false });
   }
 
@@ -583,10 +768,25 @@ export class PoolGame {
         firstBallHit = true;
         objInfo = { id: otherId, x: h.x, z: h.z, ghostX: c.x, ghostZ: c.z };
         afterHitPt = [c.x, c.z];
-        // object ball prediction: simulate its path only
+        // object ball prediction: clipped ray — stops at the first cushion OR the first other ball it would hit
         const o = sim.getBall(otherId);
         const odx = o.vx, odz = o.vz; const ol = Math.hypot(odx, odz) || 1;
-        objLine = { x0: o.x, z0: o.z, dx: odx / ol, dz: odz / ol };
+        const dxn = odx / ol, dzn = odz / ol;
+        const bx = this.table.hx - this.r - 0.004, bz = this.table.hz - this.r - 0.004;
+        let Lmax = 0.50;
+        if (dxn > 1e-6) Lmax = Math.min(Lmax, (bx - o.x) / dxn); else if (dxn < -1e-6) Lmax = Math.min(Lmax, (-bx - o.x) / dxn);
+        if (dzn > 1e-6) Lmax = Math.min(Lmax, (bz - o.z) / dzn); else if (dzn < -1e-6) Lmax = Math.min(Lmax, (-bz - o.z) / dzn);
+        // stop at any other active ball on the ray (excluding the cue and the object ball)
+        for (const ob of sim.balls) {
+          if (!ob.active || ob.id === otherId) continue;
+          const rx = ob.x - o.x, rz = ob.z - o.z;
+          const tp = rx * dxn + rz * dzn;
+          if (tp <= 0 || tp > Lmax) continue;
+          const perp2 = rx * rx + rz * rz - tp * tp;
+          const rr = this.r * 2;
+          if (perp2 < rr * rr) { const th = tp - Math.sqrt(rr * rr - perp2); if (th > 0 && th < Lmax) Lmax = th; }
+        }
+        objLine = { x0: o.x, z0: o.z, dx: dxn, dz: dzn, len: Math.max(0.04, Lmax) };
         // continue sim for cue deflect / object path limited
       } else if (ev.cushions.length && stages === 0) {
         event = true; stages = 1;
@@ -604,6 +804,28 @@ export class PoolGame {
       // re-run: use pts as straight part + append current cue pos segment
       const c = sim.getBall(cueId);
       pts.push([c.x, c.z]);
+    }
+    // v1.4: clip BOTH predicted lines to the table — they must never poke through a cushion
+    const bx = this.table.hx - this.r - 0.002, bz = this.table.hz - this.r - 0.002;
+    const clipRect = (p) => [Math.max(-bx, Math.min(bx, p[0])), Math.max(-bz, Math.min(bz, p[1]))];
+    if (pts.length >= 2) {
+      const a = pts[0]; let b = pts[pts.length - 1];
+      // clip segment a→b against the inner rectangle (start is the cue ball, always inside)
+      const ex = b[0] - a[0], ez = b[1] - a[1];
+      let tmax = 1;
+      if (ex > 1e-9) tmax = Math.min(tmax, (bx - a[0]) / ex); else if (ex < -1e-9) tmax = Math.min(tmax, (-bx - a[0]) / ex);
+      if (ez > 1e-9) tmax = Math.min(tmax, (bz - a[1]) / ez); else if (ez < -1e-9) tmax = Math.min(tmax, (-bz - a[1]) / ez);
+      tmax = Math.max(0, Math.min(1, tmax));
+      pts.length = 0; pts.push(a, [a[0] + ex * tmax, a[1] + ez * tmax]);
+    }
+    if (cueAfter.length > 2) {
+      // keep only the part before the first cushion bounce (straight, inside the table)
+      let cut = cueAfter.length;
+      for (let i = 1; i < cueAfter.length; i++) {
+        if (Math.abs(cueAfter[i][0]) > bx || Math.abs(cueAfter[i][1]) > bz) { cut = i; break; }
+      }
+      cueAfter.length = Math.min(cueAfter.length, cut);
+      if (cueAfter.length > 2) cueAfter.splice(2, cueAfter.length - 2, clipRect(cueAfter[cueAfter.length - 1]));
     }
     this.guide = { pts, cueAfter, objInfo, objLine, cushionInfo };
   }
@@ -623,13 +845,16 @@ export class PoolGame {
       mesh.position.set((a[0] + b[0]) / 2, mesh === this.guideGlow ? y - 0.001 : y, (a[1] + b[1]) / 2);
       mesh.rotation.z = -Math.atan2(dz, dx);
       mesh.scale.set(len, width, 1);
+      // v1.4: dashed pattern follows the real length (≈ 4.6 cm dash + 3.2 cm gap)
+      const am = mesh.material.alphaMap;
+      if (am) am.repeat.x = Math.max(1, Math.round(len / 0.078));
     };
-    ribbon(this.guideGlow, g.pts, 0.062);
-    ribbon(this.guideCue, g.pts, 0.020);
-    ribbon(this.guideCueAfter, g.cueAfter, 0.014);
+    ribbon(this.guideGlow, g.pts, 0.050);
+    ribbon(this.guideCue, g.pts, 0.0075);
+    ribbon(this.guideCueAfter, g.cueAfter, 0.0055);
     if (g.objLine) {
-      const L = 0.95;
-      ribbon(this.guideObj, [[g.objLine.x0, g.objLine.z0], [g.objLine.x0 + g.objLine.dx * L, g.objLine.z0 + g.objLine.dz * L]], 0.020);
+      const L = g.objLine.len || 0.4;
+      ribbon(this.guideObj, [[g.objLine.x0, g.objLine.z0], [g.objLine.x0 + g.objLine.dx * L, g.objLine.z0 + g.objLine.dz * L]], 0.0075);
     } else this.guideObj.visible = false;
     if (g.objInfo) {
       this.ghost.visible = true;
@@ -661,6 +886,7 @@ export class PoolGame {
       target: this.rules.target, camLock: !!this._camLock, hard: !!this.hard,
       foulStreak: this.rules.foulStreak ? this.rules.foulStreak[this.rules.turn] : 0,
       pushOutCalled: this.rules.shotPushOut,
+      balls: this.physics ? this.physics.balls.filter((b) => b.active && b.id !== 0).map((b) => b.id) : [],
     });
   }
 
@@ -693,10 +919,16 @@ export class PoolGame {
     this.cueAnim = { t: 0, power: this.power, fired: false, speed, dx, dz, vert, side: this.spin.side, cueId };
     this.aimDirty = true;
     this._syncHud();
-    // sound: cue tip strike
+    // sound: cue tip strike (v1.4: volume & pitch scale with power — break gets a meatier wood crack)
     const a = this.app.audio;
-    if (this.mode !== 'carom') a.play(this.power > 0.86 ? 'pool_break' : 'pool_cue', { volume: 0.45 + this.power * 0.55, rate: 0.94 + this.power * 0.12 });
-    else a.play('pool_cue', { volume: 0.5 + this.power * 0.5, rate: 0.95 + this.power * 0.1 });
+    // v1.4 layered real one-shots: leather/wood tip tick always, plus the recorded rack crack on a break
+    a.play('pool_tip', { volume: 0.38 + this.power * 0.52, rate: 0.92 + this.power * 0.18, cutoff: 5200 + this.power * 7000 });
+    if (this.mode !== 'carom' && this.power > 0.86) a.play('pool_break', { volume: 0.52 + this.power * 0.42, rate: 0.95 + Math.random() * 0.08, cutoff: 9000 });
+    else if (this.mode === 'carom') a.play('pool_cue', { volume: 0.28 + this.power * 0.3, rate: 0.94 + this.power * 0.1, cutoff: 6500 });
+    // v1.4: break shot camera shake + power crack; 8-ball deciding shot goes into brief slow motion
+    this.shake = clamp(0.003 + this.power * 0.008, 0.003, 0.012);
+    if (this.mode === '8ball' && this.rules.phase === 'onEight') this.slowmoT = 0.9;
+    if (this.power > 0.86 && this.bursts && this.bursts.length < 4) this._burst(cue.x + dx * 0.05, cue.z + dz * 0.05, 0xfff2d8, 20, 1.2);
     if (this.multi) {
       const params = { seq: this.shotSeq, angle: this.aim, power: this.power, side: this.spin.side, vert: this.spin.vert, cueId, place: this.placePos };
       this.placePos = null;
@@ -732,7 +964,7 @@ export class PoolGame {
     this._bound = true;
     el.addEventListener('pointerdown', (e) => {
       el.setPointerCapture && el.setPointerCapture(e.pointerId);
-      const p = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), button: e.button };
+      const p = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), button: e.button, mode: null, power0: this.power };
       this.pointers.set(e.pointerId, p);
       if (this.pointers.size >= 2 || e.button === 2) { this.orbit.dragging = true; this.orbitPrev = { x: e.clientX, y: e.clientY }; }
     });
@@ -747,11 +979,20 @@ export class PoolGame {
         return;
       }
       if (this.state === 'aim' && !this.rules.isAI() && !this.ballInHand && this.myTurn() && !this._camLock) {
-        // drag on canvas = fine aim
-        this.aim += dx * 0.0028;
-        // clamp vertical drag use: small dy also fine tunes? ignore
-        this.aimDirty = true;
+        const tx = e.clientX - p.sx, ty = e.clientY - p.sy;
         p.moved = (p.moved ?? 0) + Math.abs(dx) + Math.abs(dy);
+        // v1.4 drag feel: mostly horizontal = fine aim · pull DOWN = pull the cue back (power up), release to strike
+        if (!p.mode && p.moved > 9) p.mode = Math.abs(ty) > Math.abs(tx) * 1.15 ? 'pull' : 'aim';
+        if (p.mode === 'pull') {
+          this.setPower(clamp(p.power0 + ty * 0.0017, 0.05, 1));
+        } else {
+          // slow, precise aim drag (8 Ball Pool feel): non-linear fine control at slow pointer speeds
+          const nowT = performance.now(); const dtm = Math.max(8, nowT - (p.tPrev || p.t)); p.tPrev = nowT;
+          const speed = Math.abs(dx) / dtm;           // px/ms
+          const gain = speed < 0.25 ? 0.0016 : 0.0026;
+          this.aim += dx * gain;
+          this.aimDirty = true;
+        }
       }
     });
     const up = (e) => {
@@ -760,7 +1001,13 @@ export class PoolGame {
       if (this.pointers.size < 2) this.orbit.dragging = false;
       if (!p) return;
       const dt = performance.now() - p.t;
-      const moved = p.moved ?? Math.hypot(e.clientX - p.sx, e.clientY - p.sy);
+      const tx = e.clientX - p.sx, ty = e.clientY - p.sy;
+      const moved = p.moved ?? Math.hypot(tx, ty);
+      if (p.mode === 'pull' && ty > 24 && moved >= 24 && this.state === 'aim' && !this.rules.isAI() && !this.ballInHand && this.myTurn() && !this._camLock) {
+        this.power = clamp(this.power, 0.08, 1);
+        this.shoot();
+        return;
+      }
       if (moved < 8 && dt < 350) this._handleTap(e.clientX, e.clientY, el);
     };
     el.addEventListener('pointerup', up);
@@ -849,10 +1096,12 @@ export class PoolGame {
         }
       }
     }
-    // physics while rolling
+    // physics while rolling (v1.4: brief slow motion on the 8-ball deciding shot / 8-ball pot)
     if (this.state === 'rolling') {
       const ev = this._ev || (this._ev = { hits: [], cushions: [], pockets: [], ballsHit: [] });
-      this.physics.step(dt, ev);
+      let pdt = dt;
+      if (this.slowmoT > 0) { this.slowmoT -= dt; pdt = dt * 0.34; }
+      this.physics.step(pdt, ev);
       this.rules.ingest(ev);
       this._playPoolSounds(ev);
       if (!this.physics.moving()) this._finishShot();
@@ -866,6 +1115,8 @@ export class PoolGame {
       s.mesh.rotation.x += dt * 4;
       if (s.t > 0.55) { s.mesh.visible = false; this.sinking.splice(i, 1); }
     }
+    // v1.4: spark / glow bursts
+    this._updateFx(dt);
     // sync meshes with physics
     for (const bm of this.balls) {
       const b = this.physics.getBall(bm.id);
@@ -877,12 +1128,15 @@ export class PoolGame {
           const pk = this.table.pockets[b.pocketIndex];
           if (pk) { this.sinking.push({ mesh: m, t: 0, tx: pk.x, tz: pk.z }); }
           else m.visible = false;
+          const ao = this.ballAO && this.ballAO[bm.id]; if (ao) ao.visible = false;
         }
         continue;
       }
       bm.sunk = false;
       m.visible = true;
       m.position.set(b.x, FELT_Y + this.r, b.z);
+      const ao = this.ballAO && this.ballAO[bm.id];
+      if (ao) { ao.visible = this.caromGroup.visible ? false : true; ao.position.set(b.x, FELT_Y + 0.0018, b.z); }
       const w = Math.hypot(b.wx, b.wy, b.wz);
       if (w > 1e-4) {
         const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(b.wx / w, b.wy / w, b.wz / w), w * dt);
@@ -899,6 +1153,14 @@ export class PoolGame {
     this._updateRemoteAim();
     this._updateCueMesh(dt);
     this._updateCamera(dt);
+    // v1.4: break / pocket camera shake
+    if (this.shake > 0.0002) {
+      const s = this.shake;
+      this.camera.position.x += (Math.random() * 2 - 1) * s;
+      this.camera.position.y += (Math.random() * 2 - 1) * s;
+      this.shake *= Math.exp(-9 * dt);
+      if (this.shake < 0.0002) this.shake = 0;
+    }
   }
 
   /** v1.2: highlight the called pocket for the 8 ball */
@@ -930,16 +1192,31 @@ export class PoolGame {
     for (const h of ev.hits) {
       if (n++ > 4) break;
       const sp = h.speed;
-      const name = sp > 2.6 ? 'pool_clack_strong' : sp > 0.9 ? 'pool_clack_med' : 'pool_clack_weak';
-      a.play(name, { volume: clamp(0.25 + sp / 6, 0.2, 1), rate: clamp(0.9 + Math.random() * 0.18 + sp * 0.02, 0.85, 1.25) });
+      const name = sp > 2.6 ? 'pool_clack_hi' : sp > 0.9 ? 'pool_clack_med' : 'pool_clack_weak';
+      a.play(name, { volume: clamp(0.25 + sp / 6, 0.2, 1), rate: clamp(0.9 + Math.random() * 0.18 + sp * 0.02, 0.85, 1.25), cutoff: clamp(1800 + sp * 1300, 1800, 9000) });
+      if (sp > 2.6) a.play('pool_clack_strong', { volume: clamp(0.2 + sp / 9, 0.2, 0.7), rate: clamp(0.86 + Math.random() * 0.16, 0.8, 1.15) });
+      // v1.4: subtle spark burst on hard ball-ball hits + break
+      if (sp > 2.2 && this.bursts.length < 5) {
+        this._burst(h.x, h.z, 0xfff0d0, sp > 3.4 ? 26 : 14, clamp(sp / 3.2, 0.6, 1.5));
+        this.app.onPoolFx && this.app.onPoolFx({ type: 'hit', speed: sp, x: h.x, z: h.z });
+      }
     }
     for (const c of ev.cushions) {
       if (n++ > 7) break;
       if (c.speed < 0.12) continue;
-      a.play('pool_cushion', { volume: clamp(0.2 + c.speed / 4.5, 0.15, 0.85), rate: clamp(0.92 + Math.random() * 0.16, 0.85, 1.15) });
+      if (c.speed > 1.4) a.play('pool_cushion_heavy', { volume: clamp(0.32 + c.speed / 6, 0.3, 0.92), rate: clamp(0.94 + Math.random() * 0.12, 0.88, 1.1), cutoff: clamp(3200 + c.speed * 1400, 3200, 11000) });
+      else a.play('pool_cushion', { volume: clamp(0.2 + c.speed / 4.5, 0.15, 0.85), rate: clamp(0.92 + Math.random() * 0.16, 0.85, 1.15), cutoff: 3600 });
     }
     for (const p of ev.pockets) {
-      a.play('pool_pocket', { volume: 0.85, rate: 0.95 + Math.random() * 0.1 });
+      a.play('pool_pocket_drop', { volume: 0.82, rate: 0.95 + Math.random() * 0.1 });
+      a.play('pool_pocket', { volume: 0.45, rate: 0.96 + Math.random() * 0.08 });
+      const pk = this.table.pockets[p.pocket];
+      if (pk) {
+        this._burst(pk.x * 0.9, pk.z * 0.9, 0xffd27a, 30, 1.35);
+        this.shake = Math.max(this.shake, 0.006);
+        if (p.id === 8) this.slowmoT = Math.max(this.slowmoT, 0.35);   // 8-ball drop → cinematic slow-mo tail
+        this.app.onPoolFx && this.app.onPoolFx({ type: 'pocket', pocket: p.pocket, kind: p.kind, id: p.id, points: this.kind === 'pocket' ? 1 : 0 });
+      }
       // v1.3: the return-track rumble loop was removed (continuous hums are banned — clean one-shots only)
     }
   }

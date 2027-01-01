@@ -70,3 +70,10 @@
 ## 엔진 / 라이브러리
 - **three.js 0.188.0** — https://threejs.org — MIT License
 - **@dimforge/rapier3d-compat 0.21.0** — https://rapier.rs — Apache-2.0 License
+
+## v1.4 추가 사운드 레이어 (모두 CC0 원본의 트림·피치·레이어링)
+- `assets/sfx/pool_tip.mp3` · `pool_clack_hi.mp3` · `pool_cushion_heavy.mp3` · `pool_pocket_drop.mp3` — Freesound CC0 실녹음(Za-Games 539854 · Cymeon 245397 · mccarthy@bedmas.com 42364/42365 · Yarmonics 441857) + Kenney Impact Sounds(CC0) + OpenVFX(CC0) 레이어링.
+- `assets/sfx/bowl_crack.mp3` · `bowl_scatter_a/b/c.mp3` · `bowl_gutter_thud.mp3` — Freesound CC0 실녹음(SieuAmThanh 514385 · Yarmonics 441856 · Rvgerxini 499788 · Santi171 655944) + Kenney Impact Sounds(CC0) + OpenVFX(CC0) 레이어링.
+- `assets/sfx/bowl_roll_loop.wav` — 기존 CC0 루프를 650 Hz 로우패스·저음량으로 재가공.
+- `assets/img/poster_pool.jpg` · `poster_bowl.jpg` · `tile_*.jpg` — 자체 Three.js 0.188 씬을 Playwright로 렌더(외부 이미지/AI 생성 0건).
+- `vendor/jsm/postprocessing/*` · `vendor/jsm/shaders/*` — three.js 0.188.0 examples (MIT) 중 EffectComposer · RenderPass · UnrealBloomPass · OutputPass · ShaderPass · MaskPass · Pass · CopyShader · LuminosityHighPassShader · OutputShader.

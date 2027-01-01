@@ -18,6 +18,10 @@ import { BowlingPhysics, LANE, BALL_R, pinLatheProfile, pinSpots, ballSpeed, BOW
 import { BowlingRules, SPARE_STAGES, pinX } from './bowling-rules.js';
 import { CRT_SOUNDS, JINGLE_VOL } from './audio.js';
 import { BALL_SKINS, findSkin } from './skins.js';
+import { EffectComposer } from '../vendor/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from '../vendor/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from '../vendor/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from '../vendor/jsm/postprocessing/OutputPass.js';
 
 /* ---------------- Bowling Club model layout (assets/models/bowling_club_layout.json) ---------------- */
 const CLUB = {
@@ -145,6 +149,10 @@ export class BowlingGame {
     this.monBox = null;        // world box of the play-lane monitor screen
     this._foulThisRoll = false;
     this._lastGutter = 0;
+    // v1.4 — dark moody alley: bloom composer, hook-curve guide, contact AO, deck flash
+    this.composer = null; this.bloomPass = null; this.bloomBroken = false;
+    this.showGuide = true; this.deckFlash = 0; this._guideDots = null;
+    this.ballShadow = null; this.pinShadows = [];
   }
 
   setRapier(RAPIER) { if (RAPIER) this.RAPIER = RAPIER; }
@@ -168,6 +176,8 @@ export class BowlingGame {
     this._buildPins();
     this._buildBall(ballGltf);
     this._buildShow();
+    this._buildMoody();        // v1.4: UE5-style dark moody alley (lights · amber lanes · metal gutters · AO · bloom)
+    this._buildGuide();        // v1.4: predicted hook-curve dotted guide on the lane
     this.ready = true;
   }
 
@@ -192,7 +202,7 @@ export class BowlingGame {
         if (z < z0) { pos.setZ(i, z0 + (z - z0) * K); touched = true; if (nor) { nor.setXYZ(i, nor.getX(i), nor.getY(i), nor.getZ(i) / K); const l = Math.hypot(nor.getX(i), nor.getY(i), nor.getZ(i)) || 1; nor.setXYZ(i, nor.getX(i) / l, nor.getY(i) / l, nor.getZ(i) / l); } }
       }
       if (touched) { pos.needsUpdate = true; if (nor) nor.needsUpdate = true; g.computeBoundingBox(); g.computeBoundingSphere(); }
-      o.castShadow = false; o.receiveShadow = false;
+      o.castShadow = false; o.receiveShadow = true;
       o.frustumCulled = true;
       const ms = Array.isArray(o.material) ? o.material : (o.material ? [o.material] : []);
       for (const m of ms) { m.side = THREE.FrontSide; this._tuneClubMaterial(m); m.needsUpdate = true; }
@@ -200,6 +210,8 @@ export class BowlingGame {
     this.scene.add(root);
     // hide the static pins of the play lane (our dynamic USBC pins stand there); L1/L3/L4 keep their shutters
     for (const n of CLUB.staticPins) { const o = root.getObjectByName(n); if (o) o.visible = false; }
+    // v1.4: open the three side lanes — hide their pin-deck shutters so live pins stand there too
+    for (const n of CLUB.shutters) { const o = root.getObjectByName(n); if (o) o.visible = false; }
     root.updateMatrixWorld(true);
     this.clubRoot = root;
   }
@@ -314,24 +326,36 @@ export class BowlingGame {
   }
 
   _setupLights() {
-    // v1.2 PBR / soft-GI rig: warm ceiling bounce + cool ambient bounce, no blown highlights, matte surfaces.
-    this.scene.add(new THREE.HemisphereLight(0xfff0dc, 0x4a3f37, 0.80));
-    const add = (x, y, z, c, i, d = 14) => { const l = new THREE.PointLight(c, i, d, 1.7); l.position.set(x, y, z); this.scene.add(l); return l; };
-    // warm pools down the ceiling, cool bounce from the side walls, a warm fill at the approach
-    add(0, 2.0, -2.0, 0xffe6c6, 4.2); add(0, 2.0, -6.5, 0xffe6c6, 4.6); add(0, 2.0, -11.0, 0xffeddb, 4.6); add(0, 2.0, -15.0, 0xffeddb, 4.2);
-    add(-2.7, 1.95, -7.5, 0xd6e4ff, 2.2); add(2.7, 1.95, -7.5, 0xd6e4ff, 2.2);
-    add(0, 1.95, 1.5, 0xffdfb8, 3.4); add(3.0, 1.9, 3.6, 0xffe8cc, 2.2);
-    // soft key from above: real contact shadows under the ball and the pins on the maple
-    this.keyDir = new THREE.DirectionalLight(0xfff1dd, 1.15);
-    this.keyDir.position.set(1.6, 6.0, 2.0); this.keyDir.target.position.set(0, 0, -9.0);
-    this.keyDir.castShadow = true; this.keyDir.shadow.mapSize.set(1024, 1024);
-    const sc = this.keyDir.shadow.camera; sc.left = -3.2; sc.right = 3.2; sc.top = 14; sc.bottom = -14; sc.near = 0.5; sc.far = 28;
-    this.keyDir.shadow.bias = -0.0006; this.keyDir.shadow.normalBias = 0.02; this.keyDir.shadow.radius = 4;
+    // v1.4 — UE5-style DARK MOODY night lounge rig: very low ambient, warm ceiling spots + cyan accents,
+    // hard warm key with real PCF-soft shadows, and a hot pin-deck spot.
+    this.ambient = new THREE.AmbientLight(0x93a4bd, 0.17);
+    this.scene.add(this.ambient);
+    this.scene.add(new THREE.HemisphereLight(0x33445e, 0x160f0a, 0.22));
+    const add = (x, y, z, c, i, d = 10) => { const l = new THREE.PointLight(c, i, d, 1.9); l.position.set(x, y, z); this.scene.add(l); return l; };
+    // warm pools down the centre lane line (ceiling lamp bases)
+    add(0, 2.12, -2.2, 0xffc98a, 7.0, 9.5); add(0, 2.12, -6.6, 0xffc98a, 8.0, 10); add(0, 2.12, -11.2, 0xffd39c, 7.2, 10); add(0, 2.12, -15.4, 0xffcf95, 6.4, 9.5);
+    // cyan / cool accents on the side walls + gutter LED wash
+    add(-2.7, 1.95, -5.2, 0x37c8ff, 2.4, 7.5); add(2.7, 1.95, -5.2, 0x37c8ff, 2.4, 7.5);
+    add(-2.7, 1.9, -12.0, 0x4fb6ff, 2.2, 7.5); add(2.7, 1.9, -12.0, 0x4fb6ff, 2.2, 7.5);
+    // warm approach fill (kept low so the bowler's area falls off into shadow)
+    add(0, 1.9, 2.0, 0xffb877, 3.0, 7.0); add(2.9, 1.8, 3.4, 0xffc48c, 1.8, 6.5);
+    // key light from above: real PCF-soft contact shadows under the ball and the pins
+    this.keyDir = new THREE.DirectionalLight(0xffe0b8, 1.05);
+    this.keyDir.position.set(1.5, 5.6, 1.8); this.keyDir.target.position.set(0, 0, -8.0);
+    this.keyDir.castShadow = true; this.keyDir.shadow.mapSize.set(2048, 2048);
+    const sc = this.keyDir.shadow.camera; sc.left = -2.6; sc.right = 2.6; sc.top = 12; sc.bottom = -11; sc.near = 0.5; sc.far = 26;
+    this.keyDir.shadow.bias = -0.0005; this.keyDir.shadow.normalBias = 0.02; this.keyDir.shadow.radius = 3;
     this.scene.add(this.keyDir, this.keyDir.target);
-    // pin-deck accent (no shadow: the directional key already gives the pins their grounded shadow)
-    this.deckSpot = new THREE.SpotLight(0xfff2dd, 12, 7.5, 0.72, 0.65, 1.7);
-    this.deckSpot.position.set(0, 1.88, LANE.headPinZ + 2.6); this.deckSpot.target.position.set(0, 0.1, LANE.headPinZ - 0.4);
+    // pin-deck hero spot (castShadow ON so standing pins throw long shadows down the deck)
+    this.deckSpot = new THREE.SpotLight(0xffd9a0, 38, 8.5, 0.70, 0.6, 1.6);
+    this.deckSpot.position.set(0, 2.05, LANE.headPinZ + 2.4); this.deckSpot.target.position.set(0, 0.1, LANE.headPinZ - 0.4);
+    this.deckSpot.castShadow = true; this.deckSpot.shadow.mapSize.set(1024, 1024);
+    this.deckSpot.shadow.camera.near = 0.4; this.deckSpot.shadow.camera.far = 9; this.deckSpot.shadow.bias = -0.0008; this.deckSpot.shadow.normalBias = 0.015;
     this.scene.add(this.deckSpot, this.deckSpot.target);
+    // gold flash light for strike / spare celebration (starts dark)
+    this.deckFlashLight = new THREE.PointLight(0xffc15a, 0, 6.5, 1.7);
+    this.deckFlashLight.position.set(0, 0.55, LANE.headPinZ - 0.15);
+    this.scene.add(this.deckFlashLight);
   }
 
   /* ------------------------- procedural detailed lane (for the hub diorama) ------------------------- */
@@ -461,10 +485,19 @@ export class BowlingGame {
       ctx.fillRect(0, H * (1 - 0.298 / 0.381) - 5, W, 10);
     });
     const mat = new THREE.MeshPhysicalMaterial({ map: tex, roughness: 0.22, metalness: 0.0, clearcoat: 0.85, clearcoatRoughness: 0.12, envMapIntensity: 0.9 });
+    this.pinGeo = geo; this.pinMat = mat;
     for (let id = 1; id <= 10; id++) {
       const m = new THREE.Mesh(geo, mat); m.castShadow = true; m.receiveShadow = true;
       const wrap = new THREE.Group(); wrap.add(m); wrap.visible = false; this.scene.add(wrap);
       this.pinMeshes[id] = { wrap, mesh: m };
+    }
+    // v1.4: live pins on the side lanes (L1 / L3 / L4) so the alley reads as a busy 4-lane club
+    this.sidePins = [];
+    for (const cx of [-1.932, 1.879, 3.812]) {
+      for (const sp of pinSpots()) {
+        const m = new THREE.Mesh(geo, mat); m.position.set(cx + sp.x, 0, sp.z); m.castShadow = true; m.receiveShadow = true;
+        this.scene.add(m); this.sidePins.push(m);
+      }
     }
   }
 
@@ -477,16 +510,42 @@ export class BowlingGame {
     const bb = geo.boundingBox, c = bb.getCenter(new THREE.Vector3()), sz = bb.getSize(new THREE.Vector3());
     geo.translate(-c.x, -c.y, -c.z);
     const radius = Math.max(sz.x, sz.y, sz.z) / 2;
-    const mat = src.material.clone();
-    mat.envMapIntensity = 1.4; mat.roughness = 0.12; mat.metalness = 0.15;
-    if ('clearcoat' in mat) { mat.clearcoat = 1.0; mat.clearcoatRoughness = 0.05; }
+    // v1.4: glass-like marbled ball — MeshPhysicalMaterial (clearcoat 1.0 · roughness 0.05 · metalness 0.1)
+    // with a crisp CanvasTexture marble swirl so the ceiling lights snap sharply on the surface.
+    const marbleTex = canvasTex(512, 256, (ctx, w, h) => {
+      const g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, '#0a1430'); g.addColorStop(0.45, '#122a5c'); g.addColorStop(0.62, '#08122c'); g.addColorStop(1, '#0e2250');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+      const band = (color, alpha, width, amp, f1, f2, yb, ph) => {
+        ctx.strokeStyle = color; ctx.globalAlpha = alpha; ctx.lineWidth = width; ctx.lineCap = 'round';
+        ctx.beginPath();
+        for (let x = -8; x <= w + 8; x += 3) {
+          const t = (x / w) * Math.PI * 2;
+          const y = h * yb + Math.sin(t * f1 + ph) * h * amp + Math.sin(t * f2 + ph * 1.7) * h * amp * 0.45;
+          if (x === -8) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke(); ctx.globalAlpha = 1;
+      };
+      band('#4f8fe0', 0.55, 26, 0.12, 1.0, 3.2, 0.24, 0.4);
+      band('#9fd0ff', 0.65, 9, 0.10, 1.4, 4.1, 0.30, 2.1);
+      band('#2d5fb8', 0.6, 22, 0.11, 1.2, 3.6, 0.56, 3.7);
+      band('#cfe8ff', 0.55, 6, 0.09, 1.7, 4.6, 0.62, 5.0);
+      band('#3a76d0', 0.45, 14, 0.09, 2.0, 5.1, 0.80, 1.2);
+      for (let i = 0; i < 140; i++) { ctx.fillStyle = 'rgba(190,225,255,0.35)'; ctx.beginPath(); ctx.arc(Math.random() * w, Math.random() * h, 0.5 + Math.random() * 1.4, 0, Math.PI * 2); ctx.fill(); }
+    });
+    marbleTex.wrapS = THREE.RepeatWrapping; marbleTex.anisotropy = 8;
+    const mat = new THREE.MeshPhysicalMaterial({
+      map: marbleTex, color: 0xffffff, roughness: 0.05, metalness: 0.1,
+      clearcoat: 1.0, clearcoatRoughness: 0.04, envMapIntensity: 1.5,
+      sheen: 0.25, sheenColor: new THREE.Color(0x6ea8ff),
+    });
     this.ballGroup = new THREE.Group();
     const mesh = new THREE.Mesh(geo, mat); mesh.scale.setScalar(BALL_R / radius);
     mesh.castShadow = true; mesh.receiveShadow = true;
     this.ballGroup.add(mesh); this.ballGroup.visible = false;
     this.scene.add(this.ballGroup);
     this.ballMesh = mesh;
-    this.ballBaseMat = mat;          // v1.3: the original bowling_ball.glb material (미드나잇 블루)
+    this.ballBaseMat = mat;          // v1.4: marble default mat (미드나잇 블루 — 스킨 없는 기본 공)
     this.ballTexCache = {};
   }
 
@@ -507,9 +566,10 @@ export class BowlingGame {
       this.ballTexCache[skin.id] = tex;
     }
     const mat = new THREE.MeshPhysicalMaterial({
-      map: tex, color: 0xffffff, roughness: L.rough, metalness: L.metal,
-      clearcoat: 1.0, clearcoatRoughness: L.clearcoatRough, envMapIntensity: L.env,
+      map: tex, color: 0xffffff, roughness: Math.min(0.08, L.rough), metalness: L.metal,
+      clearcoat: 1.0, clearcoatRoughness: Math.min(0.05, L.clearcoatRough), envMapIntensity: Math.max(1.4, L.env),
     });
+    if (this.moodyEnv) mat.envMap = this.moodyEnv;
     const old = this.ballMesh.material;
     this.ballMesh.material = mat;
     if (old && old !== this.ballBaseMat && old.dispose) { try { old.dispose(); } catch (_) {} }
@@ -736,6 +796,10 @@ export class BowlingGame {
     this.ballGroup.visible = true;
     this.ballMesh.position.set(0.02, BALL_R + 0.001, 0.34);
     this.ballMesh.quaternion.setFromEuler(new THREE.Euler(0.5, 0.9, 0.2));
+    // v1.4: reset contact AO shadows for the home rack
+    if (this.ballShadow) { this.ballShadow.visible = true; this.ballShadow.position.set(0.02, 0.0075, 0.34); this.ballShadow.scale.setScalar(1); this.ballShadow.material.opacity = 0.9; }
+    for (let id = 1; id <= 10; id++) { const sh = this.pinShadows[id]; if (sh) { sh.visible = true; sh.position.set(this.pinHome[id].x, 0.008, this.pinHome[id].z); sh.scale.setScalar(1.15); sh.material.opacity = 0.85; } }
+    if (this.guideGroup) this.guideGroup.visible = false;
     this.camState = 'home';
     this._drawMonitor(false);
   }
@@ -769,7 +833,7 @@ export class BowlingGame {
     this.physics.clearBall();
     this.aim = { x: 0.0, power: 0.62, angle: 0, spin: 0.15, z: 0.06 };
     this.timeScale = 1; this.slowmo = null; this.slowmoDone = false;
-    this.pinsetter = null; this.ballReturn = null;
+    this.pinsetter = null; this.ballReturn = null; this.swing = null;
     this.camState = 'aim'; this.camFov = this._aimFov();
     this.camView.pos.set(this.aim.x * 0.60, 1.62, 4.40); this.camView.tgt.set(this.aim.x * 1.0, 0.10, -8.0);
     this.zoom = null; this.impactBlend = null; this.impactT = 0; this.shake = 0;
@@ -778,6 +842,7 @@ export class BowlingGame {
     this._foulThisRoll = false;
     this._stopShow();
     this._beginBall(true);
+    if (this.guideGroup) this.guideGroup.visible = false;
   }
 
   stop() {
@@ -804,6 +869,7 @@ export class BowlingGame {
       pm.wrap.visible = on;
       pm.wrap.position.set(this.pinHome[id].x, 0, this.pinHome[id].z);
       pm.wrap.quaternion.identity(); pm.wrap.scale.setScalar(1);
+      const sh = this.pinShadows[id]; if (sh) { sh.visible = on; sh.position.set(this.pinHome[id].x, 0.008, this.pinHome[id].z); sh.scale.setScalar(1.15); sh.material.opacity = 0.85; }
     }
     this.sweep.visible = false; this.rackPlate.visible = false;
     this.state = 'pinsetter';
@@ -850,6 +916,9 @@ export class BowlingGame {
       isTeam: team, teamNames: team ? r.teamNames : null, teamCount: r.teamCount,
       teamTotals: team ? r.teamTotals() : null, teamAverages: team ? r.teamAverages() : null,
       turnTeam: team ? r.teamOf[r.turn] : -1, teamSize: team ? r.teamOf.filter((t) => t === r.teamOf[r.turn]).length : 0,
+      standing: r.standingPins(),
+      rolls10: this.mode === 'classic' ? JSON.parse(JSON.stringify(r.rolls[0] || [])) : null,
+      scores10: this.mode === 'classic' ? BowlingRules.frameScores(r.rolls[0] || []) : null,
     };
     this.hudState = hud;
     this.app.onHud && this.app.onHud(hud);
@@ -962,17 +1031,11 @@ export class BowlingGame {
 
   /* ------------------------- throw & roll ------------------------- */
   _doThrow(shot, remote = false) {
-    this.state = 'rolling';
-    this.rollTime = 0; this.settleT = 0; this.pinsHitThisRoll = 0;
-    this.deckTime = 0; this._stillT = 0; this._soundCount = 0; this._lastGutter = 0;
-    this.slowmoDone = false; this.slowmo = null; this.timeScale = 1;
-    this.zoom = null; this.impactBlend = null; this.impactT = 0; this.shake = 0;
     this.rollShot = shot;
     // foul-line check: releasing on / past the foul line (z <= 0) is a foul delivery (USBC)
     this._foulThisRoll = (shot.z !== undefined ? shot.z : 0.06) <= 0;
-    this.physics.launchBall(shot);
-    this.camState = 'follow';
-    this.ballReturn = null;
+    this.zoom = null; this.impactBlend = null; this.impactT = 0; this.shake = 0;
+    if (this.guideGroup) this.guideGroup.visible = false;
     this.app.audio.play('pool_cue', { volume: 0.30, rate: 1.15 });
     // v1.3: the rolling loop is NOT started here — update() starts it only once the ball is really
     // rolling on the lane (speed > 0.5 m/s, before the pin deck) and stops it at the deck / stop.
@@ -981,6 +1044,26 @@ export class BowlingGame {
       this.shotSeq = (this.rules.rollCount ? this.rules.rollCount() : 0) + 1;
       this.onShot && this.onShot({ seq: this.shotSeq, by: this.multi.slot, x: shot.x, z: shot.z, speed: shot.speed, angleDeg: shot.angleDeg, spin: shot.spin });
     }
+    if (!remote) {
+      // v1.4 release animation: back-swing → forward swing → the ball settles softly onto the lane
+      this.state = 'swing';
+      this.swing = { t: 0, dur: 0.66, shot };
+      this.camState = 'aim';
+      this._updateHud();
+      return;
+    }
+    this._releaseShot(shot);
+  }
+
+  /** Actually launch the ball (after the v1.4 back/forward swing animation). */
+  _releaseShot(shot) {
+    this.state = 'rolling';
+    this.rollTime = 0; this.settleT = 0; this.pinsHitThisRoll = 0;
+    this.deckTime = 0; this._stillT = 0; this._soundCount = 0; this._lastGutter = 0;
+    this.slowmoDone = false; this.slowmo = null; this.timeScale = 1;
+    this.camState = 'follow';
+    this.ballReturn = null;
+    this.physics.launchBall(shot);
     this._updateHud();
   }
 
@@ -1066,6 +1149,18 @@ export class BowlingGame {
       this.aiTimer -= dt;
       if (this.aiTimer <= 0) { this.aiPending = false; this._scheduleAI(); }
     }
+    // v1.4: back-swing → forward swing → release onto the lane
+    if (this.state === 'swing' && this.swing) {
+      const sw = this.swing; sw.t += dt; const k = clamp(sw.t / sw.dur, 0, 1);
+      const sx = sw.shot.x, z0 = sw.shot.z !== undefined ? sw.shot.z : 0.06;
+      if (k < 0.55) { const a = easeInOut(k / 0.55); this.ballMesh.position.set(sx, BALL_R + 0.34 * a, z0 + 0.66 * a); this.ballMesh.quaternion.setFromEuler(new THREE.Euler(-0.9 * a, 0, 0)); }
+      else { const a = easeInOutCubic((k - 0.55) / 0.45); this.ballMesh.position.set(sx, BALL_R + 0.34 * (1 - a), z0 + 0.66 * (1 - a)); this.ballMesh.quaternion.setFromEuler(new THREE.Euler(-0.9 * (1 - a), 0, 0)); }
+      if (this.ballShadow) this.ballShadow.visible = false;
+      this._updateGuide();
+      if (k >= 1) { const shot = sw.shot; this.swing = null; this._releaseShot(shot); }
+      this._updateCamera(dt);
+      return;
+    }
     // slow-mo: 0.30× for 0.55 s, then a 0.15 s ramp back to 1.0
     if (this.slowmo) {
       const sm = this.slowmo; sm.t += dt;
@@ -1123,6 +1218,19 @@ export class BowlingGame {
     if (this.state === 'aim' && !this.ballReturn && this.ballGroup.visible) {
       this.ballMesh.position.set(this.aim.x, BALL_R + 0.001, this.aim.z);
       this.ballMesh.quaternion.identity();
+      if (this.ballShadow) { this.ballShadow.visible = true; this.ballShadow.position.set(this.aim.x, 0.0075, this.aim.z); this.ballShadow.material.opacity = 0.9; this.ballShadow.scale.setScalar(1); }
+    }
+    // v1.4: hook-curve guide + pin-deck gold flash decay
+    this._updateGuide();
+    if (this.deckFlash > 0.001) {
+      this.deckFlash = Math.max(0, this.deckFlash - dt * 1.7);
+      const f = this.deckFlash;
+      if (this.deckFlashLight) this.deckFlashLight.intensity = 46 * f * f;
+      if (this.deckStripMat) this.deckStripMat.color.setHex(0xffc46a).multiplyScalar(2.2 + 9 * f);
+    } else if (this.deckFlashArmed !== false) {
+      this.deckFlashArmed = false;
+      if (this.deckFlashLight) this.deckFlashLight.intensity = 0;
+      if (this.deckStripMat) this.deckStripMat.color.setHex(0xffc46a).multiplyScalar(2.2);
     }
     this._updateCamera(dt);
   }
@@ -1149,16 +1257,21 @@ export class BowlingGame {
           this.lastPinSoundT = now;
           const v = clamp(e.speed / 9, 0.25, 1);
           const rr = this._soundCount % 3;
-          if (this.pinsHitThisRoll <= 2) a.play('bowl_pin_hit', { volume: 0.60 + 0.40 * v, rate: 0.92 + Math.random() * 0.16 });
-          else if (rr === 0) a.play('bowl_pin_knock', { volume: 0.35 + 0.35 * v, rate: 0.95 + Math.random() * 0.25 });
-          else if (rr === 1) a.play('bowl_pins_fx', { volume: 0.7, rate: 0.95 + Math.random() * 0.15 });
-          else a.play('hit_plate', { volume: clamp(0.15 + 0.15 * e.speed, 0.1, 0.4), rate: 0.85 + Math.random() * 0.4 });
-          if (this.pinsHitThisRoll === 3) a.play('bowl_pins_fx', { volume: 0.7 });
+          // v1.4 layered real pin audio: heavy ball-pin crack → cascading multi-pin scatter (varied pitch / delay / layer)
+          if (this.pinsHitThisRoll <= 2) {
+            a.play('bowl_crack', { volume: 0.55 + 0.40 * v, rate: 0.93 + Math.random() * 0.14 });
+            a.play(rr === 0 ? 'bowl_scatter_a' : rr === 1 ? 'bowl_scatter_b' : 'bowl_scatter_c', { volume: 0.42 + 0.35 * v, rate: 0.93 + Math.random() * 0.14 });
+          } else {
+            const sc = rr === 0 ? 'bowl_scatter_a' : rr === 1 ? 'bowl_scatter_b' : 'bowl_scatter_c';
+            a.play(sc, { volume: 0.30 + 0.34 * v, rate: 0.90 + Math.random() * 0.24 });
+            if (rr === 1) a.play('bowl_pin_knock', { volume: 0.30 + 0.30 * v, rate: 0.95 + Math.random() * 0.25 });
+          }
+          if (this.pinsHitThisRoll === 3) a.play('bowl_scatter_b', { volume: 0.62 });
           this._soundCount = (this._soundCount || 0) + 1;
         }
       } else if (e.type === 'gutter' && e.speed > 0.4) {
         const now = performance.now();
-        if (now - (this._lastGutter || 0) > 600) { this._lastGutter = now; a.play('bowl_gutter', { volume: 0.75 }); }
+        if (now - (this._lastGutter || 0) > 600) { this._lastGutter = now; a.play('bowl_gutter_thud', { volume: 0.78, rate: 0.96 + Math.random() * 0.08 }); }
       } else if (e.type === 'pinPin') {
         const now = performance.now();
         if (now - this.lastPinSoundT > 60 && e.speed > 0.3) {
@@ -1181,8 +1294,17 @@ export class BowlingGame {
       pm.wrap.position.set(ps.x, ps.y, ps.z);
       pm.wrap.quaternion.set(ps.qx, ps.qy, ps.qz, ps.qw);
       if (ps.y < PIT_HIDE_Y) ud.pitGone = true;
-      if (ud.pitGone) { pm.wrap.visible = false; continue; }
+      if (ud.pitGone) { pm.wrap.visible = false; const sh = this.pinShadows[ps.id]; if (sh) sh.visible = false; continue; }
       if (!this.pinsetter || this.pinsetter.kind !== 'rack-in') pm.wrap.visible = true;
+      // v1.4: contact AO shadow follows each pin and fades as the pin leaves the deck
+      const sh = this.pinShadows[ps.id];
+      if (sh) {
+        sh.visible = pm.wrap.visible;
+        sh.position.set(ps.x, 0.008, ps.z);
+        const sc = clamp(1.15 - Math.max(0, ps.y) * 2.2, 0.35, 1.15);
+        sh.scale.setScalar(sc);
+        sh.material.opacity = clamp(0.85 * sc, 0.15, 0.85);
+      }
     }
   }
 
@@ -1192,10 +1314,17 @@ export class BowlingGame {
     if (!b) return;
     const t = b.body.translation(), r = b.body.rotation();
     const inPit = this.physics.ballState.inPit || t.z < LANE.pitStart - 0.05;
-    if (inPit) { this.ballGroup.visible = false; return; }
+    if (inPit) { this.ballGroup.visible = false; if (this.ballShadow) this.ballShadow.visible = false; return; }
     this.ballGroup.visible = true;
     this.ballMesh.position.set(t.x, t.y, t.z);
     this.ballMesh.quaternion.set(r.x, r.y, r.z, r.w);
+    if (this.ballShadow) {
+      this.ballShadow.visible = true;
+      this.ballShadow.position.set(t.x, 0.0075, t.z);
+      const h = clamp(1 - (t.y - BALL_R) * 3.0, 0.55, 1);
+      this.ballShadow.scale.setScalar(h);
+      this.ballShadow.material.opacity = 0.9 * h;
+    }
   }
 
   _finishRoll(force = false) {
@@ -1257,6 +1386,12 @@ export class BowlingGame {
     this.hudMessage = out.message || '';
     this._drawMonitor();
     let showDur = 0;
+    // v1.4: pin-deck gold light flash + coin floating badge on strike / spare
+    if (kind === 'strike' || kind === 'double' || kind === 'turkey' || kind === 'spare') {
+      this.deckFlashArmed = true;
+      this.triggerDeckFlash(kind === 'spare' ? 0.8 : 1.25);
+      this.app.onBowlFx && this.app.onBowlFx(kind);
+    }
     if (kind) {
       this._startShow(kind);          // real downloaded clip on the monitor glass (VideoTexture) + Korean banner
       showDur = this.show ? this.show.dur : SHOW_DEF[kind].dur;
@@ -1479,8 +1614,9 @@ export class BowlingGame {
     } else {
       // APPROACH v1.2 (FOV 30/34, eye height 1.62): pulled back to z=4.40 so the ball on the approach
       // (z=0.06) stays in frame at the bottom edge while the 18 m lane compresses behind it
-      goalPos = new THREE.Vector3(this.aim.x * 0.60, 1.62, 4.40);
-      goalTgt = new THREE.Vector3(this.aim.x * 1.0, 0.10, -8.0);
+      // v1.4: pitched a touch lower so the ball on the approach stays visible above the slim bottom bar
+      goalPos = new THREE.Vector3(this.aim.x * 0.60, 1.60, 4.42);
+      goalTgt = new THREE.Vector3(this.aim.x * 1.0, -0.72, -8.0);
       goalFov = aimFov;
       k = 1 - Math.exp(-dt * 5.0); kf = 1 - Math.exp(-dt * 6.0);
     }
@@ -1525,5 +1661,323 @@ export class BowlingGame {
     cam.lookAt(tgt);
   }
 
-  resize(w, h) { this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); }
+  /* =====================================================================================
+     v1.4 — UE5-style DARK MOODY BOWLING ALLEY (lighting · amber oiled lanes · metal gutters · AO · bloom)
+     ===================================================================================== */
+  _buildMoody() {
+    const renderer = this.app.renderer;
+    // 1) small indoor PMREM environment: warm ceiling strip + cyan wall accents → long reflections on the oil
+    try {
+      if (renderer) {
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        const es = new THREE.Scene(); es.background = new THREE.Color(0x03050a);
+        const panel = (hex, k, w, h, pos, rot) => {
+          const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(hex).multiplyScalar(k), side: THREE.DoubleSide }));
+          m.position.set(pos[0], pos[1], pos[2]); if (rot) m.rotation.set(rot[0], rot[1], rot[2]); es.add(m);
+        };
+        panel(0xffd9a6, 2.4, 1.3, 18, [0, 3.0, -8], [Math.PI / 2, 0, 0]);
+        panel(0xffcf94, 1.4, 0.45, 16, [-1.5, 2.9, -8], [Math.PI / 2, 0, 0]);
+        panel(0xffcf94, 1.4, 0.45, 16, [1.5, 2.9, -8], [Math.PI / 2, 0, 0]);
+        panel(0x36d6ff, 1.5, 0.2, 16, [-2.5, 1.2, -8], [0, Math.PI / 2, 0]);
+        panel(0x36d6ff, 1.5, 0.2, 16, [2.5, 1.2, -8], [0, -Math.PI / 2, 0]);
+        panel(0xffa860, 1.2, 2.4, 0.5, [0, 2.7, 1.8], [Math.PI / 2, 0, 0]);
+        const rt = pmrem.fromScene(es, 0.035);
+        this.moodyEnv = rt.texture;
+        this.scene.environment = this.moodyEnv; this.scene.environmentIntensity = 0.55;
+        try { pmrem.dispose(); } catch (_) {}
+      }
+    } catch (e) { console.warn('[bowling] moody env map skipped', e); }
+
+    // 2) daylight stucco → deep night-lounge charcoal; emissive ceiling discs & LED lines bloom softly
+    const mats = {};
+    this.club.traverse((o) => { if (o.isMesh && o.material) { const m = Array.isArray(o.material) ? o.material[0] : o.material; if (m.name && !mats[m.name]) mats[m.name] = m; } });
+    this.moodyMats = mats;
+    const dark = (name, col, rough, metal, env = 0.2) => {
+      const m = mats[name]; if (!m) return;
+      m.color.set(col); m.roughness = rough; m.metalness = metal; m.envMapIntensity = env;
+      if (this.moodyEnv) m.envMap = this.moodyEnv;
+      m.needsUpdate = true;
+    };
+    dark('Material_154', 0x1a1d23, 0.92, 0.0, 0.10);   // walls / ceiling stucco → deep charcoal
+    dark('Material_25', 0x24262b, 0.88, 0.0, 0.12);    // floor / wall atlas → dark
+    dark('Material_191', 0x22252c, 0.76, 0.05, 0.18);  // masking panels / seats / table tops
+    dark('plast', 0x1c1f25, 0.52, 0.06, 0.30);         // lane divider casings
+    dark('Material_179', 0x07080b, 0.85, 0.05, 0.1);   // black masking panel
+    dark('Material_28', 0x2a2e35, 0.30, 0.70, 1.10);   // gutter rim → metallic (metalness 0.7 · roughness 0.3)
+    dark('metall', 0x2b3138, 0.34, 0.78, 0.95);        // trims / steel hardware
+    dark('Material_959', 0x24100f, 0.34, 0.20, 0.55);  // ball-return maroon body → dark semi-gloss plastic
+    dark('Material_3530', 0x22262c, 0.30, 0.72, 0.95); // ball-return rail
+    dark('Material_957', 0x1a1c20, 0.36, 0.25, 0.5);
+    dark('Material_701', 0x2a2c30, 0.55, 0.10, 0.3);   // cups / teapots
+    dark('material_8', 0x0e1014, 0.5, 0.1, 0.2);       // monitor casings
+    dark('Material_571', 0x20242b, 0.2, 0.3, 0.8);
+    dark('material', 0x050607, 0.95, 0.0, 0.05);       // pit interior
+    dark('Material_4302', 0x0b4f95, 0.06, 0.10, 1.2);  // house balls (blue) — glossy
+    dark('Material_4303', 0x7a1414, 0.06, 0.10, 1.2);  // house balls (red) — glossy
+    const em = (name, col, ecol, k) => { const m = mats[name]; if (!m) return; m.color.set(col); m.emissive = new THREE.Color(ecol); m.emissiveIntensity = k; m.needsUpdate = true; };
+    em('Material_438', 0x000000, 0xffd9a6, 1.12);       // ceiling lamp discs (warm white)
+    em('podsvetka', 0x06222c, 0x2fd8ff, 1.7);          // gutter LED lines (cyan)
+
+    this._buildAmberLanes();
+    this._buildAO();
+    this._buildSideDressing();
+    this._buildBloom();
+  }
+
+  /** v1.4: subtle neon wall lines + tidy single-row house balls on the three ball-return racks. */
+  _buildSideDressing() {
+    try {
+      const cyan = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x33d4ff).multiplyScalar(1.7), toneMapped: true });
+      for (const sx of [-1, 1]) {
+        const strip = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 0.045), cyan);
+        strip.position.set(sx * 3.47, 1.24, -8.4); strip.rotation.y = sx > 0 ? -Math.PI / 2 : Math.PI / 2;
+        this.scene.add(strip);
+        const strip2 = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 0.03), cyan);
+        strip2.position.set(sx * 3.47, 1.02, -2.2); strip2.rotation.y = strip.rotation.y;
+        this.scene.add(strip2);
+      }
+      // tidy the decorative balls on each return into ONE clean row (no overlap, no blocking the lane view)
+      const rets = [-0.977, 0.937, 2.852];
+      const buckets = [[], [], []];
+      for (let i = 0; i <= 29; i++) {
+        const o = this.club.getObjectByName(i === 0 ? 'Bowling_ball' : 'Bowling_ball' + String(i).padStart(3, '0'));
+        if (!o) continue;
+        let bi = 0, bd = 1e9;
+        rets.forEach((rx, k) => { const d = Math.abs(o.position.x - rx); if (d < bd) { bd = d; bi = k; } });
+        buckets[bi].push(o);
+      }
+      buckets.forEach((arr, bi) => {
+        arr.sort((a, b) => a.position.z - b.position.z);
+        arr.forEach((o, i) => {
+          o.position.set(rets[bi], 0.292, 0.13 + i * 0.163);
+          o.scale.setScalar(0.86);
+        });
+      });
+    } catch (e) { console.warn('[bowling] side dressing skipped', e); }
+  }
+
+  /** v1.4 — four dark-amber OILED MAPLE lanes + metallic gutter channels laid over the club model. */
+  _buildAmberLanes() {
+    // wood-grain canvas: 39 boards across the lane width, dark amber stain
+    const woodTex = canvasTex(512, 1024, (ctx, w, h) => {
+      const g = ctx.createLinearGradient(0, 0, w, 0);
+      g.addColorStop(0, '#6a330c'); g.addColorStop(0.35, '#a35a17'); g.addColorStop(0.55, '#8a4610'); g.addColorStop(1, '#5c2a09');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+      const boards = 39, bw = w / boards;
+      for (let i = 0; i < boards; i++) {
+        const tone = 0.84 + ((Math.sin(i * 12.9898) * 43758.5453) % 1 + 1) % 1 * 0.32;
+        ctx.fillStyle = `rgba(${Math.round(120 * tone)},${Math.round(62 * tone)},${Math.round(14 * tone)},0.38)`;
+        ctx.fillRect(i * bw, 0, bw, h);
+        ctx.fillStyle = 'rgba(20,8,2,0.55)'; ctx.fillRect(i * bw, 0, 1, h);
+        // fine grain streaks along each board
+        for (let k = 0; k < 7; k++) {
+          const gx = i * bw + ((k * 37 + i * 13) % 100) / 100 * bw;
+          ctx.strokeStyle = k % 2 ? 'rgba(255,196,110,0.10)' : 'rgba(30,12,2,0.20)';
+          ctx.lineWidth = 0.8;
+          ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx + Math.sin(k + i) * 2, h); ctx.stroke();
+        }
+      }
+      // subtle horizontal sheen bands (oil pattern)
+      const sh = ctx.createLinearGradient(0, 0, 0, h);
+      sh.addColorStop(0, 'rgba(255,210,140,0.00)'); sh.addColorStop(0.45, 'rgba(255,210,140,0.12)'); sh.addColorStop(0.7, 'rgba(255,210,140,0.02)'); sh.addColorStop(1, 'rgba(0,0,0,0.18)');
+      ctx.fillStyle = sh; ctx.fillRect(0, 0, w, h);
+    });
+    woodTex.wrapS = woodTex.wrapT = THREE.RepeatWrapping; woodTex.repeat.set(1, 3); woodTex.anisotropy = 8;
+    // roughness map: drier near the foul line → heavily oiled (glossier) toward the pin deck
+    const roughTex = (() => {
+      const c = document.createElement('canvas'); c.width = 32; c.height = 256; const x = c.getContext('2d');
+      const g = x.createLinearGradient(0, 0, 0, 256);
+      g.addColorStop(0, 'rgb(74,74,74)'); g.addColorStop(0.35, 'rgb(52,52,52)'); g.addColorStop(0.7, 'rgb(30,30,30)'); g.addColorStop(1, 'rgb(24,24,24)');
+      x.fillStyle = g; x.fillRect(0, 0, 32, 256);
+      for (let i = 0; i < 260; i++) { x.fillStyle = `rgba(${Math.random() > 0.5 ? 255 : 0},${Math.random() > 0.5 ? 255 : 0},${Math.random() > 0.5 ? 255 : 0},0.05)`; x.fillRect(Math.random() * 32, Math.random() * 256, 1.5, 10 + Math.random() * 40); }
+      const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(1, 1); return t;
+    })();
+    const laneMat = new THREE.MeshPhysicalMaterial({
+      map: woodTex, roughnessMap: roughTex, roughness: 1.0, metalness: 0.0,
+      clearcoat: 1.0, clearcoatRoughness: 0.08, envMap: this.moodyEnv || null, envMapIntensity: 0.85,
+      color: 0xffffff,
+    });
+    this.laneOverlayMat = laneMat;
+    const LENGTH = 18.95, ZC = -LENGTH / 2;
+    const centers = [-1.932, 0, 1.880, 3.812];
+    const laneGeo = new THREE.PlaneGeometry(LANE.width, LENGTH);
+    this.amberLanes = [];
+    for (const cx of centers) {
+      const m = new THREE.Mesh(laneGeo, laneMat);
+      m.rotation.x = -Math.PI / 2; m.position.set(cx, 0.0035, ZC); m.receiveShadow = true; m.renderOrder = 1;
+      this.scene.add(m); this.amberLanes.push(m);
+    }
+    // v1.4: regulation range markings — red foul line, approach dots (1.85 m), 7 targeting arrows (4.6 m)
+    const decalTex = canvasTex(512, 2048, (ctx, W, H) => {
+      ctx.clearRect(0, 0, W, H);
+      const zToY = (z) => (z / -6.2) * H;
+      const xToU = (x) => ((x + LANE.width / 2) / LANE.width) * W;
+      ctx.fillStyle = '#c9341f'; ctx.fillRect(0, zToY(-0.03) - 7, W, 14);
+      ctx.fillStyle = 'rgba(32,15,5,0.92)';
+      for (const x of [-0.38, -0.25, -0.13, 0, 0.13, 0.25, 0.38]) { ctx.beginPath(); ctx.arc(xToU(x), zToY(-1.85), 8, 0, Math.PI * 2); ctx.fill(); }
+      for (const x of [-0.46, -0.31, -0.155, 0, 0.155, 0.31, 0.46]) {
+        const cx2 = xToU(x), cy2 = zToY(-4.6);
+        ctx.beginPath(); ctx.moveTo(cx2, cy2 - 40); ctx.lineTo(cx2 + 17, cy2 + 24); ctx.lineTo(cx2 - 17, cy2 + 24); ctx.closePath(); ctx.fill();
+      }
+      ctx.fillStyle = 'rgba(32,15,5,0.6)';
+      for (const x of [-0.50, 0.50]) { ctx.beginPath(); ctx.arc(xToU(x), zToY(-2.55), 5, 0, Math.PI * 2); ctx.fill(); }
+    });
+    decalTex.anisotropy = 8;
+    const decalMat = new THREE.MeshBasicMaterial({ map: decalTex, transparent: true, depthWrite: false, toneMapped: false });
+    for (const cx of centers) {
+      const d = new THREE.Mesh(new THREE.PlaneGeometry(LANE.width, 6.2), decalMat);
+      d.rotation.x = -Math.PI / 2; d.position.set(cx, 0.0052, -3.1); d.renderOrder = 2; this.scene.add(d);
+    }
+    // warm amber approach floor (foul line → ball return) so the bowler stands on oiled maple too
+    try {
+      const appMap = woodTex.clone(); appMap.needsUpdate = true; appMap.wrapS = appMap.wrapT = THREE.RepeatWrapping; appMap.repeat.set(14, 1.4);
+      const appMat = new THREE.MeshPhysicalMaterial({ map: appMap, color: 0xd8b98c, roughness: 0.22, metalness: 0.0, clearcoat: 0.6, clearcoatRoughness: 0.14, envMap: this.moodyEnv || null, envMapIntensity: 0.65 });
+      const ap = new THREE.Mesh(new THREE.PlaneGeometry(7.75, 1.88), appMat);
+      ap.rotation.x = -Math.PI / 2; ap.position.set(0.94, 0.0032, 0.95); ap.receiveShadow = true; ap.renderOrder = 1;
+      this.scene.add(ap);
+    } catch (_) {}
+    // glossy dark-metal gutter channels (half-pipe look: bottom + two side walls), metalness 0.7 · roughness 0.3
+    const gutMat = new THREE.MeshPhysicalMaterial({ color: 0x232830, metalness: 0.7, roughness: 0.3, clearcoat: 0.4, clearcoatRoughness: 0.18, envMap: this.moodyEnv || null, envMapIntensity: 0.9 });
+    this.gutterMat = gutMat;
+    const GLEN = 19.5, GZC = -GLEN / 2;
+    const gBot = new THREE.BoxGeometry(0.235, 0.012, GLEN);
+    const gIn = new THREE.BoxGeometry(0.012, 0.05, GLEN);
+    const gOut = new THREE.BoxGeometry(0.012, 0.11, GLEN);
+    for (const cx of centers) {
+      for (const sx of [-1, 1]) {
+        const g = new THREE.Group();
+        const b = new THREE.Mesh(gBot, gutMat); b.position.y = -0.032; b.receiveShadow = true; g.add(b);
+        const iw = new THREE.Mesh(gIn, gutMat); iw.position.set(-0.111, -0.006, 0); iw.receiveShadow = true; g.add(iw);
+        const ow = new THREE.Mesh(gOut, gutMat); ow.position.set(0.111, 0.022, 0); ow.receiveShadow = true; g.add(ow);
+        g.position.set(cx + sx * 0.678, 0, GZC);
+        this.scene.add(g);
+      }
+    }
+    // pin-deck gold LED strip at the back of the deck (glows a little brighter on strike / spare)
+    const stripMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffc46a).multiplyScalar(2.2), toneMapped: true });
+    this.deckStripMat = stripMat;
+    const strip = new THREE.Mesh(new THREE.PlaneGeometry(0.98, 0.045), stripMat);
+    strip.position.set(0, 0.44, LANE.headPinZ - 0.115);
+    this.scene.add(strip);
+  }
+
+  /** v1.4 — strong contact AO decals: under the ball, under each of the 10 pins, around every ball return. */
+  _buildAO() {
+    const aoCanvas = document.createElement('canvas'); aoCanvas.width = aoCanvas.height = 128;
+    const c = aoCanvas.getContext('2d');
+    const gr = c.createRadialGradient(64, 64, 4, 64, 64, 62);
+    gr.addColorStop(0, 'rgba(0,0,0,0.92)'); gr.addColorStop(0.45, 'rgba(0,0,0,0.55)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+    c.fillStyle = gr; c.fillRect(0, 0, 128, 128);
+    const aoTex = new THREE.CanvasTexture(aoCanvas);
+    this.aoTex = aoTex;
+    const aoMat = (op) => new THREE.MeshBasicMaterial({ map: aoTex, transparent: true, opacity: op, depthWrite: false, toneMapped: false });
+    // ball contact shadow
+    this.ballShadow = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.62), aoMat(0.9));
+    this.ballShadow.rotation.x = -Math.PI / 2; this.ballShadow.position.set(0, 0.0075, 0.06); this.ballShadow.renderOrder = 3;
+    this.scene.add(this.ballShadow);
+    // 10 pin contact shadows
+    for (let id = 1; id <= 10; id++) {
+      const s = new THREE.Mesh(new THREE.PlaneGeometry(0.4, 0.4), aoMat(0.85));
+      s.rotation.x = -Math.PI / 2; s.renderOrder = 3;
+      const h = this.pinHome[id]; s.position.set(h.x, 0.008, h.z); s.visible = false;
+      this.scene.add(s); this.pinShadows[id] = s;
+    }
+    // ball-return base AO (3 returns at x ≈ -0.98 / 0.94 / 2.85, z 0.03..1.71)
+    for (const rx of [-0.977, 0.937, 2.852]) {
+      const s = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 2.15), aoMat(0.8));
+      s.rotation.x = -Math.PI / 2; s.position.set(rx, 0.009, 0.87); s.renderOrder = 2;
+      this.scene.add(s);
+    }
+  }
+
+  /** v1.4 — restrained UnrealBloom: only lamps / LED lines / monitors / deck strip bloom. Auto-fallback on error. */
+  _buildBloom() {
+    try {
+      const renderer = this.app.renderer; if (!renderer) return;
+      const w = this.app.width || innerWidth, h = this.app.height || innerHeight;
+      const composer = new EffectComposer(renderer);
+      composer.addPass(new RenderPass(this.scene, this.camera));
+      const bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.20, 0.28, 1.95);
+      composer.addPass(bloom);
+      composer.addPass(new OutputPass());
+      this.composer = composer; this.bloomPass = bloom;
+      this.resize(w, h);
+    } catch (e) {
+      console.warn('[bowling] bloom composer unavailable — plain render', e);
+      this.composer = null; this.bloomBroken = true;
+    }
+  }
+
+  /** Render the bowling stage through the bloom composer (falls back to a plain render on any error). */
+  render(renderer) {
+    if (this.composer && !this.bloomBroken) {
+      try { this.composer.render(); return; }
+      catch (e) { console.warn('[bowling] composer render failed — fallback', e); this.bloomBroken = true; }
+    }
+    renderer.render(this.scene, this.camera);
+  }
+
+  /** v1.4 — dotted brass/ivory predicted hook-curve guide on the lane (0 → ~10 m ahead). */
+  _buildGuide() {
+    const g = new THREE.Group(); g.visible = false;
+    const dotGeo = new THREE.CircleGeometry(0.019, 12);
+    const glowGeo = new THREE.CircleGeometry(0.04, 12);
+    this._guideDots = [];
+    const N = 30;
+    for (let i = 0; i < N; i++) {
+      const mat = new THREE.MeshBasicMaterial({ color: 0xffe9c4, transparent: true, opacity: 0.7, depthWrite: false, toneMapped: false });
+      const d = new THREE.Mesh(dotGeo, mat); d.rotation.x = -Math.PI / 2; d.renderOrder = 5;
+      g.add(d);
+      const gm = new THREE.MeshBasicMaterial({ color: 0xd4a259, transparent: true, opacity: 0.16, depthWrite: false, toneMapped: false });
+      const gl = new THREE.Mesh(glowGeo, gm); gl.rotation.x = -Math.PI / 2; gl.renderOrder = 4;
+      g.add(gl);
+      this._guideDots.push({ d, gl, mat, gm });
+    }
+    this.guideGroup = g;
+    this.scene.add(g);
+  }
+
+  _updateGuide() {
+    const g = this.guideGroup; if (!g) return;
+    const visible = this.showGuide && this.state === 'aim' && this.rules && !this.rules.isAI() && this._myTurn() && !this.pinsetter && !this.ballReturn;
+    g.visible = visible;
+    if (!visible) return;
+    // path: x(z) = x0 + ½·a·t², t = (z0 − z)/v, lateral accel a = −spin·K (matches the physics hook direction: +spin curls left)
+    const x0 = this.aim.x, z0 = this.aim.z - 0.12, v = Math.max(2, ballSpeed(this.aim.power));
+    const spin = this.aim.spin || 0;
+    const K = 0.60;
+    const a = -spin * K;
+    const zEnd = Math.max(z0 - 10.5, -10.6);
+    const n = this._guideDots.length;
+    for (let i = 0; i < n; i++) {
+      const k = (i + 1) / n;
+      const z = z0 + (zEnd - z0) * k;
+      const t = (z0 - z) / v;
+      const x = clamp(x0 + 0.5 * a * t * t, -LANE.halfWidth + 0.05, LANE.halfWidth - 0.05);
+      const fade = Math.pow(1 - k, 0.55);
+      const o = this._guideDots[i];
+      o.d.position.set(x, 0.012, z); o.gl.position.set(x, 0.011, z);
+      const sc = 0.72 + 0.5 * fade;
+      o.d.scale.setScalar(sc); o.gl.scale.setScalar(sc);
+      o.mat.opacity = 0.30 + 0.5 * fade;
+      o.gm.opacity = 0.10 + 0.16 * fade;
+    }
+  }
+
+  /** v1.4 — gold light flash on the pin deck for strike / spare (plus coin floating badge handled in main). */
+  triggerDeckFlash(strength = 1) {
+    this.deckFlash = Math.min(1.4, strength);
+  }
+
+  resize(w, h) {
+    this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
+    if (this.composer) {
+      try {
+        const pr = Math.min(window.devicePixelRatio || 1, (w < 800 || h < 520) ? 1.25 : 1.6);
+        this.composer.setPixelRatio(pr);
+        this.composer.setSize(w, h);
+        if (this.bloomPass) this.bloomPass.setSize(Math.max(2, Math.round(w * pr * 0.5)), Math.max(2, Math.round(h * pr * 0.5)));
+      } catch (_) {}
+    }
+  }
 }

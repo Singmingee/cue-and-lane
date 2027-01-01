@@ -54,6 +54,16 @@ export const SFX = {
   ui_glitch: 'assets/sfx/ui_glitch.mp3',
   arcade_bleep: 'assets/sfx/arcade_bleep.mp3',
   hit_plate: 'assets/sfx/hit_plate.mp3',
+  // ---- v1.4 layered real one-shots ----
+  pool_tip: 'assets/sfx/pool_tip.mp3',
+  pool_clack_hi: 'assets/sfx/pool_clack_hi.mp3',
+  pool_cushion_heavy: 'assets/sfx/pool_cushion_heavy.mp3',
+  pool_pocket_drop: 'assets/sfx/pool_pocket_drop.mp3',
+  bowl_crack: 'assets/sfx/bowl_crack.mp3',
+  bowl_scatter_a: 'assets/sfx/bowl_scatter_a.mp3',
+  bowl_scatter_b: 'assets/sfx/bowl_scatter_b.mp3',
+  bowl_scatter_c: 'assets/sfx/bowl_scatter_c.mp3',
+  bowl_gutter_thud: 'assets/sfx/bowl_gutter_thud.mp3',
 };
 
 /**
@@ -225,7 +235,15 @@ export class AudioManager {
       src.playbackRate.value = rate0;
       const g = this.ctx.createGain();
       g.gain.value = this.effectiveVolume(name, opts);
-      src.connect(g); g.connect(opts.bus || this.master);
+      // v1.4: optional per-shot low-pass so hit brightness tracks impact strength (soft taps are duller, breaks crack)
+      if (opts.cutoff) {
+        try {
+          const f = this.ctx.createBiquadFilter(); f.type = 'lowpass'; f.Q.value = 0.6;
+          f.frequency.value = Math.max(200, Math.min(18000, opts.cutoff));
+          src.connect(f); f.connect(g);
+        } catch (_) { src.connect(g); }
+      } else src.connect(g);
+      g.connect(opts.bus || this.master);
       src.start(this.ctx.currentTime + (opts.delay ?? 0));
       this.stats.played++; this.stats.byName[name] = (this.stats.byName[name] || 0) + 1;
     } catch (e) { console.warn('[audio] play failed', name, e); }
