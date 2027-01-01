@@ -782,10 +782,12 @@ body.stage-hidden #stage-canvas { opacity: 0; }
 
 /* ---------------- FX popups (pocket chip · coin badge) ---------------- */
 .fx-layer { position: absolute; inset: 0; z-index: 8; pointer-events: none !important; overflow: hidden; }
-.fx-pop { position: absolute; left: 50%; top: 34%; transform: translate(-50%, -50%); font-family: var(--font-display); font-weight: 800; font-size: clamp(20px, 2.6vw, 34px); color: var(--brass-hi); text-shadow: 0 2px 16px rgba(0, 0, 0, 0.8); white-space: nowrap; animation: fxPop 1.15s cubic-bezier(0.2, 0.8, 0.2, 1) forwards; }
+.fx-pop { position: absolute; left: 50%; top: 34%; transform: translate(-50%, -50%); font-family: var(--font-display); font-weight: 800; font-size: clamp(20px, 2.6vw, 34px); color: var(--brass-hi); text-shadow: 0 2px 16px rgba(0, 0, 0, 0.8); white-space: nowrap; animation: fxPopMove 1.15s cubic-bezier(0.2, 0.8, 0.2, 1) forwards, fxPopElastic 0.52s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
 .fx-pop.ivory { color: #fff6e4; }
-@keyframes fxPop { 0% { opacity: 0; transform: translate(-50%, -30%) scale(0.7); } 16% { opacity: 1; transform: translate(-50%, -50%) scale(1.1); } 66% { opacity: 1; transform: translate(-50%, -60%) scale(1); } 100% { opacity: 0; transform: translate(-50%, -84%) scale(0.95); } }
-.fx-coin { position: absolute; left: 50%; bottom: 30%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 8px; padding: 9px 20px; border-radius: 999px; background: linear-gradient(180deg, #f6d28f, #d4a259); color: #1c1206; font-family: var(--font-display); font-weight: 800; font-size: clamp(18px, 2vw, 24px); box-shadow: 0 12px 34px rgba(0, 0, 0, 0.45), 0 0 26px rgba(231, 189, 125, 0.35); animation: fxCoin 2s cubic-bezier(0.2, 0.8, 0.2, 1) forwards; white-space: nowrap; }
+/* v1.7 — elastic ease-out-back popups (strike · spare · tricky pocket · turn notice) */
+@keyframes fxPopMove { 0% { opacity: 0; transform: translate(-50%, -26%); } 16% { opacity: 1; transform: translate(-50%, -50%); } 66% { opacity: 1; transform: translate(-50%, -60%); } 100% { opacity: 0; transform: translate(-50%, -88%); } }
+@keyframes fxPopElastic { 0% { scale: 0.55; } 100% { scale: 1; } }
+.fx-coin { position: absolute; left: 50%; bottom: 30%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 8px; padding: 9px 20px; border-radius: 999px; background: linear-gradient(180deg, #f6d28f, #d4a259); color: #1c1206; font-family: var(--font-display); font-weight: 800; font-size: clamp(18px, 2vw, 24px); box-shadow: 0 12px 34px rgba(0, 0, 0, 0.45), 0 0 26px rgba(231, 189, 125, 0.35); animation: fxCoin 2s cubic-bezier(0.2, 0.8, 0.2, 1) forwards, fxPopElastic 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) both; white-space: nowrap; }
 .fx-coin .ic { width: 20px; height: 20px; stroke-width: 1.8; }
 @keyframes fxCoin { 0% { opacity: 0; transform: translateX(-50%) translateY(18px) scale(0.8); } 12% { opacity: 1; transform: translateX(-50%) translateY(0) scale(1.07); } 72% { opacity: 1; transform: translateX(-50%) translateY(-14px) scale(1); } 100% { opacity: 0; transform: translateX(-50%) translateY(-48px) scale(0.94); } }
 
@@ -1469,3 +1471,34 @@ textarea.adm-in.adm-ta { width: 100%; height: auto; padding: 8px 10px; resize: v
   .feat-ico { width: 30px; height: 30px; }
   .lobby-home-back, .back-main, .select-back { min-height: 36px; }
 }
+
+/* ================= v1.7 — power gauge tension (85–100% shake + warning glow) · elastic banners ================= */
+@keyframes uiTensionShake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  20% { transform: translate3d(-1.3px, 0.5px, 0); }
+  40% { transform: translate3d(1.2px, -0.6px, 0); }
+  60% { transform: translate3d(-1.0px, -0.4px, 0); }
+  80% { transform: translate3d(1.1px, 0.5px, 0); }
+}
+@keyframes powerGlow {
+  from { box-shadow: 0 0 0 1px rgba(255, 140, 90, 0.40), 0 0 16px rgba(255, 110, 60, 0.28), 0 12px 30px rgba(0, 0, 0, 0.45); }
+  to { box-shadow: 0 0 0 1px rgba(255, 175, 115, 0.90), 0 0 30px rgba(255, 120, 60, 0.60), 0 12px 30px rgba(0, 0, 0, 0.45); }
+}
+/* --- pool: left vertical power bar --- */
+.p14-power.tension { border-color: rgba(255, 150, 96, 0.88); animation: powerGlow 0.34s ease-in-out infinite alternate; }
+.p14-power.tension .p14-power-track { animation: uiTensionShake 0.09s linear infinite; border-color: rgba(255, 165, 115, 0.95); box-shadow: 0 0 12px rgba(255, 120, 70, 0.45); }
+.p14-power.tension .p14-power-fill { background: linear-gradient(180deg, #ffe1a4, #ff8e5f 52%, #c9382a); }
+.p14-power.tension .p14-power-thumb { box-shadow: 0 0 16px rgba(255, 126, 86, 1); background: #fff2e4; }
+.p14-power.tension .p14-power-val { color: #ffd9c9; }
+.p14-power.tension .p14-power-tag { color: #ffb08a; text-shadow: 0 0 10px rgba(255, 120, 70, 0.8); }
+/* --- bowling: bottom power / speed meter --- */
+.power-meter.tension { border-color: rgba(255, 150, 96, 0.88); box-shadow: 0 0 0 1px rgba(255, 140, 90, 0.5), 0 0 24px rgba(255, 110, 60, 0.4), inset 0 0 18px rgba(255, 100, 50, 0.18); }
+.power-meter.tension .pm-bar { animation: uiTensionShake 0.09s linear infinite; border-color: rgba(255, 165, 115, 0.95); box-shadow: 0 0 0 1px rgba(255, 145, 95, 0.65), 0 0 20px rgba(255, 120, 60, 0.5) inset; }
+.power-meter.tension .pm-fill { background: linear-gradient(90deg, rgba(255, 150, 86, 0.55), #ffb066 52%, #ff6b4a); }
+.power-meter.tension .pm-thumb { box-shadow: 0 0 16px rgba(255, 130, 80, 1); background: #fff2e4; }
+.power-meter.tension .pm-speed b { color: #ffc2a0; text-shadow: 0 0 14px rgba(255, 120, 70, 0.6); }
+.power-meter.tension .pm-speed small { color: #ff9f7c; }
+/* --- elastic pop for banner notices (turn / pocket / outcome notices) --- */
+@keyframes bannerElastic { from { scale: 0.72; opacity: 0.2; } to { scale: 1; opacity: 1; } }
+.banner.elastic, .p14-banner.elastic { animation: bannerElastic 0.42s cubic-bezier(0.34, 1.56, 0.64, 1) both; }
+.power-meter.tension { animation: powerGlow 0.34s ease-in-out infinite alternate; }

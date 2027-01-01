@@ -4,19 +4,19 @@
  */
 import * as THREE from 'three';
 import { HDRLoader } from '../vendor/jsm/loaders/HDRLoader.js';
-import { AudioManager, JINGLE_VOL } from './audio.js?v=1.6';
-import { CRT } from './crt.js?v=1.6';
-import { PoolGame } from './pool-scene.js?v=1.6';
-import { BowlingGame } from './bowling-scene.js?v=1.6';
-import { HubStage } from './hub.js?v=1.6';
-import { POOL_MODES } from './pool-rules.js?v=1.6';
-import * as Net from './net.js?v=1.6';
-import { store as accountStore } from './account.js?v=1.6';
-import { initAccountUI, refreshAccountUI } from './account-ui.js?v=1.6';
-import { initAdmin } from './admin.js?v=1.6';
-import { initProgressionUI, refreshProgressUI, maybeShowWhatsNew } from './progression-ui.js?v=1.6';
-import { Presence } from './presence.js?v=1.6';
-import { countBowlingMarks } from './account.js?v=1.6';
+import { AudioManager, JINGLE_VOL } from './audio.js?v=1.7';
+import { CRT } from './crt.js?v=1.7';
+import { PoolGame } from './pool-scene.js?v=1.7';
+import { BowlingGame } from './bowling-scene.js?v=1.7';
+import { HubStage } from './hub.js?v=1.7';
+import { POOL_MODES } from './pool-rules.js?v=1.7';
+import * as Net from './net.js?v=1.7';
+import { store as accountStore } from './account.js?v=1.7';
+import { initAccountUI, refreshAccountUI } from './account-ui.js?v=1.7';
+import { initAdmin } from './admin.js?v=1.7';
+import { initProgressionUI, refreshProgressUI, maybeShowWhatsNew } from './progression-ui.js?v=1.7';
+import { Presence } from './presence.js?v=1.7';
+import { countBowlingMarks } from './account.js?v=1.7';
 
 const $ = (id) => document.getElementById(id);
 const show = (el) => el && el.classList.remove('hidden');
@@ -358,7 +358,7 @@ function tick(dt) {
   if (app.onFrame) { try { app.onFrame(dt); } catch (e) { console.warn(e); } }
   if (!app.renderer) return;
   if (stage === 'hub' || document.body.classList.contains('stage-hidden')) return;   // menu screens: the hero background covers the canvas
-  if (stage === 'pool') { pool.update(dt); app.renderer.render(pool.scene, pool.camera); }
+  if (stage === 'pool') { pool.update(dt); pool.render ? pool.render(app.renderer) : app.renderer.render(pool.scene, pool.camera); }
   else if (stage === 'bowl') { bowling.update(dt); bowling.render ? bowling.render(app.renderer) : app.renderer.render(bowling.scene, bowling.camera); }
 }
 
@@ -378,7 +378,7 @@ window.__qaAdvance = (sec) => {
 window.__qaRender = () => {
   if (!app.renderer) return;
   if (stage === 'hub') return;
-  if (stage === 'pool') { app.renderer.render(pool.scene, pool.camera); }
+  if (stage === 'pool') { pool.render ? pool.render(app.renderer) : app.renderer.render(pool.scene, pool.camera); }
   else if (stage === 'bowl') { bowling.render ? bowling.render(app.renderer) : app.renderer.render(bowling.scene, bowling.camera); }
 };
 
@@ -895,7 +895,11 @@ function updateNickUI() {
 function banner(which, msg, dur = 2) {
   const el = $(which === 'pool' ? 'pool-msg' : 'bowl-msg');
   if (!el) return;
-  el.textContent = msg; el.classList.add('show');
+  el.textContent = msg;
+  // v1.7: re-trigger the elastic pop (ease-out-back) on every new announcement
+  el.classList.remove('show', 'elastic');
+  void el.offsetWidth;
+  el.classList.add('show', 'elastic');
   clearTimeout(bannerTimers[which]);
   if (dur > 0) bannerTimers[which] = setTimeout(() => el.classList.remove('show'), dur * 1000);
   if (which === 'bowl' && bowling) {
@@ -955,7 +959,8 @@ function poolPowerUI(s) {
   if (val) val.textContent = pct;
   const tag = $('pool-power-tag'), box = $('pool-power-ui');
   if (tag) tag.textContent = pct >= 86 ? '브레이크!' : pct >= 60 ? '강하게' : pct >= 35 ? '보통' : '부드럽게';
-  if (box) box.classList.toggle('break', pct >= 86);
+  const hot = pct >= 85 && (s.state === undefined || s.state === 'aim');
+  if (box) { box.classList.toggle('break', pct >= 86); box.classList.toggle('tension', hot); }
   const slider = $('pool-power'); if (slider && document.activeElement !== slider) slider.value = pct;
   const track = $('pool-power-track'); if (track) track.setAttribute('aria-valuenow', String(pct));
 }
@@ -1092,7 +1097,9 @@ function bowlPowerUI(s) {
   set('bowl-pm-fill', 'width', pct.toFixed(1) + '%');
   set('bowl-pm-thumb', 'left', pct.toFixed(1) + '%');
   const num = $('bowl-speed-num'); if (num) num.textContent = speed.toFixed(1);
-  const bar = $('bowl-pm-bar'); if (bar) bar.classList.toggle('best', pct >= 57 && pct <= 79);
+  const hot = pct >= 85 && s.state === 'aim' && s.canThrow !== false;
+  const bar = $('bowl-pm-bar'); if (bar) { bar.classList.toggle('best', pct >= 57 && pct <= 79); bar.classList.toggle('tension', hot); }
+  const meter = $('bowl-power-meter'); if (meter) meter.classList.toggle('tension', hot);
   const slider = $('bowl-spin');
   const sp = clamp(s.spin !== undefined ? s.spin : 0.15, -SPIN_MAX, SPIN_MAX);
   if (slider && document.activeElement !== slider) slider.value = Math.round((sp / SPIN_MAX) * 100);

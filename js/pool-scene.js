@@ -4,9 +4,13 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
-import { PoolPhysics, makePocketTable, makeCaromTable, powerToSpeed, speedToPower } from './pool-physics.js?v=1.6';
-import { PoolRules, chooseAIShot, POOL_MODES, POCKET_LABELS as POCKET_NAMES, isSolid, isStripe } from './pool-rules.js?v=1.6';
-import { CUE_SKINS, findSkin } from './skins.js?v=1.6';
+import { PoolPhysics, makePocketTable, makeCaromTable, powerToSpeed, speedToPower } from './pool-physics.js?v=1.7';
+import { PoolRules, chooseAIShot, POOL_MODES, POCKET_LABELS as POCKET_NAMES, isSolid, isStripe } from './pool-rules.js?v=1.7';
+import { CUE_SKINS, findSkin } from './skins.js?v=1.7';
+import { EffectComposer } from '../vendor/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from '../vendor/jsm/postprocessing/RenderPass.js';
+import { OutputPass } from '../vendor/jsm/postprocessing/OutputPass.js';
+import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=1.7';
 
 export const FELT_Y = 0.7614; // measured felt surface height of pool_table.glb (metres)
 // v1.2 cue power curve lives in pool-physics.js (powerToSpeed / speedToPower) so Node tests can import it
@@ -150,6 +154,12 @@ export class PoolGame {
     this._camLock = false;
     this.baseFov = 44;
     this.shake = 0; this.slowmoT = 0;   // v1.4: break camera shake + 8-ball slow-mo
+    // ---- v1.7: game-feel · cinematic post-processing · volumetric · match-point slow-mo
+    this.hitStop = 0; this.timeScale = 1; this.matchSlow = null; this._cineW = 0; this._matchPocket = -1;
+    this.lightPulse = 0; this.lightPulseT = 0; this.lightPulseDur = 0.78; this.lightPulseAmt = 0.26;
+    this.composer = null; this.cinemaPass = null; this.cinemaBroken = false; this.gfxHigh = true;
+    this.dustMotes = null; this.lightCones = []; this.sparkPool = null; this.dustPool = null;
+    this._baize = null; this._walnut = null; this._dynFov = 0;
   }
 
   isOnline() { return !!this.multi; }
@@ -158,6 +168,7 @@ export class PoolGame {
 
   async init() {
     const R = this.app.renderer;
+    this.gfxHigh = !(this.app && this.app.gfxLow);
     this.scene.environment = this.app.envMap;
     this.scene.background = this.app.envMap;
     this._envBg = this.scene.background;
@@ -178,6 +189,7 @@ export class PoolGame {
     this.pocketTableGroup = table.scene;
     this.pocketTableGroup.traverse((o) => {
       if (o.isMesh) {
+        if (o.geometry && o.geometry.attributes && o.geometry.attributes.position && o.geometry.attributes.position.count >= 10000) this.tableMesh = o;
         o.castShadow = true; o.receiveShadow = true;
         if (o.material) {
           const m = o.material;
@@ -268,6 +280,8 @@ export class PoolGame {
     this.scene.add(this.remoteLine, this.remoteDot);
     // ---- v1.4 UE5 realism: felt cloth overlay + bump + cushion AO + pocket metal rings + ball contact AO + FX
     this._buildPoolUE5();
+    // ---- v1.7 Steam-indie PBR resurface · diamond sights · volumetric dust/cones · pooled particles
+    this._buildPoolV17();
     // ---- ball sprite pool
     this.ballRoot = new THREE.Group(); this.scene.add(this.ballRoot);
     this.ready = true;
@@ -530,10 +544,10 @@ export class PoolGame {
     const T = POCKET_TABLE;
     const g = new THREE.Group();
     this.pocketOverlay = g; this.scene.add(g);
-    // 1) deep tournament-green cloth with fine woven-fibre bumpMap (roughness 0.9 · metalness 0)
-    const feltMap = tex.felt.clone(); feltMap.needsUpdate = true; feltMap.wrapS = feltMap.wrapT = THREE.RepeatWrapping; feltMap.repeat.set(2.2, 4.2);
-    const feltBump = this._feltBumpTex(5.5, 10.5);
-    const clothMat = new THREE.MeshStandardMaterial({ map: feltMap, bumpMap: feltBump, bumpScale: 0.026, color: 0x0d5a32, roughness: 0.9, metalness: 0.0, envMapIntensity: 0.18 });
+    // 1) v1.7 — deep tournament-green WOOL BAIZE: procedural CanvasTexture Albedo + Normal + Roughness
+    //    (micro-fuzz · directional nap · slight colour variation · chalk wear at the break spot · head string & spots)
+    const bz = this._buildBaizeTextures();
+    const clothMat = new THREE.MeshStandardMaterial({ map: bz.map, normalMap: bz.normalMap, normalScale: new THREE.Vector2(0.34, 0.34), roughnessMap: bz.roughnessMap, roughness: 1.0, metalness: 0.0, color: 0xffffff, envMapIntensity: 0.14 });
     this.poolClothMat = clothMat;
     const cloth = new THREE.Mesh(new THREE.PlaneGeometry(T.hx * 2, T.hz * 2), clothMat);
     cloth.rotation.x = -Math.PI / 2; cloth.position.set(0, FELT_Y + 0.0012, 0); cloth.receiveShadow = true; cloth.renderOrder = 1;
@@ -618,21 +632,20 @@ export class PoolGame {
     this.scene.add(m); this.ballAO[id] = m; return m;
   }
 
-  /** Soft 3D spark / glow burst on the felt or at a pocket mouth. */
+  /** Soft 3D spark / glow burst on the felt or at a pocket mouth (v1.7: pooled additive particles). */
   _burst(x, z, color = 0xffd27a, n = 26, power = 1) {
     try {
-      if (this.app && this.app.gfxLow) n = Math.max(6, Math.round(n * 0.45));   // v1.5 low graphics: light particles
-      const posArr = new Float32Array(n * 3), vel = [];
-      for (let i = 0; i < n; i++) {
-        posArr[i * 3] = x; posArr[i * 3 + 1] = FELT_Y + 0.03; posArr[i * 3 + 2] = z;
+      if (!this.sparkPool) return;
+      const cnt = this._fxCount(n);
+      const c = new THREE.Color(color);
+      for (let i = 0; i < cnt; i++) {
         const a = Math.random() * Math.PI * 2, sp = (0.25 + Math.random() * 0.75) * power;
-        vel.push({ x: Math.cos(a) * sp, y: 0.35 + Math.random() * 0.85 * power, z: Math.sin(a) * sp });
+        this.sparkPool.spawn(
+          x + (Math.random() - 0.5) * 0.012, FELT_Y + 0.03, z + (Math.random() - 0.5) * 0.012,
+          Math.cos(a) * sp, 0.35 + Math.random() * 0.85 * power, Math.sin(a) * sp,
+          0.42 + Math.random() * 0.26, c.r, c.g, c.b, 3.2, 1.5,
+        );
       }
-      const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
-      const mat = new THREE.PointsMaterial({ color, map: this.sparkTex || null, size: 0.055 * (0.8 + power * 0.35), transparent: true, opacity: 0.95, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true, toneMapped: false });
-      const pts = new THREE.Points(geo, mat); pts.frustumCulled = false; pts.renderOrder = 9;
-      this.scene.add(pts);
-      this.bursts.push({ pts, vel, t: 0, life: 0.62 });
     } catch (_) {}
   }
 
@@ -653,6 +666,387 @@ export class PoolGame {
         try { b.pts.geometry.dispose(); b.pts.material.dispose(); } catch (_) {}
         this.bursts.splice(i, 1);
       }
+    }
+    // v1.7 pooled particle emitters (dust motes drift in update() so they also move during hit-stop)
+    try { if (this.sparkPool) this.sparkPool.update(dt); } catch (_) {}
+    try { if (this.dustPool) this.dustPool.update(dt); } catch (_) {}
+  }
+
+  /* =====================================================================================
+     v1.7 — Steam-indie PBR resurface · diamond sights · volumetric dust/cones · pooled particles · cinema pass
+     ===================================================================================== */
+  _fxCount(n) { const low = this.app && this.app.gfxLow; return low ? Math.max(2, Math.round(n * 0.45)) : n; }
+
+  _buildPoolV17() {
+    try { this._ressurfaceTable(); } catch (e) { console.warn('[pool] table resurface failed', e); }
+    try { this._buildSights(); } catch (e) { console.warn('[pool] sights failed', e); }
+    try { this._buildPoolAtmosphere(); } catch (e) { console.warn('[pool] atmosphere failed', e); }
+    try { this._buildCinema(); } catch (e) { console.warn('[pool] cinema failed', e); }
+  }
+
+  /** v1.7 — procedural wool baize PBR maps (albedo + normal + roughness). One shared set per table. */
+  _buildBaizeTextures() {
+    if (this._baize) return this._baize;
+    const T = POCKET_TABLE; const hx = T.hx, hz = T.hz;
+    const W = 512, H = 1024;
+    let s = 0x5eed17; const rnd = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
+    const px = (x) => ((x + hx) / (2 * hx)) * W;
+    const py = (z) => ((z + hz) / (2 * hz)) * H;   // canvas top row = far end (z = -hz), bottom = near end (z = +hz)
+
+    // ---------- 1) albedo: deep tournament green + wool micro-fuzz + directional nap + chalk wear + markings
+    const alb = document.createElement('canvas'); alb.width = W; alb.height = H;
+    const a = alb.getContext('2d');
+    const bg = a.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#06341c'); bg.addColorStop(0.5, '#083e22'); bg.addColorStop(1, '#06311a');
+    a.fillStyle = bg; a.fillRect(0, 0, W, H);
+    for (let i = 0; i < 90; i++) {
+      const gx = rnd() * W, gy = rnd() * H, r = 30 + rnd() * 110;
+      const gr = a.createRadialGradient(gx, gy, 0, gx, gy, r);
+      gr.addColorStop(0, rnd() < 0.5 ? 'rgba(30,110,62,0.12)' : 'rgba(2,24,12,0.12)');
+      gr.addColorStop(1, 'rgba(0,0,0,0)');
+      a.fillStyle = gr; a.fillRect(gx - r, gy - r, r * 2, r * 2);
+    }
+    for (let i = 0; i < 260; i++) {
+      const gx = rnd() * W, gy = rnd() * H, len = 40 + rnd() * 180;
+      a.strokeStyle = rnd() < 0.5 ? 'rgba(255,255,255,0.030)' : 'rgba(0,0,0,0.045)';
+      a.lineWidth = 1; a.beginPath(); a.moveTo(gx, gy); a.lineTo(gx + (rnd() - 0.5) * 6, gy + len); a.stroke();
+    }
+    for (let i = 0; i < 7000; i++) {
+      const gx = rnd() * W, gy = rnd() * H;
+      a.fillStyle = rnd() < 0.5 ? `rgba(210,255,225,${(0.018 + rnd() * 0.04).toFixed(3)})` : `rgba(0,20,10,${(0.02 + rnd() * 0.045).toFixed(3)})`;
+      a.fillRect(gx, gy, 1 + rnd() * 1.2, 1 + rnd() * 1.2);
+    }
+    const spot = (x, z, r, alpha) => {
+      const g = a.createRadialGradient(px(x), py(z), 0, px(x), py(z), r);
+      g.addColorStop(0, `rgba(230,240,230,${alpha})`); g.addColorStop(0.65, `rgba(230,240,230,${(alpha * 0.55).toFixed(3)})`); g.addColorStop(1, 'rgba(230,240,230,0)');
+      a.fillStyle = g; a.beginPath(); a.arc(px(x), py(z), r, 0, TAU); a.fill();
+    };
+    // head string + spots
+    const hy = py(hz / 2);
+    a.strokeStyle = 'rgba(225,240,225,0.10)'; a.lineWidth = 2; a.beginPath(); a.moveTo(0, hy); a.lineTo(W, hy); a.stroke();
+    spot(0, hz / 2, 7, 0.24); spot(0, -hz / 2, 6, 0.20);
+    // chalk / break-zone wear around the head spot (very subtle pale dust)
+    spot(0, hz / 2, 46, 0.050); spot(0, hz / 2 - 0.16, 70, 0.032);
+    for (let i = 0; i < 260; i++) {
+      const ang = rnd() * TAU, rr = Math.pow(rnd(), 0.7) * 0.20;
+      const x = Math.cos(ang) * rr * 0.8, z = hz / 2 + Math.sin(ang) * rr;
+      a.fillStyle = `rgba(190,215,235,${(0.04 + rnd() * 0.05).toFixed(3)})`;
+      a.fillRect(px(x), py(z), 1 + rnd() * 1.5, 1 + rnd() * 1.5);
+    }
+    spot(0, -hz / 2, 36, 0.05);   // faint rack wear at the foot spot
+    const map = new THREE.CanvasTexture(alb);
+    map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 8; map.wrapS = map.wrapT = THREE.ClampToEdgeWrapping;
+
+    // ---------- 2) height → tangent-space normal (woven fibre + fuzz)
+    const HW = 256, HH = 512;
+    let s2 = 0x1234abcd; const r2 = () => { s2 = (Math.imul(s2, 1664525) + 1013904223) >>> 0; return s2 / 4294967296; };
+    const hn = new Float32Array(HW * HH);
+    for (let y = 0; y < HH; y++) for (let x = 0; x < HW; x++) {
+      const weave = Math.sin(x * 1.9 + Math.sin(y * 0.11) * 1.5) * 0.5 + Math.sin(y * 2.3) * 0.5;
+      hn[y * HW + x] = 128 + weave * 5 + (r2() - 0.5) * 16 + Math.sin(x * 0.05 + y * 0.03) * 8;
+    }
+    const ncv = document.createElement('canvas'); ncv.width = HW; ncv.height = HH;
+    const nx = ncv.getContext('2d'); const nimg = nx.createImageData(HW, HH);
+    for (let y = 0; y < HH; y++) for (let x = 0; x < HW; x++) {
+      const hl = hn[y * HW + Math.max(0, x - 1)], hr = hn[y * HW + Math.min(HW - 1, x + 1)];
+      const hu = hn[Math.max(0, y - 1) * HW + x], hd = hn[Math.min(HH - 1, y + 1) * HW + x];
+      const vx = (hl - hr) * 0.075, vy = -(hu - hd) * 0.075, vz = 1.0;
+      const l = Math.hypot(vx, vy, vz); const i = (y * HW + x) * 4;
+      nimg.data[i] = Math.round((vx / l * 0.5 + 0.5) * 255); nimg.data[i + 1] = Math.round((vy / l * 0.5 + 0.5) * 255);
+      nimg.data[i + 2] = Math.round((vz / l * 0.5 + 0.5) * 255); nimg.data[i + 3] = 255;
+    }
+    nx.putImageData(nimg, 0, 0);
+    const normalMap = new THREE.CanvasTexture(ncv);
+    normalMap.colorSpace = THREE.NoColorSpace; normalMap.anisotropy = 4; normalMap.wrapS = normalMap.wrapT = THREE.ClampToEdgeWrapping;
+
+    // ---------- 3) roughness (matte wool 0.90–0.96, worn/chalky areas slightly rougher)
+    const RW = 128, RH = 256;
+    let s3 = 0x0badee; const r3 = () => { s3 = (Math.imul(s3, 1664525) + 1013904223) >>> 0; return s3 / 4294967296; };
+    const rcv = document.createElement('canvas'); rcv.width = RW; rcv.height = RH;
+    const rx = rcv.getContext('2d'); const rimg = rx.createImageData(RW, RH);
+    for (let y = 0; y < RH; y++) for (let x = 0; x < RW; x++) {
+      const u = x / RW, v = y / RH;
+      const centre = 1 - Math.abs(u - 0.5) * 2;                      // worn 
+      const chalk = Math.max(0, 1 - Math.hypot((u - 0.5) * 1.5, (v - 0.75) * 4.5));
+      let g = 238 + (r3() - 0.5) * 14 + Math.sin(y * 1.7 + x * 0.2) * 2.5;
+      g += chalk * 6 - centre * 8;                                    // chalk dust rougher, polished centre slightly lower
+      g = Math.max(224, Math.min(248, g));
+      const i = (y * RW + x) * 4;
+      rimg.data[i] = rimg.data[i + 1] = rimg.data[i + 2] = Math.round(g); rimg.data[i + 3] = 255;
+    }
+    rx.putImageData(rimg, 0, 0);
+    const roughnessMap = new THREE.CanvasTexture(rcv);
+    roughnessMap.colorSpace = THREE.NoColorSpace; roughnessMap.wrapS = roughnessMap.wrapT = THREE.ClampToEdgeWrapping;
+
+    this._baize = { map, normalMap, roughnessMap };
+    return this._baize;
+  }
+
+  /** v1.7 — procedural varnished walnut / mahogany PBR maps for the wooden frame & rails. Grain runs along U. */
+  _buildWalnutTextures() {
+    if (this._walnut) return this._walnut;
+    const W = 512, H = 256;
+    let s = 0x77a1c0; const rnd = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
+    const alb = document.createElement('canvas'); alb.width = W; alb.height = H;
+    const a = alb.getContext('2d');
+    const bg = a.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, '#241009'); bg.addColorStop(0.45, '#3d1f0f'); bg.addColorStop(0.7, '#32180c'); bg.addColorStop(1, '#200e08');
+    a.fillStyle = bg; a.fillRect(0, 0, W, H);
+    // long wavy cathedral grain
+    for (let i = 0; i < 150; i++) {
+      const y0 = rnd() * H, amp = 2 + rnd() * 7, fr = 0.006 + rnd() * 0.014, ph = rnd() * 6.28;
+      a.strokeStyle = rnd() < 0.58 ? `rgba(20,8,3,${(0.10 + rnd() * 0.22).toFixed(3)})` : `rgba(232,160,92,${(0.05 + rnd() * 0.12).toFixed(3)})`;
+      a.lineWidth = 0.7 + rnd() * 1.8;
+      a.beginPath();
+      for (let x = 0; x <= W; x += 8) { const y = y0 + Math.sin(x * fr + ph) * amp; if (x === 0) a.moveTo(x, y); else a.lineTo(x, y); }
+      a.stroke();
+    }
+    // warm mahogany sheen streaks
+    for (let i = 0; i < 12; i++) {
+      const y0 = rnd() * H;
+      const g = a.createLinearGradient(0, y0 - 14, 0, y0 + 14);
+      g.addColorStop(0, 'rgba(190,110,52,0)'); g.addColorStop(0.5, `rgba(190,110,52,${(0.06 + rnd() * 0.07).toFixed(3)})`); g.addColorStop(1, 'rgba(190,110,52,0)');
+      a.fillStyle = g; a.fillRect(0, y0 - 14, W, 28);
+    }
+    // pores
+    for (let i = 0; i < 900; i++) { a.fillStyle = `rgba(12,5,2,${(0.10 + rnd() * 0.18).toFixed(3)})`; a.fillRect(rnd() * W, rnd() * H, 2 + rnd() * 6, 1); }
+    // fine micro scratches on the varnish
+    for (let i = 0; i < 26; i++) {
+      const x0 = rnd() * W, y0 = rnd() * H, len = 14 + rnd() * 46, ang = (rnd() - 0.5) * 1.6;
+      a.strokeStyle = `rgba(255,235,210,${(0.04 + rnd() * 0.08).toFixed(3)})`; a.lineWidth = 0.7;
+      a.beginPath(); a.moveTo(x0, y0); a.lineTo(x0 + Math.cos(ang) * len, y0 + Math.sin(ang) * len); a.stroke();
+    }
+    const map = new THREE.CanvasTexture(alb); map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 8; map.wrapS = map.wrapT = THREE.RepeatWrapping;
+
+    // normal map: grain ridges + pores
+    const HW = 256, HH = 128;
+    let s2 = 0x99c0de; const r2 = () => { s2 = (Math.imul(s2, 1664525) + 1013904223) >>> 0; return s2 / 4294967296; };
+    const hn = new Float32Array(HW * HH);
+    for (let y = 0; y < HH; y++) for (let x = 0; x < HW; x++) {
+      hn[y * HW + x] = Math.sin(y * 0.42 + Math.sin(x * 0.05) * 2.4) * 22 + (r2() - 0.5) * 40;
+    }
+    const ncv = document.createElement('canvas'); ncv.width = HW; ncv.height = HH;
+    const nx = ncv.getContext('2d'); const nimg = nx.createImageData(HW, HH);
+    for (let y = 0; y < HH; y++) for (let x = 0; x < HW; x++) {
+      const hl = hn[y * HW + Math.max(0, x - 1)], hr = hn[y * HW + Math.min(HW - 1, x + 1)];
+      const hu = hn[Math.max(0, y - 1) * HW + x], hd = hn[Math.min(HH - 1, y + 1) * HW + x];
+      const vx = (hl - hr) * 0.10, vy = -(hu - hd) * 0.10, vz = 1.0;
+      const l = Math.hypot(vx, vy, vz); const i = (y * HW + x) * 4;
+      nimg.data[i] = Math.round((vx / l * 0.5 + 0.5) * 255); nimg.data[i + 1] = Math.round((vy / l * 0.5 + 0.5) * 255);
+      nimg.data[i + 2] = Math.round((vz / l * 0.5 + 0.5) * 255); nimg.data[i + 3] = 255;
+    }
+    nx.putImageData(nimg, 0, 0);
+    const normalMap = new THREE.CanvasTexture(ncv); normalMap.colorSpace = THREE.NoColorSpace; normalMap.anisotropy = 4; normalMap.wrapS = normalMap.wrapT = THREE.RepeatWrapping;
+
+    // roughness variation (varnish: 0.26–0.52) + micro scratches
+    const RW = 128, RH = 64;
+    let s3 = 0x314159; const r3 = () => { s3 = (Math.imul(s3, 1664525) + 1013904223) >>> 0; return s3 / 4294967296; };
+    const rcv = document.createElement('canvas'); rcv.width = RW; rcv.height = RH;
+    const rx = rcv.getContext('2d'); const rimg = rx.createImageData(RW, RH);
+    for (let y = 0; y < RH; y++) for (let x = 0; x < RW; x++) {
+      let g = 118 + Math.sin(y * 0.5 + Math.sin(x * 0.09) * 2.2) * 14 + (r3() - 0.5) * 22;
+      g = Math.max(82, Math.min(150, g));
+      const i = (y * RW + x) * 4;
+      rimg.data[i] = rimg.data[i + 1] = rimg.data[i + 2] = Math.round(g); rimg.data[i + 3] = 255;
+    }
+    rx.putImageData(rimg, 0, 0);
+    const roughnessMap = new THREE.CanvasTexture(rcv); roughnessMap.colorSpace = THREE.NoColorSpace; roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
+
+    this._walnut = { map, normalMap, roughnessMap };
+    return this._walnut;
+  }
+
+  /** v1.7 — split the single-atlas GLB table into cloth cushions (baize, world-space UVs) and a procedural
+   *  varnished walnut frame. Removes the cushion triangles from the original geometry so nothing z-fights. */
+  _ressurfaceTable() {
+    const mesh = this.tableMesh; if (!mesh || !mesh.geometry) return;
+    const geo = mesh.geometry;
+    const posA = geo.attributes.position, norA = geo.attributes.normal;
+    if (!posA || !norA || !geo.index) return;
+    const idx = geo.index.array; const cnt = posA.count;
+    mesh.updateWorldMatrix(true, false);
+    const mw = mesh.matrixWorld; const nm = new THREE.Matrix3().getNormalMatrix(mw);
+    const wp = new Float32Array(cnt * 3), wn = new Float32Array(cnt * 3);
+    const v = new THREE.Vector3();
+    for (let i = 0; i < cnt; i++) {
+      v.fromBufferAttribute(posA, i).applyMatrix4(mw); wp[i * 3] = v.x; wp[i * 3 + 1] = v.y; wp[i * 3 + 2] = v.z;
+      v.fromBufferAttribute(norA, i).applyMatrix3(nm).normalize(); wn[i * 3] = v.x; wn[i * 3 + 1] = v.y; wn[i * 3 + 2] = v.z;
+    }
+    const nTri = idx.length / 3;
+    const isCush = (a, b, c) => {
+      // all three verts in the cushion band (below rail top 0.8078, above the felt) and inside the rail footprint
+      for (const k of [a, b, c]) { const y = wp[k * 3 + 1]; if (y < 0.7595 || y > 0.8078) return false; }
+      let xmin = 9, xmax = -9, zmin = 9, zmax = -9;
+      for (const k of [a, b, c]) { const x = Math.abs(wp[k * 3]), z = Math.abs(wp[k * 3 + 2]); if (x < xmin) xmin = x; if (x > xmax) xmax = x; if (z < zmin) zmin = z; if (z > zmax) zmax = z; }
+      // long side cushions (nose ≈ 0.564, rail wall starts 0.6048); ends (nose ≈ 1.124, rail wall 1.156)
+      if (xmin >= 0.550 && xmax <= 0.6048 && zmax <= 1.052) return true;
+      if (zmin >= 1.108 && zmax <= 1.156 && xmax <= 0.52) return true;
+      return false;
+    };
+    const cPos = [], cNor = [], cUv = [], wPos = [], wNor = [], wUv = [], wIdxRaw = [];
+    for (let t = 0; t < nTri; t++) {
+      const a = idx[t * 3], b = idx[t * 3 + 1], c = idx[t * 3 + 2];
+      if (isCush(a, b, c)) {
+        for (const k of [a, b, c]) {
+          const x = wp[k * 3], y = wp[k * 3 + 1], z = wp[k * 3 + 2], nx = wn[k * 3], ny = wn[k * 3 + 1], nz = wn[k * 3 + 2];
+          cPos.push(x, y, z); cNor.push(nx, ny, nz);
+          // world-space cloth UVs: along-rail u, across-cushion v (weave follows the rail)
+          if (Math.abs(x) > 0.5) cUv.push(z / 0.22 + 0.5, ((y - FELT_Y) + (0.604 - Math.abs(x)) * 0.7) / 0.22);
+          else cUv.push(x / 0.22 + 0.5, ((y - FELT_Y) + (1.156 - Math.abs(z)) * 0.7) / 0.22);
+        }
+      } else {
+        for (const k of [a, b, c]) {
+          const x = wp[k * 3], y = wp[k * 3 + 1], z = wp[k * 3 + 2], nx = wn[k * 3], ny = wn[k * 3 + 1], nz = wn[k * 3 + 2];
+          wPos.push(x, y, z); wNor.push(nx, ny, nz); wIdxRaw.push(a, b, c);
+          // wood UVs: grain (u) runs along the long axis of each rail / leg
+          let u, vv;
+          if (y < 0.70) { u = (x + z) / 0.9; vv = y / 0.16; }
+          else if (Math.abs(x) > 0.5 || Math.abs(z) < 1.0) { u = z / 0.9; vv = (ny > 0.55 ? x : y) / 0.16; }
+          else { u = x / 0.9; vv = (ny > 0.55 ? z : y) / 0.16; }
+          wUv.push(u, vv);
+        }
+      }
+    }
+    // cushion cloth mesh (world-space, added to the pocket-table overlay group)
+    if (cPos.length) {
+      const cgeo = new THREE.BufferGeometry();
+      cgeo.setAttribute('position', new THREE.Float32BufferAttribute(cPos, 3));
+      cgeo.setAttribute('normal', new THREE.Float32BufferAttribute(cNor, 3));
+      cgeo.setAttribute('uv', new THREE.Float32BufferAttribute(cUv, 2));
+      cgeo.computeBoundingSphere();
+      const bz = this._baize || this._buildBaizeTextures();
+      const cushMat = new THREE.MeshStandardMaterial({ map: bz.map, normalMap: bz.normalMap, normalScale: new THREE.Vector2(0.42, 0.42), roughnessMap: bz.roughnessMap, roughness: 1.0, metalness: 0.0, color: 0xe6efe6, envMapIntensity: 0.12 });
+      this.cushionClothMat = cushMat;
+      const cush = new THREE.Mesh(cgeo, cushMat);
+      cush.receiveShadow = true; cush.castShadow = false; cush.renderOrder = 1;
+      if (this.pocketOverlay) this.pocketOverlay.add(cush); else this.scene.add(cush);
+      this.cushionMesh = cush;
+    }
+    // walnut frame geometry (non-indexed world-space) replaces the atlas mesh
+    if (wPos.length) {
+      const wgeo = new THREE.BufferGeometry();
+      wgeo.setAttribute('position', new THREE.Float32BufferAttribute(wPos, 3));
+      wgeo.setAttribute('normal', new THREE.Float32BufferAttribute(wNor, 3));
+      wgeo.setAttribute('uv', new THREE.Float32BufferAttribute(wUv, 2));
+      wgeo.computeBoundingSphere();
+      const wt = this._walnut || this._buildWalnutTextures();
+      const walnutMat = new THREE.MeshPhysicalMaterial({
+        map: wt.map, normalMap: wt.normalMap, normalScale: new THREE.Vector2(0.32, 0.32), roughnessMap: wt.roughnessMap,
+        roughness: 1.0, metalness: 0.0, clearcoat: 0.16, clearcoatRoughness: 0.48, envMapIntensity: 0.55, color: 0xffffff,
+      });
+      this.poolWoodMat = walnutMat;
+      // NOTE: the GLB mesh sits deep inside a rotated/scaled node hierarchy — the remapped geometry is already in
+      // world space, so it lives on a fresh identity-transform mesh in the pocket overlay group and the atlas
+      // mesh is simply hidden. (Assigning it back to the GLB mesh would transform it twice.)
+      const wood = new THREE.Mesh(wgeo, walnutMat);
+      wood.name = 'poolWoodFrame'; wood.castShadow = true; wood.receiveShadow = true; wood.renderOrder = 0;
+      if (this.pocketOverlay) this.pocketOverlay.add(wood); else this.scene.add(wood);
+      this.woodMesh = wood;
+      mesh.visible = false;
+    }
+  }
+
+  /** v1.7 — mother-of-pearl diamond sights inlaid on the rail tops (6 per long rail · 3 per short rail). */
+  _buildSights() {
+    const T = POCKET_TABLE;
+    const geo = new THREE.CylinderGeometry(0.0068, 0.0072, 0.0016, 4);
+    const mat = new THREE.MeshStandardMaterial({ color: 0xf3e8cf, roughness: 0.22, metalness: 0.05, envMapIntensity: 1.15, emissive: 0x2a2418, emissiveIntensity: 0.3 });
+    const grp = new THREE.Group(); grp.name = 'railSights';
+    const add = (x, z, sx, sz) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, 0.8158, z); m.scale.set(sx, 1, sz); m.rotation.y = Math.PI / 4;
+      m.receiveShadow = false; grp.add(m);
+    };
+    const railX = 0.652, railZ = 1.196;   // measured centres of the flat rail tops (x 0.604..0.696 · z 1.156..1.246)
+    for (const sx of [-1, 1]) for (const k of [0.25, 0.5, 0.75]) { add(sx * railX, T.hz * k, 1.7, 0.95); add(sx * railX, -T.hz * k, 1.7, 0.95); }
+    for (const sz of [-1, 1]) { add(0, sz * railZ, 0.95, 1.7); add(-T.hx * 0.5, sz * railZ, 0.95, 1.7); add(T.hx * 0.5, sz * railZ, 0.95, 1.7); }
+    this.railSights = grp;
+    if (this.pocketOverlay) this.pocketOverlay.add(grp); else this.scene.add(grp);
+  }
+
+  /** v1.7 — pooled spark/dust emitters, floating dust motes under the pendant + soft volumetric light cones. */
+  _buildPoolAtmosphere() {
+    this.sparkPool = new ParticlePool(this.scene, { max: 192, size: 0.048, opacity: 0.95, renderOrder: 9 });
+    this.dustPool = new ParticlePool(this.scene, { max: 160, size: 0.022, opacity: 0.85, renderOrder: 9 });
+    this.dustMotes = new DustMotes(this.scene, {
+      count: 56, box: { x: [-0.60, 0.60], y: [FELT_Y + 0.06, FELT_Y + 0.96], z: [-1.12, 1.12] },
+      size: 0.010, color: 0xffe4bd, opacity: 0.36,
+    });
+    this.lightCones = [];
+    for (const z of [-0.62, 0, 0.62]) {
+      const cone = makeLightCone([0, FELT_Y + 1.03, z], [0, FELT_Y + 0.005, z], 0.022, 0.20, 0xffe0b2, 0.030, 4);
+      if (cone) { cone.visible = false; this.scene.add(cone); this.lightCones.push(cone); }
+    }
+    this._lightBase = {
+      spot: this.spotLights.map((l) => l.intensity), rim: this.rimLight ? this.rimLight.intensity : 0, fill: this.fillLight ? this.fillLight.intensity : 0,
+    };
+  }
+
+  /** v1.7 — post-processing: RenderPass → OutputPass (ACES + sRGB, identical to v1.6 colour) → CinematicPass (vignette + grain). */
+  _buildCinema() {
+    const renderer = this.app && this.app.renderer; if (!renderer) return;
+    const w = this.app.width || innerWidth, h = this.app.height || innerHeight;
+    const composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(this.scene, this.camera));
+    composer.addPass(new OutputPass());
+    const cpass = makeCinematicPass({ vignette: 0.30, grain: 0.030 });
+    composer.addPass(cpass);
+    this.composer = composer; this.cinemaPass = cpass;
+    this._sizeComposer(w, h);
+  }
+
+  _sizeComposer(w, h) {
+    if (!this.composer) return;
+    try {
+      const pr = Math.min(window.devicePixelRatio || 1, (w < 800 || h < 520) ? 1.25 : 1.6);
+      this.composer.setPixelRatio(pr);
+      this.composer.setSize(w, h);
+      if (this.cinemaPass) this.cinemaPass.uniforms.uResolution.value.set(Math.max(1, Math.round(w * pr)), Math.max(1, Math.round(h * pr)));
+    } catch (_) {}
+  }
+
+  /** Render through the cinematic composer when graphics are HIGH; plain renderer otherwise (or on any failure). */
+  render(renderer) {
+    if (this.composer && this.gfxHigh !== false && !this.cinemaBroken) {
+      try {
+        if (this.cinemaPass) this.cinemaPass.uniforms.uTime.value = (typeof performance !== 'undefined' ? performance.now() : 0) * 0.001;
+        this.composer.render();
+        return;
+      } catch (e) { console.warn('[pool] composer render failed — fallback', e); this.cinemaBroken = true; }
+    }
+    renderer.render(this.scene, this.camera);
+  }
+
+  /** v1.7 — one soft light pulse (strong break / 8-ball pocket): spots + rim + fill ramp up and settle back. */
+  _pulseLights(amt = 0.26) {
+    this.lightPulseAmt = amt; this.lightPulseT = 0.0001; this.lightPulse = 1;
+  }
+
+  _updateLightPulse(dt) {
+    if (!this.lightPulse || !this._lightBase) return;
+    this.lightPulseT += dt;
+    const k = this.lightPulseT / this.lightPulseDur;
+    let factor = 1;
+    if (k >= 1) { this.lightPulse = 0; this.lightPulseT = 0; factor = 1; }
+    else factor = 1 + this.lightPulseAmt * Math.sin(Math.PI * k);
+    try {
+      for (let i = 0; i < this.spotLights.length; i++) this.spotLights[i].intensity = this._lightBase.spot[i] * factor;
+      if (this.rimLight) this.rimLight.intensity = this._lightBase.rim * factor;
+      if (this.fillLight) this.fillLight.intensity = this._lightBase.fill * factor;
+    } catch (_) { this.lightPulse = 0; }
+  }
+
+  /** v1.7 — fine chalk dust puffs (pooled). `dirX/dirZ` bias the drift, `spread` widens it. */
+  _spawnDustPuff(x, y, z, dirX, dirZ, n, spread, bright) {
+    if (!this.dustPool) return;
+    const cnt = this._fxCount(n);
+    for (let i = 0; i < cnt; i++) {
+      const a = Math.random() * Math.PI * 2, sp = spread * (0.25 + Math.random() * 0.9);
+      this.dustPool.spawn(
+        x + (Math.random() - 0.5) * 0.016, y + Math.random() * 0.012, z + (Math.random() - 0.5) * 0.016,
+        dirX * sp + Math.cos(a) * sp * 0.7, 0.05 + Math.random() * 0.22 * bright, dirZ * sp + Math.sin(a) * sp * 0.7,
+        0.34 + Math.random() * 0.30, 0.50 * bright, 0.56 * bright, 0.64 * bright, 0.35, 1.6,
+      );
     }
   }
 
@@ -694,6 +1088,11 @@ export class PoolGame {
     this.state = 'aim';
     this.shotCam = null; this._camLock = false;
     this.shake = 0; this.slowmoT = 0;
+    // v1.7 resets — hit-stop / match-point slow-mo / light pulse / particles
+    this.hitStop = 0; this.timeScale = 1; this.matchSlow = null; this._cineW = 0; this._matchPocket = -1; this._dynFov = 0;
+    this.lightPulse = 0; this.lightPulseT = 0;
+    try { if (this.sparkPool) this.sparkPool.clear(); if (this.dustPool) this.dustPool.clear(); } catch (_) {}
+    try { this._updateLightPulse(99); } catch (_) {}
     this.audioAmbience && this.audioAmbience();
     this._resetCameraBehindCue(true);
     this._pulseTargets();
@@ -732,6 +1131,11 @@ export class PoolGame {
     this.homeT = 0;
     this.orbitAzUser = 0; this.orbitElUser = 0;
     this.aim = -Math.PI / 2;
+    // v1.7: reset gameplay-feel state for the home diorama
+    this.hitStop = 0; this.timeScale = 1; this.matchSlow = null; this._cineW = 0; this._matchPocket = -1; this.shake = 0; this._dynFov = 0;
+    this.lightPulse = 0; this.lightPulseT = 0;
+    try { if (this.sparkPool) this.sparkPool.clear(); if (this.dustPool) this.dustPool.clear(); this._updateLightPulse(99); } catch (_) {}
+    this._updateLampVisibility();
     if (this.camera.parent !== this.scene) this.scene.add(this.camera);
     this._homeCamera(true);
   }
@@ -739,6 +1143,7 @@ export class PoolGame {
   stop() {
     this._clearBallMeshes();
     this.remoteLine.visible = false; this.remoteDot.visible = false;
+    try { if (this.sparkPool) this.sparkPool.clear(); if (this.dustPool) this.dustPool.clear(); } catch (_) {}
     if (this.app.audio.stopLoop) this.app.audio.stopLoop('poolAmb');
   }
 
@@ -1001,7 +1406,14 @@ export class PoolGame {
   setPower(v) { if (this.multi && !this.myTurn()) return; this.power = clamp(v, 0.05, 1); this.aimDirty = true; this._syncHud(); }
   setSpin(side, vert) { if (this.multi && !this.myTurn()) return; this.spin.side = clamp(side, -0.5, 0.5); this.spin.vert = clamp(vert, -0.5, 0.5); this.aimDirty = true; this._syncHud(); }
   toggleCamera() { this.cameraMode = this.cameraMode === 'low' ? 'high' : this.cameraMode === 'high' ? 'top' : 'low'; this.aimDirty = true; this._updateLampVisibility(); this._syncHud(); }
-  _updateLampVisibility() { if (this.lamp) this.lamp.visible = this.kind === 'pocket' && this.cameraMode !== 'top' && !this.shotCam; }
+  _updateLampVisibility() {
+    if (this.lamp) this.lamp.visible = this.kind === 'pocket' && this.cameraMode !== 'top' && !this.shotCam;
+    // v1.7: the volumetric light cones follow the pendant; the dust motes show in 3D views on HIGH graphics only
+    const hi = this.gfxHigh !== false;
+    const showCone = hi && this.kind === 'pocket' && this.cameraMode !== 'top' && !this.shotCam;
+    for (const c of this.lightCones || []) c.visible = showCone;
+    if (this.dustMotes) this.dustMotes.setEnabled(hi && this.kind === 'pocket' && this.cameraMode !== 'top');
+  }
   beginCharge() { if (this.state !== 'aim' || this.rules.isAI() || this.ballInHand || !this.myTurn()) return; this.powerHeld = true; this.powerHoldT = 0; this.powerAtDown = this.power; }
   endCharge() {
     if (!this.powerHeld) return; this.powerHeld = false;
@@ -1032,10 +1444,13 @@ export class PoolGame {
     a.play('pool_tip', { volume: 0.38 + this.power * 0.52, rate: 0.92 + this.power * 0.18, cutoff: 5200 + this.power * 7000 });
     if (this.mode !== 'carom' && this.power > 0.86) a.play('pool_break', { volume: 0.52 + this.power * 0.42, rate: 0.95 + Math.random() * 0.08, cutoff: 9000 });
     else if (this.mode === 'carom') a.play('pool_cue', { volume: 0.28 + this.power * 0.3, rate: 0.94 + this.power * 0.1, cutoff: 6500 });
-    // v1.4: break shot camera shake + power crack; 8-ball deciding shot goes into brief slow motion
-    this.shake = clamp(0.003 + this.power * 0.008, 0.003, 0.012);
-    if (this.mode === '8ball' && this.rules.phase === 'onEight') this.slowmoT = 0.9;
-    if (this.power > 0.86 && this.bursts && this.bursts.length < 4) this._burst(cue.x + dx * 0.05, cue.z + dz * 0.05, 0xfff2d8, 20, 1.2);
+    // v1.7: break-shot feel — stronger proportional shake, soft light pulse on a break, fine chalk dust off the tip.
+    // (aim is never touched: shake stays 0 until the cue actually strikes.)
+    this.shake = clamp(0.002 + this.power * 0.009, 0.002, 0.012);
+    this.hitStop = 0; this.matchSlow = null; this._matchPocket = -1; this.timeScale = 1;
+    if (this.kind === 'pocket' && this.power > 0.86) this._pulseLights(0.24);
+    const tipX = cue.x + dx * (this.r + 0.004), tipZ = cue.z + dz * (this.r + 0.004);
+    this._spawnDustPuff(tipX, FELT_Y + this.r + 0.008, tipZ, dx * 0.25, dz * 0.25, Math.round(6 + this.power * 12), 0.16 + this.power * 0.22, 0.9 + this.power * 0.5);
     if (this.multi) {
       const params = { seq: this.shotSeq, angle: this.aim, power: this.power, side: this.spin.side, vert: this.spin.vert, cueId, place: this.placePos };
       this.placePos = null;
@@ -1172,9 +1587,24 @@ export class PoolGame {
   /* -------------------- per-frame update -------------------- */
   update(dt) {
     if (!this.ready || this.state === 'idle') return;
-    if (this.state === 'home') { this.homeT += dt; this._homeCamera(false); return; }
+    if (this.state === 'home') {
+      this.homeT += dt; this._homeCamera(false);
+      try { if (this.dustMotes) this.dustMotes.update(dt); if (this.dustPool) this.dustPool.update(dt); if (this.sparkPool) this.sparkPool.update(dt); } catch (_) {}
+      return;
+    }
     dt = Math.min(dt, 0.05);
     this.clock += dt;
+    // v1.7 — real-time effects keep running even during a hit-stop: light pulse, dust motes
+    this._updateLightPulse(dt);
+    try { if (this.dustMotes) this.dustMotes.update(dt); } catch (_) {}
+    // ---- v1.7 hit-stop (20–45 ms): a tiny freeze-frame on a hard break / pot impact; never during aim
+    if (this.hitStop > 0) {
+      this.hitStop = Math.max(0, this.hitStop - dt);
+      try { if (this.sparkPool) this.sparkPool.update(dt); if (this.dustPool) this.dustPool.update(dt); } catch (_) {}
+      this._updateCamera(dt);
+      this._applyShake(dt);
+      return;
+    }
     // power charging (hold)
     if (this.powerHeld && this.state === 'aim') {
       this.powerHoldT += dt;
@@ -1203,11 +1633,19 @@ export class PoolGame {
         }
       }
     }
-    // physics while rolling (v1.4: brief slow motion on the 8-ball deciding shot / 8-ball pot)
+    // physics while rolling (v1.7: match-point 0.30× slow-motion on the deciding 8-ball pot)
     if (this.state === 'rolling') {
       const ev = this._ev || (this._ev = { hits: [], cushions: [], pockets: [], ballsHit: [] });
-      let pdt = dt;
-      if (this.slowmoT > 0) { this.slowmoT -= dt; pdt = dt * 0.34; }
+      let ts = 1;
+      const ms = this.matchSlow;
+      if (ms) {
+        ms.t += dt;
+        if (ms.t < ms.hold) ts = 0.30;
+        else if (ms.t < ms.hold + ms.ramp) ts = lerp(0.30, 1, (ms.t - ms.hold) / ms.ramp);
+        else { this.matchSlow = null; ts = 1; }
+      }
+      this.timeScale = ts;
+      const pdt = dt * ts;
       this.physics.step(pdt, ev);
       this.rules.ingest(ev);
       this._playPoolSounds(ev);
@@ -1282,12 +1720,17 @@ export class PoolGame {
     this._updateRemoteAim();
     this._updateCueMesh(dt);
     this._updateCamera(dt);
-    // v1.4: break / pocket camera shake
+    // v1.4/v1.7: impact camera shake — proportional to impact speed, quick decay, strictly zero while aiming
+    this._applyShake(dt);
+  }
+
+  _applyShake(dt) {
+    if (this.state === 'aim' || this.state === 'over') { this.shake = 0; return; }
     if (this.shake > 0.0002) {
       const s = this.shake;
       this.camera.position.x += (Math.random() * 2 - 1) * s;
       this.camera.position.y += (Math.random() * 2 - 1) * s;
-      this.shake *= Math.exp(-9 * dt);
+      this.shake *= Math.exp(-13 * dt);
       if (this.shake < 0.0002) this.shake = 0;
     }
   }
@@ -1325,25 +1768,38 @@ export class PoolGame {
       a.play(name, { volume: clamp(0.25 + sp / 6, 0.2, 1), rate: clamp(0.9 + Math.random() * 0.18 + sp * 0.02, 0.85, 1.25), cutoff: clamp(1800 + sp * 1300, 1800, 9000) });
       if (sp > 2.6) a.play('pool_clack_strong', { volume: clamp(0.2 + sp / 9, 0.2, 0.7), rate: clamp(0.86 + Math.random() * 0.16, 0.8, 1.15) });
       // v1.4: subtle spark burst on hard ball-ball hits + break
-      if (sp > 2.2 && this.bursts.length < 5) {
-        this._burst(h.x, h.z, 0xfff0d0, sp > 3.4 ? 26 : 14, clamp(sp / 3.2, 0.6, 1.5));
+      if (sp > 2.2) {
+        this._burst(h.x, h.z, 0xfff0d0, sp > 3.4 ? 22 : 12, clamp(sp / 3.2, 0.6, 1.5));
         this.app.onPoolFx && this.app.onPoolFx({ type: 'hit', speed: sp, x: h.x, z: h.z });
       }
+      // v1.7 game feel: speed-proportional camera shake + 20–45 ms hit-stop on a hard impact (break / smash)
+      if (sp > 1.1) this.shake = Math.max(this.shake, clamp(sp * 0.0022, 0.0018, 0.012));
+      if (sp > 3.0 && this.hitStop <= 0) this.hitStop = clamp(0.02 + (sp - 3.0) * 0.009, 0.02, 0.045);
     }
     for (const c of ev.cushions) {
       if (n++ > 7) break;
       if (c.speed < 0.12) continue;
       if (c.speed > 1.4) a.play('pool_cushion_heavy', { volume: clamp(0.32 + c.speed / 6, 0.3, 0.92), rate: clamp(0.94 + Math.random() * 0.12, 0.88, 1.1), cutoff: clamp(3200 + c.speed * 1400, 3200, 11000) });
       else a.play('pool_cushion', { volume: clamp(0.2 + c.speed / 4.5, 0.15, 0.85), rate: clamp(0.92 + Math.random() * 0.16, 0.85, 1.15), cutoff: 3600 });
+      // v1.7: fine felt dust kicked up off the cushion + a touch of shake on hard rebounds
+      if (c.speed > 1.2) {
+        this._spawnDustPuff(c.x, FELT_Y + this.r * 0.9, c.z, -(c.nx || 0) * 0.35, -(c.nz || 0) * 0.35, c.speed > 2.6 ? 7 : 4, 0.14 + c.speed * 0.05, 0.85);
+        this.shake = Math.max(this.shake, clamp(c.speed * 0.0016, 0.0015, 0.008));
+      }
     }
     for (const p of ev.pockets) {
       a.play('pool_pocket_drop', { volume: 0.82, rate: 0.95 + Math.random() * 0.1 });
       a.play('pool_pocket', { volume: 0.45, rate: 0.96 + Math.random() * 0.08 });
       const pk = this.table.pockets[p.pocket];
       if (pk) {
-        this._burst(pk.x * 0.9, pk.z * 0.9, 0xffd27a, 30, 1.35);
+        this._burst(pk.x * 0.9, pk.z * 0.9, 0xffd27a, 30, 1.35);       // gold ring spark burst at the pocket mouth
         this.shake = Math.max(this.shake, 0.006);
-        if (p.id === 8) this.slowmoT = Math.max(this.slowmoT, 0.35);   // 8-ball drop → cinematic slow-mo tail
+        // v1.7 match-point slow-motion: the deciding 8-ball drop → 0.30× + dramatic pocket-side angle
+        if (this.mode === '8ball' && p.id === 8) {
+          this.matchSlow = { t: 0, hold: 0.9, ramp: 0.18 };
+          this._matchPocket = p.pocket;
+          this._pulseLights(0.32);
+        }
         this.app.onPoolFx && this.app.onPoolFx({ type: 'pocket', pocket: p.pocket, kind: p.kind, id: p.id, points: this.kind === 'pocket' ? 1 : 0 });
       }
       // v1.3: the return-track rumble loop was removed (continuous hums are banned — clean one-shots only)
@@ -1351,6 +1807,8 @@ export class PoolGame {
   }
 
   _finishShot() {
+    // v1.7 safety: a shot can never end stuck in slow-motion / hit-stop / shake
+    this.matchSlow = null; this.timeScale = 1; this.hitStop = 0; this._cineW = 0; this._matchPocket = -1; this.shake = 0; this._dynFov = 0;
     const out = this.rules.endShot(this.physics, this.table);
     this.strikeReturn = out;
     // ball in hand / cue respawn
@@ -1425,6 +1883,7 @@ export class PoolGame {
     const vert = 0.42 + this.spin.vert * 0.85;
     this.cueAnim = { t: 0, power: this.power, fired: false, speed: powerToSpeed(this.power), dx, dz, vert, side: this.spin.side, cueId };
     this.state = 'striking';
+    this.matchSlow = null; this.timeScale = 1; this.hitStop = 0; this._cineW = 0; this._matchPocket = -1; this.shake = 0;
     this.rules.beginShot(this.physics);
     this.aimDirty = true;
     this.app.audio.play(this.power > 0.86 ? 'pool_break' : 'pool_cue', { volume: 0.35 + this.power * 0.45 });
@@ -1454,6 +1913,8 @@ export class PoolGame {
     this.cueAnim = null; this.powerHeld = false; this.placePos = null;
     this.ballInHand = !!this.rules.ballInHand;
     this.state = out.gameOver ? 'over' : 'aim';
+    // v1.7: never leave a remote snapshot in slow-motion / hit-stop
+    this.matchSlow = null; this.timeScale = 1; this.hitStop = 0; this._cineW = 0; this._matchPocket = -1; this.shake = 0;
     this._freezeShotCam();
     this.aimDirty = true; this.guide = null;
     this._resetCameraBehindCue(false);
@@ -1760,6 +2221,50 @@ export class PoolGame {
           this._syncHud();
         }
       }
+      // ---------- v1.7 dynamic FOV: speed widens slightly, closing on a target narrows for tension ----------
+      if (sc.phase === 'recoil' || sc.phase === 'track') {
+        let vmax = 0, fx0 = 0, fz0 = 0, fvx = 0, fvz = 0;
+        for (const b of this.physics.balls) {
+          if (!b.active) continue;
+          const sp2 = Math.hypot(b.vx, b.vz);
+          if (sp2 > vmax) { vmax = sp2; fx0 = b.x; fz0 = b.z; fvx = b.vx / (sp2 || 1); fvz = b.vz / (sp2 || 1); }
+        }
+        let near = 9;
+        if (vmax > 0.35) {
+          for (const b of this.physics.balls) {
+            if (!b.active) continue;
+            const rx = b.x - fx0, rz = b.z - fz0; const tp = rx * fvx + rz * fvz;
+            if (tp <= this.r || tp > 1.2) continue;
+            if (Math.abs(rx * fvz - rz * fvx) < this.r * 2.1) near = Math.min(near, tp);
+          }
+          for (const pk of this.table.pockets) {
+            const rx = pk.x - fx0, rz = pk.z - fz0; const tp = rx * fvx + rz * fvz;
+            if (tp <= 0 || tp > 1.2) continue;
+            if (Math.abs(rx * fvz - rz * fvx) < pk.R + this.r * 2) near = Math.min(near, tp);
+          }
+        }
+        const tension = vmax > 0.9 ? clamp(1 - near / 0.6, 0, 1) : 0;
+        const widen = clamp(vmax * 0.9, 0, 4.5) * (1 - tension * 0.6);
+        const dyn = widen - tension * 2.4;
+        this._dynFov = dyn;
+        sc.fov = clamp(sc.fov + dyn, 20, 70);
+        // ---------- v1.7 match-point slow-motion dramatic angle (pocket-side low camera) ----------
+        const wantCine = this.matchSlow ? 1 : 0;
+        this._cineW += (wantCine - this._cineW) * (1 - Math.exp(-dt * 7));
+        if (this._cineW > 0.003 && this.matchSlow && this._matchPocket >= 0) {
+          const pk = this.table.pockets[this._matchPocket];
+          if (pk) {
+            const tx = pk.x, ty = FELT_Y + 0.04, tz = pk.z;
+            const towardX = -pk.x, towardZ = -pk.z; const tl = Math.hypot(towardX, towardZ) || 1;
+            const px2 = -towardZ / tl, pz2 = towardX / tl;   // perpendicular (toward the table's long axis side)
+            const cx = pk.x + (towardX / tl) * 0.80 + px2 * 0.20, cz = pk.z + (towardZ / tl) * 0.80 + pz2 * 0.20, cy = FELT_Y + 0.34;
+            const w = this._cineW;
+            sc.pos.x = lerp(sc.pos.x, cx, w); sc.pos.y = lerp(sc.pos.y, cy, w); sc.pos.z = lerp(sc.pos.z, cz, w);
+            sc.tgt.x = lerp(sc.tgt.x, tx, w); sc.tgt.y = lerp(sc.tgt.y, ty, w); sc.tgt.z = lerp(sc.tgt.z, tz, w);
+            sc.fov = lerp(sc.fov, 40, w);
+          }
+        }
+      } else { this._dynFov = 0; }
       if (Math.abs(cam.fov - sc.fov) > 0.02) { cam.fov = sc.fov; cam.updateProjectionMatrix(); }
       cam.position.copy(sc.pos);
       cam.lookAt(sc.tgt);
@@ -1795,9 +2300,13 @@ export class PoolGame {
     cam.lookAt(this.camView.tgt);
   }
 
-  /** v1.5 graphics quality (높음/낮음) — applied instantly without reload. */
+  /** v1.5 graphics quality (높음/낮음) — applied instantly without reload. v1.7: cinematic pass / dust / cones toggle too. */
   setGfxQuality(high) {
     this.gfxHigh = !!high;
+    // v1.7: low graphics turns the vignette+grain pass and the volumetric layer OFF (plain render, zero cost)
+    try { if (this.cinemaPass) this.cinemaPass.enabled = this.gfxHigh; } catch (_) {}
+    try { if (this.sparkPool) this.sparkPool.setEnabled(true); if (this.dustPool) this.dustPool.setEnabled(true); } catch (_) {}
+    try { this._updateLampVisibility(); } catch (_) {}
     const size = this.gfxHigh ? (this.app.isMobile ? 1024 : 2048) : 1024;
     for (const sp of this.spotLights || []) {
       if (!sp.castShadow || !sp.shadow) continue;
@@ -1810,7 +2319,9 @@ export class PoolGame {
     const aniso = this.gfxHigh ? Math.min(8, this.app.maxAniso || 8) : 2;
     try { for (const k in (this.app.textures || {})) { const t = this.app.textures[k]; if (t && 'anisotropy' in t) { t.anisotropy = aniso; t.needsUpdate = true; } } } catch (_) {}
     try { for (const id in (this.templates || {})) { const m = this.templates[id].material; if (m && m.map) m.map.anisotropy = aniso; } } catch (_) {}
-    try { if (this.poolClothMat && this.poolClothMat.map) this.poolClothMat.map.anisotropy = aniso; } catch (_) {}
+    try { if (this.poolClothMat && this.poolClothMat.map) { this.poolClothMat.map.anisotropy = aniso; this.poolClothMat.map.needsUpdate = true; } } catch (_) {}
+    try { if (this.cushionClothMat && this.cushionClothMat.map) this.cushionClothMat.map.anisotropy = aniso; } catch (_) {}
+    try { if (this.poolWoodMat && this.poolWoodMat.map) this.poolWoodMat.map.anisotropy = aniso; } catch (_) {}
   }
 
   resize(w, h, dpr) {
@@ -1819,6 +2330,7 @@ export class PoolGame {
     this.baseFov = this.portrait ? 56 : 42;   // v1.2: portrait 56° / landscape 42° (benchmark P0-6)
     if (this.cameraMode !== 'top' && this.state !== 'home') this.camera.fov = this.baseFov;
     this.camera.updateProjectionMatrix();
+    this._sizeComposer(w, h);
     // v1.1: on phone portrait the 3-lamp pendant hung too low in frame — lift & shrink it slightly
     if (this.lamp && this.lampBaseScale) {
       this.lamp.position.y = FELT_Y + 1.47 + (this.portrait ? 0.34 : 0);

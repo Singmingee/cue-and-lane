@@ -9,9 +9,9 @@
  *          /cue-and-lane/admin/logs       (관리자 활동 로그)
  *          /cue-and-lane/reports          (버그 제보함)
  */
-import { FB_BASE } from './net.js?v=1.6';
-import { normId } from './account.js?v=1.6';
-import { CUE_SKINS, BALL_SKINS } from './skins.js?v=1.6';
+import { FB_BASE } from './net.js?v=1.7';
+import { normId } from './account.js?v=1.7';
+import { CUE_SKINS, BALL_SKINS } from './skins.js?v=1.7';
 
 export const ADMIN_ID = 'singmingee';
 export const isAdminId = (id) => normId(id) === ADMIN_ID;
