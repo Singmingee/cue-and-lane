@@ -14,10 +14,7 @@
 - **"Bowling Ball"** by **MSerdar Tekin** — https://sketchfab.com/3d-models/bowling-ball-fc8f1162901a4e38b506fe1ab229f296 — CC BY 4.0
   (수정: 중심 정규화·반지름 0.1085 m 로 스케일, 광택 머티리얼 보정)
 
-## 그래픽 / 보이스 (OpenGameArt)
-- **"Announcer Voice Pack (Sports, Female)"** by **Aimee Smith** (WinterWalrus) — https://opengameart.org/content/announcer-voice-pack-sports-female — **CC BY 4.0**
-  (bowling/{strike, spare, gutter, victory, game_over, reset}.wav → mp3 변환 후 아나운서 보이스)
-
+## 그래픽 (OpenGameArt)
 - **"Bowling Game GUI Elements"** by **brightretro** — https://opengameart.org/content/bowling-game-gui-elements — **CC BY 3.0**
   (M_Strike/M_Double/M_Turkey/M_Spare/M_Gutter 로고를 모니터 결과 연출의 타이포 카드에 사용 · 클립 영상이 없는 폴백 연출에도 사용)
 
@@ -53,6 +50,8 @@
 
 ## 사운드 / 파티클 (Kenney, CC0)
 - "Impact Sounds" · "Interface Sounds" · "UI Audio" · "Digital Audio" — https://kenney.nl/assets — CC0
+- **v1.3 결과 차임 `assets/sfx/jingle_{strike,double,turkey,spare,gutter,split,victory,gameover}.mp3`** — Kenney **Interface Sounds** (CC0)의 `confirmation_001/003/004` · `glass_001/002/005/006` · `drop_004` · `question_002/004` 청음(벨) 샘플을 겹쳐 만든 짧은 아케이드 차임(트림·레이어링·피크 0.5 정규화). 기존 OpenGameArt "Announcer Voice Pack"(고함 보이스)은 v1.3에서 제거했습니다.
+- **제거된 루프/효과음 (v1.3)**: `bowl_sweep.mp3`(420 Hz 웅웅 톤) · `bowl_machine_loop.wav`(160 Hz 엔진 드론) · `bowl_fanfare.mp3` · 아나운서 보이스 6종 — 전부 삭제. 레인 위를 실제로 굴러가는 공의 `bowl_roll_loop.wav`만 남겼습니다(투구 직후 speed>0.5 m/s · 핀데크 진입 전까지만 재생).
 
 ## 기타 (CC0)
 - OpenVFX "Arcade pinball solenoids, bowling strikes, casino roulette & tabletop" — https://openvfx.ai/assets/arcade-pinball-solenoids-bowling-strikes-casino/ — CC0

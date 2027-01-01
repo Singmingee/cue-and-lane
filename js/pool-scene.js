@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
 import { PoolPhysics, makePocketTable, makeCaromTable, powerToSpeed, speedToPower } from './pool-physics.js';
 import { PoolRules, chooseAIShot, POOL_MODES, POCKET_LABELS as POCKET_NAMES, isSolid, isStripe } from './pool-rules.js';
+import { CUE_SKINS, findSkin } from './skins.js';
 
 export const FELT_Y = 0.7614; // measured felt surface height of pool_table.glb (metres)
 // v1.2 cue power curve lives in pool-physics.js (powerToSpeed / speedToPower) so Node tests can import it
@@ -31,6 +32,75 @@ function makeCanvasTex(w, h, draw) {
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
   return t;
 }
+
+/* -------------------- v1.3 cue skin canvas painters -------------------- */
+const _hexRgb = (hex) => { const n = parseInt(String(hex).replace('#', ''), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+const _rgbHex = (r, g, b) => '#' + [r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
+const _shade = (hex, k) => { const [r, g, b] = _hexRgb(hex); return k >= 0 ? _rgbHex(r + (255 - r) * k, g + (255 - g) * k, b + (255 - b) * k) : _rgbHex(r * (1 + k), g * (1 + k), b * (1 + k)); };
+
+/** Base material texture for a cue part: wood grain · carbon weave · brushed metal · chrome sheen. */
+function drawCueGrain(ctx, w, h, base, kind) {
+  ctx.fillStyle = base; ctx.fillRect(0, 0, w, h);
+  if (kind === 'carbon') {
+    const cell = Math.max(8, Math.round(w / 16));
+    for (let y = 0; y < h; y += cell) for (let x = 0; x < w; x += cell) {
+      const dark = ((x / cell) + (y / cell)) % 2 === 0;
+      ctx.fillStyle = dark ? _shade(base, -0.28) : _shade(base, 0.16);
+      ctx.fillRect(x, y, cell, cell);
+      ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+      ctx.beginPath(); ctx.moveTo(x, y + cell); ctx.lineTo(x + cell, y); ctx.stroke();
+    }
+  } else if (kind === 'brushed') {
+    for (let i = 0; i < 240; i++) {
+      const x = Math.random() * w;
+      ctx.strokeStyle = Math.random() < 0.5 ? `rgba(255,255,255,${(0.03 + Math.random() * 0.08).toFixed(3)})` : `rgba(0,0,0,${(0.03 + Math.random() * 0.09).toFixed(3)})`;
+      ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x + (Math.random() * 4 - 2), h); ctx.stroke();
+    }
+  } else if (kind === 'chrome') {
+    for (let i = 0; i < 6; i++) {
+      const x = (i / 6) * w;
+      const g = ctx.createLinearGradient(x, 0, x + w / 6, 0);
+      g.addColorStop(0, _shade(base, -0.34)); g.addColorStop(0.5, _shade(base, 0.34)); g.addColorStop(1, _shade(base, -0.34));
+      ctx.fillStyle = g; ctx.fillRect(x, 0, w / 6, h);
+    }
+  } else {
+    // wood grain — wavy lines running along the cue (vertical in the wrapped texture)
+    for (let i = 0; i < 90; i++) {
+      const x0 = Math.random() * w, amp = 1 + Math.random() * 3, fr = 0.018 + Math.random() * 0.04, ph = Math.random() * 6.28;
+      ctx.strokeStyle = Math.random() < 0.55 ? `rgba(0,0,0,${(0.05 + Math.random() * 0.15).toFixed(3)})` : `rgba(255,255,255,${(0.04 + Math.random() * 0.1).toFixed(3)})`;
+      ctx.lineWidth = 0.6 + Math.random() * 1.6;
+      ctx.beginPath();
+      for (let y = 0; y <= h; y += 8) { const x = x0 + Math.sin(y * fr + ph) * amp; if (y === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); }
+      ctx.stroke();
+    }
+  }
+}
+
+/** Forearm inlay pattern: rings wrap the cue (horizontal lines), diamonds repeat around the circumference. */
+function drawCueForearm(ctx, w, h, L) {
+  drawCueBaseWrap(ctx, w, h, L.forearm, L.forearmMap || L.shaftMap || 'wood');
+  const p = L.forearmPattern || 'diamond';
+  const inl = L.inlay || '#ffffff';
+  const ring = (y, t) => { ctx.fillStyle = inl; ctx.fillRect(0, y, w, t); };
+  const diamond = (cx, cy, rx, ry) => { ctx.fillStyle = inl; ctx.beginPath(); ctx.moveTo(cx, cy - ry); ctx.lineTo(cx + rx, cy); ctx.lineTo(cx, cy + ry); ctx.lineTo(cx - rx, cy); ctx.closePath(); ctx.fill(); };
+  if (p === 'diamond') {
+    ring(8, 5); ring(h - 13, 5);
+    for (let i = 0; i < 4; i++) diamond(i * (w / 4) + w / 8, h / 2, w / 28, h * 0.3);
+  } else if (p === 'carbon_brass') {
+    ring(6, 3); ring(h - 9, 3); ring(h / 2 - 1.5, 3);
+  } else if (p === 'gold_ring') {
+    ring(5, 6); ring(h - 11, 6); ring(h * 0.5 - 2, 4);
+    for (let i = 0; i < 4; i++) diamond(i * (w / 4) + w / 8, h * 0.27, w / 40, h * 0.14);
+  } else if (p === 'ivory_band') {
+    ring(10, 4); ring(h - 14, 4); ring(21, 2); ring(h - 23, 2);
+    for (let i = 0; i < 4; i++) diamond(i * (w / 4) + w / 8, h / 2, w / 30, h * 0.26);
+  } else if (p === 'pinstripe') {
+    ring(24, 2); ring(30, 2); ring(h - 26, 2); ring(h - 32, 2); ring(h / 2 - 1, 2);
+  } else if (p === 'chrome_lines') {
+    ring(10, 4); ring(h - 14, 4); ring(h * 0.34, 2); ring(h * 0.66, 2);
+  }
+}
+function drawCueBaseWrap(ctx, w, h, base, kind) { drawCueGrain(ctx, w, h, base, kind); }
 
 export class PoolGame {
   constructor(app) {
@@ -161,6 +231,7 @@ export class PoolGame {
     // ---- cue stick
     this.cue = this._buildCue();
     this.scene.add(this.cue);
+    this.applyCueSkin(CUE_SKINS[0].id);
     // ---- guides
     this._buildGuides();
     this.scene.add(this.guideGroup);
@@ -224,22 +295,80 @@ export class PoolGame {
   }
 
   _buildCue() {
+    // v1.3: a real multi-section cue (tip · ferrule · shaft · joint ring · forearm inlay · wrap · butt sleeve · cap)
+    // so every shop skin can restyle materials / inlay textures live.
+    // The tip sits at local z = 0 and the butt extends toward local -z (see _updateCueMesh).
     const g = new THREE.Group();
-    const tex = this.app.textures;
-    const map = tex.wood.clone(); map.needsUpdate = true; map.wrapS = map.wrapT = THREE.RepeatWrapping; map.repeat.set(1, 3);
-    const woodM = new THREE.MeshStandardMaterial({ map, color: 0xc89a5b, roughness: 0.32, metalness: 0.05 });
-    const darkM = new THREE.MeshStandardMaterial({ map, color: 0x3b2414, roughness: 0.35 });
-    const tipM = new THREE.MeshStandardMaterial({ color: 0x2a4f8a, roughness: 0.8 });
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.0072, 0.014, 1.45, 20), woodM);
-    shaft.rotation.x = Math.PI / 2; shaft.position.z = -0.725;
-    const butt = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.0165, 0.42, 20), darkM);
-    butt.rotation.x = Math.PI / 2; butt.position.z = -1.66;
-    const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.0062, 0.0072, 0.02, 16), tipM);
-    tip.rotation.x = Math.PI / 2; tip.position.z = -0.008;
-    shaft.castShadow = butt.castShadow = tip.castShadow = true;
-    g.add(shaft, butt, tip);
-    g.userData.len = 1.45;
+    const parts = {};
+    const segs = [
+      ['tip', 0.0062, 0.0066, 0.012, -0.006],
+      ['ferrule', 0.0066, 0.0074, 0.028, -0.026],
+      ['shaft', 0.0074, 0.0116, 0.960, -0.520],
+      ['ring', 0.0119, 0.0125, 0.036, -1.018],
+      ['forearm', 0.0125, 0.0144, 0.380, -1.226],
+      ['wrap', 0.0144, 0.0150, 0.240, -1.536],
+      ['butt', 0.0150, 0.0164, 0.150, -1.731],
+      ['cap', 0.0164, 0.0160, 0.020, -1.816],
+    ];
+    for (const [name, rTop, rBot, len, z] of segs) {
+      const mat = new THREE.MeshPhysicalMaterial({ color: 0xcccccc, roughness: 0.4, metalness: 0.05, clearcoat: 0.3, clearcoatRoughness: 0.08, envMapIntensity: 1.0 });
+      const mesh = new THREE.Mesh(new THREE.CylinderGeometry(rTop, rBot, len, 24, 1), mat);
+      mesh.rotation.x = Math.PI / 2; mesh.position.z = z; mesh.castShadow = true;
+      g.add(mesh); parts[name] = { mesh, mat };
+    }
+    g.userData.parts = parts;
+    g.userData.len = 1.826;
+    g.userData.skin = null;
+    this.cueTexCache = this.cueTexCache || {};
     return g;
+  }
+
+  /** v1.3 shop skin: restyle the 3D cue stick (colour · material · inlay pattern) — instant, no reload. */
+  applyCueSkin(skinId) {
+    const skin = findSkin('cue', skinId) || CUE_SKINS[0];
+    if (!this.cue) return;
+    const P = this.cue.userData.parts; if (!P) return;
+    const L = skin.look;
+    this.cueSkin = skin.id;
+    this.cue.userData.skin = skin.id;
+    const tex = this._cueTexFor(skin);
+    const set = (name, cfg) => {
+      const p = P[name]; if (!p) return;
+      const m = p.mat;
+      if (m.map && m.map !== cfg.map) { /* generated textures are cached per skin — never disposed here */ }
+      m.map = cfg.map || null;
+      m.color.set(cfg.color || '#ffffff');
+      m.roughness = cfg.rough ?? 0.4;
+      m.metalness = cfg.metal ?? 0.0;
+      m.clearcoat = cfg.clear ?? L.clearcoat ?? 0.3;
+      m.clearcoatRoughness = 0.08;
+      m.envMapIntensity = L.env ?? 1.0;
+      m.needsUpdate = true;
+    };
+    set('tip', { color: L.tip, rough: L.tipRough ?? 0.85, metal: 0.0, clear: 0.0 });
+    set('ferrule', { color: L.ferrule, rough: L.ferruleRough ?? 0.4, metal: L.ferruleMetal ?? 0.0, clear: L.ferruleMetal > 0.5 ? 0.4 : 0.15 });
+    set('shaft', { color: '#ffffff', map: tex.shaft, rough: L.shaftRough ?? 0.34, metal: L.shaftMetal ?? 0.04 });
+    set('ring', { color: L.ring, rough: L.ringRough ?? 0.28, metal: L.ringMetal ?? 0.9, clear: 0.3 });
+    set('forearm', { color: '#ffffff', map: tex.forearm, rough: L.forearmRough ?? 0.32, metal: L.forearmMetal ?? 0.04 });
+    set('wrap', { color: L.wrap, rough: L.wrapRough ?? 0.75, metal: L.wrapMetal ?? 0.0, clear: 0.05 });
+    set('butt', { color: '#ffffff', map: tex.butt, rough: L.buttRough ?? 0.34, metal: L.buttMetal ?? 0.04 });
+    set('cap', { color: L.ring, rough: L.ringRough ?? 0.28, metal: L.ringMetal ?? 0.9, clear: 0.3 });
+  }
+
+  /** Canvas textures for the cue parts of one skin (wood grain · carbon weave · brushed metal · inlay pattern). */
+  _cueTexFor(skin) {
+    this.cueTexCache = this.cueTexCache || {};
+    if (this.cueTexCache[skin.id]) return this.cueTexCache[skin.id];
+    const L = skin.look;
+    const tex = {
+      shaft: makeCanvasTex(256, 256, (ctx, w, h) => drawCueGrain(ctx, w, h, L.shaft, L.shaftMap)),
+      forearm: makeCanvasTex(512, 128, (ctx, w, h) => drawCueForearm(ctx, w, h, L)),
+      butt: makeCanvasTex(256, 256, (ctx, w, h) => drawCueGrain(ctx, w, h, L.butt, L.buttMap)),
+    };
+    for (const k in tex) { tex[k].wrapS = tex[k].wrapT = THREE.RepeatWrapping; tex[k].anisotropy = 4; tex[k].needsUpdate = true; }
+    tex.shaft.repeat.set(1, 3); tex.butt.repeat.set(1, 1);
+    this.cueTexCache[skin.id] = tex;
+    return tex;
   }
 
   _buildGuides() {
@@ -811,8 +940,7 @@ export class PoolGame {
     }
     for (const p of ev.pockets) {
       a.play('pool_pocket', { volume: 0.85, rate: 0.95 + Math.random() * 0.1 });
-      // v1.2: 2nd stage — the ball rolling down the return track 0.45 s later (reuses the CC0 roll loop)
-      setTimeout(() => { try { a.startLoop('pool_return_loop', { gain: 0.10, rate: 0.75, cutoff: 900, wanted: true }); setTimeout(() => a.stopLoop('pool_return_loop', 0.5), 900); } catch (_) {} }, 450);
+      // v1.3: the return-track rumble loop was removed (continuous hums are banned — clean one-shots only)
     }
   }
 

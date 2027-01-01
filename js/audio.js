@@ -9,7 +9,7 @@
  *    reserved for the user's own MP3s later.
  */
 
-const SFX = {
+export const SFX = {
   // pool
   pool_cue: 'assets/sfx/pool_cue.mp3',
   pool_break: 'assets/sfx/pool_break.mp3',
@@ -27,19 +27,23 @@ const SFX = {
   bowl_pin_knock: 'assets/sfx/bowl_pin_knock.mp3',
   bowl_pins_fx: 'assets/sfx/bowl_pins_fx.mp3',
   bowl_gutter: 'assets/sfx/bowl_gutter.mp3',
-  bowl_sweep: 'assets/sfx/bowl_sweep.mp3',
-  bowl_fanfare: 'assets/sfx/bowl_fanfare.mp3',
-  bowl_machine_loop: 'assets/sfx/bowl_machine_loop.wav',
+  // ---- v1.3 sound fix ----
+  // REMOVED (never loaded, never played): bowl_sweep (420 Hz whirring tone "위이이잉"),
+  // bowl_machine_loop.wav (160 Hz engine-like drone / rms 0.36), bowl_return_loop & pool_return_loop.
+  // Only the quiet lane rolling loop (bowl_roll_loop) is left, and it plays ONLY while the thrown ball
+  // is actually rolling (see LOOP_ALLOW + bowling-scene update()).
   bowl_roll_loop: 'assets/sfx/bowl_roll_loop.wav',
-  // v1.2: separate loop voices carved out of the existing CC0 roll loop (no new assets)
-  bowl_return_loop: 'assets/sfx/bowl_roll_loop.wav',
-  pool_return_loop: 'assets/sfx/bowl_roll_loop.wav',
-  ann_strike: 'assets/sfx/ann_strike.mp3',
-  ann_spare: 'assets/sfx/ann_spare.mp3',
-  ann_gutter: 'assets/sfx/ann_gutter.mp3',
-  ann_victory: 'assets/sfx/ann_victory.mp3',
-  ann_reset: 'assets/sfx/ann_reset.mp3',
-  ann_game_over: 'assets/sfx/ann_game_over.mp3',
+  // v1.3: the OpenGameArt "Announcer Voice Pack" yelling voices were REMOVED (too loud / startling).
+  // Result sounds are now soft, refined arcade chimes / bell fanfares built from Kenney CC0 UI chimes
+  // (Interface Sounds: confirmation_001/003/004, glass_001/002/006; Digital/Interface drop + question tones).
+  jingle_strike: 'assets/sfx/jingle_strike.mp3',
+  jingle_double: 'assets/sfx/jingle_double.mp3',
+  jingle_turkey: 'assets/sfx/jingle_turkey.mp3',
+  jingle_spare: 'assets/sfx/jingle_spare.mp3',
+  jingle_gutter: 'assets/sfx/jingle_gutter.mp3',
+  jingle_split: 'assets/sfx/jingle_split.mp3',
+  jingle_victory: 'assets/sfx/jingle_victory.mp3',
+  jingle_gameover: 'assets/sfx/jingle_gameover.mp3',
   // ui
   ui_click: 'assets/sfx/ui_click.mp3',
   ui_confirm: 'assets/sfx/ui_confirm.mp3',
@@ -52,14 +56,23 @@ const SFX = {
   hit_plate: 'assets/sfx/hit_plate.mp3',
 };
 
+/**
+ * v1.3 — result sounds are clean, soft arcade chimes (Kenney CC0 bell chimes) instead of the old announcer
+ * voice pack. `JINGLE_VOL` is the play gain used by the scenes (≈0.5, well under the pin-crash SFX).
+ */
 export const CRT_SOUNDS = {
-  strike: ['ann_strike', 'bowl_strike', 'ui_powerup'],
-  double: ['ann_strike', 'bowl_fanfare'],
-  turkey: ['ann_strike', 'bowl_fanfare', 'ui_powerup'],
-  spare: ['ann_spare', 'ui_confirm'],
-  gutter: ['ann_gutter', 'ui_error'],
-  split: ['ui_glitch', 'ann_reset'],
+  strike: ['jingle_strike'],
+  double: ['jingle_double'],
+  turkey: ['jingle_turkey'],
+  spare: ['jingle_spare'],
+  gutter: ['jingle_gutter'],
+  split: ['jingle_split'],
 };
+export const JINGLE_VOL = 0.5;
+
+/* v1.3: continuous loops that are permitted at all (rolling ball on the lane only). */
+export const LOOP_ALLOW = { bowl_roll_loop: true };
+
 
 export class AudioManager {
   constructor() {
@@ -102,7 +115,14 @@ export class AudioManager {
         this.comp = this.ctx.createDynamicsCompressor();
         this.comp.threshold.value = -12; this.comp.knee.value = 12; this.comp.ratio.value = 4;
         this.comp.attack.value = 0.004; this.comp.release.value = 0.18;
-        this.master.connect(this.comp); this.comp.connect(this.ctx.destination);
+        this.master.connect(this.comp);
+        // v1.3: brick-wall peak limiter after the compressor so no one-shot can ever spike (no startling jumps)
+        try {
+          this.limiter = this.ctx.createDynamicsCompressor();
+          this.limiter.threshold.value = -4; this.limiter.knee.value = 0; this.limiter.ratio.value = 20;
+          this.limiter.attack.value = 0.002; this.limiter.release.value = 0.10;
+          this.comp.connect(this.limiter); this.limiter.connect(this.ctx.destination);
+        } catch (_) { this.comp.connect(this.ctx.destination); }
       } catch (_) { this.master.connect(this.ctx.destination); }
       this.unlocked = true;
       // iOS Safari: play a 1-sample silent buffer inside the gesture to fully open the output
@@ -185,6 +205,11 @@ export class AudioManager {
     this._playNow(name, opts);
   }
 
+  /** v1.3: final one-shot gain (clamped 0..1.5). No voice multiplier is needed any more — all result sounds are gentle chimes. */
+  effectiveVolume(name, opts = {}) {
+    return Math.max(0, Math.min(1.5, opts.volume ?? 0.8));
+  }
+
   _playNow(name, opts = {}) {
     try {
       const buf = this.buffers[name];
@@ -199,7 +224,7 @@ export class AudioManager {
       src.buffer = buf;
       src.playbackRate.value = rate0;
       const g = this.ctx.createGain();
-      g.gain.value = Math.max(0, Math.min(1.5, opts.volume ?? 0.8));
+      g.gain.value = this.effectiveVolume(name, opts);
       src.connect(g); g.connect(opts.bus || this.master);
       src.start(this.ctx.currentTime + (opts.delay ?? 0));
       this.stats.played++; this.stats.byName[name] = (this.stats.byName[name] || 0) + 1;
@@ -207,6 +232,9 @@ export class AudioManager {
   }
 
   startLoop(name, opts = {}) {
+    // v1.3: hard allowlist — the ONLY continuous loop allowed is the lane rolling rumble of a thrown ball.
+    // No motor / sweep / return / ambience loops can ever be started (no "위이이잉" · no engine drone).
+    if (!LOOP_ALLOW[name]) return;
     if (!this.unlocked || !this.ctx) {
       // remember it so the very first gesture still produces the sound
       this.loopWanted[name] = opts;
@@ -223,6 +251,7 @@ export class AudioManager {
   }
 
   _startLoopNow(name, opts = {}) {
+    if (!LOOP_ALLOW[name]) return;
     if (!this.ctx) return;
     const buf = this.buffers[name]; if (!buf) return;
     this.stopLoop(name, 0.01);

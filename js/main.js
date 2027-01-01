@@ -4,13 +4,15 @@
  */
 import * as THREE from 'three';
 import { HDRLoader } from '../vendor/jsm/loaders/HDRLoader.js';
-import { AudioManager } from './audio.js';
+import { AudioManager, JINGLE_VOL } from './audio.js';
 import { CRT } from './crt.js';
 import { PoolGame } from './pool-scene.js';
 import { BowlingGame } from './bowling-scene.js';
 import { HubStage } from './hub.js';
 import { POOL_MODES } from './pool-rules.js';
 import * as Net from './net.js';
+import { store as accountStore } from './account.js';
+import { initAccountUI, refreshAccountUI } from './account-ui.js';
 
 const $ = (id) => document.getElementById(id);
 const show = (el) => el && el.classList.remove('hidden');
@@ -90,10 +92,22 @@ async function boot() {
   wireUI();
   buildRuler();
   updateNickUI();
+  // v1.3: ID/PW accounts (RTDB /cue-and-lane/users) + coin wallet + skin shop
+  initAccountUI({
+    audio: app.audio, toast,
+    getNick: () => Net.getNick(),
+    onProfileChange: (profile, snap) => applyAccountProfile(profile, snap),
+  });
+  await accountStore.restore();
+  refreshAccountUI();
+  window.__account = accountStore; // QA probes
   window.addEventListener('resize', onResize);
   window.addEventListener('orientationchange', () => setTimeout(onResize, 250));
   document.addEventListener('gesturestart', (e) => e.preventDefault());
-  window.addEventListener('pagehide', () => { if (net.code) { try { Net.fb.delKeepalive(`${Net.ROOT}/${net.code}/players/${net.pid}`); } catch (_) {} } });
+  window.addEventListener('pagehide', () => {
+    if (net.code) { try { Net.fb.delKeepalive(`${Net.ROOT}/${net.code}/players/${net.pid}`); } catch (_) {} }
+    try { if (accountStore.isSignedIn()) accountStore.flush(); } catch (_) {}
+  });
   onResize();
 
   let last = performance.now();
@@ -776,6 +790,46 @@ function setRulerMarker(x) {
   const lab = $('ruler-idx'); if (lab) lab.textContent = 'B' + board;
 }
 
+/* ------------------------------ v1.3 account profile → 3D skins + nick ------------------------------ */
+function applyAccountProfile(profile, snap) {
+  if (!profile) return;
+  if (pool && pool.applyCueSkin) pool.applyCueSkin(profile.equipped.cue);
+  if (bowling && bowling.applyBallSkin) bowling.applyBallSkin(profile.equipped.ball);
+  if (snap && snap.signedIn) { Net.setNick(profile.nick); updateNickUI(); }
+}
+
+/** Award coins + update stats for the game that just ended; returns the award ({coins, items}). */
+function awardMatchCoins(info) {
+  try {
+    if (!lastGame) return null;
+    const kind = String(lastGame.kind);
+    if (kind === 'pool' || kind === 'poolOnline') {
+      const r = pool.rules; if (!r) return null;
+      let winner = info.winner;
+      // online: the winner index is a slot number → from my point of view 0 = me
+      if (r.multi && pool.multi && winner !== -1 && winner !== undefined) winner = (winner === pool.multi.slot) ? 0 : 1;
+      return accountStore.recordPool({
+        mode: info.mode, winner, solo: !!r.solo,
+        score: r.scores ? Math.max(0, r.scores[0] | 0) : 0,
+      });
+    }
+    if (kind === 'bowling' || kind === 'bowlOnline') {
+      const r = bowling.rules; if (!r) return null;
+      let winner = info.winner;
+      if (r.multi && bowling.multi && winner !== -1 && winner !== undefined && !r.isTeam) winner = (winner === bowling.multi.slot) ? 0 : 1;
+      const totals = r.totals();
+      const stages = Array.isArray(r.stageResults) ? r.stageResults.slice() : null;
+      return accountStore.recordBowling({
+        mode: r.mode, winner, players: r.isTeam ? 1 : r.players, games: r.games,
+        rolls: r.rolls && r.rolls[0] ? JSON.parse(JSON.stringify(r.rolls[0])) : null,
+        stageResults: stages,
+        score: r.mode === 'spare' ? (stages ? stages.filter(Boolean).length : 0) : (totals[0] || 0),
+      });
+    }
+  } catch (e) { console.warn('[coins] award failed', e); }
+  return null;
+}
+
 /* ------------------------------ game over ------------------------------ */
 function onGameOver(info) {
   const online = !!(lastGame && String(lastGame.kind).endsWith('Online'));
@@ -804,10 +858,23 @@ function onGameOver(info) {
   else title = w === 0 ? '승리!' : 'AI 승리';
   $('ov-title').textContent = title;
   $('ov-sub').textContent = info.message || '';
+  // v1.3: coins + stats for the account (or the guest wallet)
+  const award = awardMatchCoins(info);
+  const coinEl = $('ov-coins');
+  if (coinEl) {
+    if (award && award.coins > 0) {
+      const p = accountStore.profile();
+      const signed = accountStore.isSignedIn();
+      const parts = (award.items || []).map((it) => esc(it.label)).join(' · ');
+      const total = signed && p ? ` · 총 ${Number(p.coins || 0).toLocaleString('ko-KR')} 코인` : ' · 게스트 저장';
+      coinEl.innerHTML = `<span>+${award.coins} 코인</span><small>${parts}${total}</small>`;
+      coinEl.classList.remove('hidden');
+    } else coinEl.classList.add('hidden');
+  }
   const again = $('ov-again');
   again.classList.toggle('disabled', online && !net.isHost);
   again.querySelector('span').textContent = online ? (net.isHost ? 'REMATCH' : 'WAIT FOR HOST') : 'REMATCH';
-  app.audio.play(w === 0 ? 'ann_victory' : 'ann_game_over', { volume: 0.75 });
+  app.audio.play(w === 0 ? 'jingle_victory' : 'jingle_gameover', { volume: JINGLE_VOL });   // v1.3: soft chime (no announcer voice)
 }
 
 /* ------------------------------ wiring ------------------------------ */

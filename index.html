@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
   <meta name="theme-color" content="#0c0e11" />
   <title>CUE &amp; LANE — 3D 당구 · 볼링</title>
-  <link rel="stylesheet" href="css/style.css?v=1.2" />
+  <link rel="stylesheet" href="css/style.css?v=1.3" />
   <script type="importmap">
   { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/jsm/" } }
   </script>
@@ -28,6 +28,10 @@
     <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.4"/><circle cx="12" cy="12" r="1"/></symbol>
     <symbol id="i-exit" viewBox="0 0 24 24"><path d="M14 4h5v16h-5"/><path d="M4 12h11M11 8l4 4-4 4"/></symbol>
     <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4M5 5h12l-2.6 4L17 13H5"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8.2" r="3.6"/><path d="M4.6 20c0-3.6 3.3-6 7.4-6s7.4 2.4 7.4 6"/></symbol>
+    <symbol id="i-bag" viewBox="0 0 24 24"><path d="M5 8h14l-1.2 12H6.2z"/><path d="M9 8V6.6a3 3 0 016 0V8"/></symbol>
+    <symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.6"/><circle cx="12" cy="12" r="4.6"/><path d="M12 4.4v2.2M12 17.4v2.2"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5.5" y="10.5" width="13" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 017 0v2.5"/></symbol>
   </svg>
 
   <canvas id="stage-canvas"></canvas>
@@ -84,7 +88,12 @@
 
     <footer class="bot-rail">
       <button class="nick-chip" id="nick-chip"><span class="nc-label">플레이어</span><span class="nc-name" id="nick-name">—</span></button>
-      <span class="ver">v1.2 — 4레인 볼링클럽 · 팀 리그 · WPA/USBC 공식 룰</span>
+      <div class="bot-right">
+        <span class="ver">v1.3 — 계정 · 스킨 상점</span>
+        <button class="coin-chip" id="coin-chip" aria-label="코인 잔액 · 스킨 상점"><svg class="ic"><use href="#i-coin"/></svg><span id="coin-val">0</span></button>
+        <button class="line-btn rail-btn" id="btn-shop"><svg class="ic"><use href="#i-bag"/></svg><span>상점</span></button>
+        <button class="line-btn rail-btn acct-btn-rail" id="btn-account"><svg class="ic"><use href="#i-user"/></svg><span id="btn-account-label">로그인</span></button>
+      </div>
     </footer>
   </section>
 
@@ -98,6 +107,7 @@
       <button class="icon-btn" id="pool-home-back" aria-label="뒤로"><svg class="ic"><use href="#i-arrow-left"/></svg></button>
       <div class="crumb">CUE &amp; LANE <span>/</span> 당구</div>
       <div class="top-actions">
+        <button class="line-btn" id="pool-home-skin"><svg class="ic"><use href="#i-bag"/></svg><span>스킨</span></button>
         <button class="line-btn" id="pool-home-sound"><svg class="ic"><use href="#i-sound"/></svg><span>소리</span></button>
       </div>
     </header>
@@ -161,6 +171,7 @@
       <button class="icon-btn" id="bowl-home-back" aria-label="뒤로"><svg class="ic"><use href="#i-arrow-left"/></svg></button>
       <div class="crumb">CUE &amp; LANE <span>/</span> 볼링</div>
       <div class="top-actions">
+        <button class="line-btn" id="bowl-home-skin"><svg class="ic"><use href="#i-bag"/></svg><span>스킨</span></button>
         <button class="line-btn" id="bowl-home-sound"><svg class="ic"><use href="#i-sound"/></svg><span>소리</span></button>
       </div>
     </header>
@@ -345,6 +356,7 @@
       <h2 id="ov-title">경기 종료</h2>
       <div class="hairline center"></div>
       <p id="ov-sub"></p>
+      <div id="ov-coins" class="ov-coins hidden"></div>
       <div id="ov-board" class="ov-board hidden"></div>
       <div class="overlay-actions">
         <button class="cta" id="ov-again"><span>다시 하기</span><svg class="ic"><use href="#i-arrow-right"/></svg></button>
@@ -413,11 +425,17 @@
           <li><b>팀전 리그</b> — 개인전/팀전에서 <b>2~4팀 × 팀당 1~4명</b>(예: 3팀×3명=9명)을 자유롭게. 팀 이름·팀원 이름 입력, 한 기기에서 번갈아 또는 온라인 방(방장이 팀 배정). 개인 점수 + <b>팀 합산 총점·평균</b>이 3D 모니터 점수판과 최종 순위표에 실시간 표시.</li>
           <li><b>USBC 룰</b> — 10프레임 정확한 보너스(10프레임 최대 3구=300점), USBC 2h 스플릿 판정, 파울 라인 초과 시 파울(0핀·핀 리스폿), 다중 게임 총점/평균.</li>
         </ul>
+        <h3>계정 · 코인 · 스킨</h3>
+        <ul>
+          <li><b>계정</b> — 허브 아래 <b>로그인</b>에서 아이디·비밀번호로 회원가입/로그인. 비밀번호는 <b>솔트 SHA-256 해시</b>로만 저장되고, 코인·스킨·전적이 다른 기기와 동기화됩니다. 로그아웃해도 게스트로 그대로 플레이할 수 있어요.</li>
+          <li><b>코인</b> — 당구 승리(3쿠션·4구는 <b>목표 달성</b>) · 볼링 1게임 완료 · 스트라이크/스페어 보너스 · 스페어 챌린지 클리어에서 얻습니다. 결과 창에 <b>+코인</b>이 표시됩니다.</li>
+          <li><b>스킨 상점</b> — 허브 <b>상점</b> 또는 각 게임 홈의 <b>스킨</b> 버튼. <b>큐대 6종 · 볼링공 6종</b>을 코인으로 사고 바로 장착하면 3D 큐대·볼링공에 즉시 반영됩니다.</li>
+        </ul>
         <h3>에셋 크레딧 (CC BY 4.0 · 저작자 표기)</h3>
         <p class="credit-line">3D 모델 (Sketchfab, CC BY 4.0): "Pool Table Traditional" by <b>fizyman</b> · "Billiard Balls" by <b>György Pejović</b> · "Pool table light" by <b>Iristhepie</b> · "Bowling Club" by <b>tiunov.se</b> (4레인 · 최적화/수정) · "Bowling Ball" by <b>MSerdar Tekin</b></p>
         <p class="credit-line">모니터 연출: OpenGameArt 로고(M_*.png) + 한글 타이포·스캔라인·파티클. 외부에서 받은 GIF/영상은 <code>setShowMedia(종류, 주소)</code> 한 줄로 교체할 수 있습니다.</p>
         <p class="credit-line">폰트: <b>Pretendard</b> (SIL Open Font License 1.1)</p>
-        <p class="credit-line">그래픽/보이스 (OpenGameArt): "Bowling Game GUI Elements" by <b>brightretro</b> (CC BY 3.0) · "Announcer Voice Pack (Sports, Female)" by <b>Aimee Smith</b> (CC BY 4.0)</p>
+        <p class="credit-line">그래픽 (OpenGameArt): "Bowling Game GUI Elements" by <b>brightretro</b> (CC BY 3.0) · 결과 차임(jingle_*): Kenney Interface Sounds(CC0) 청음 샘플 레이어링</p>
         <p class="credit-line">CC0: Poly Haven "Billiard Hall" (Greg Zaal) · ambientCG (Fabric086, Wood067, WoodFloor051, Carpet012) · Grab3D bowling-alley · Carve · Freesound 실녹음 CC0 · Kenney (Impact/Interface/UI/Digital Audio, ) · OpenVFX</p>
         <p class="credit-line">엔진: three.js 0.188.0 (MIT) · @dimforge/rapier3d-compat 0.21.0 (Apache-2.0)</p>
       </div>
@@ -425,9 +443,75 @@
     </div>
   </div>
 
+  <!-- ============ AUTH MODAL (ID / PW) ============ -->
+  <div id="auth-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="로그인 · 회원가입">
+    <div class="overlay-card narrow auth-card">
+      <p class="kicker">계정</p>
+      <h2 id="auth-title">로그인</h2>
+      <div class="hairline center"></div>
+      <div class="auth-tabs" role="tablist">
+        <button class="auth-tab selected" id="auth-tab-login" role="tab">로그인</button>
+        <button class="auth-tab" id="auth-tab-signup" role="tab">회원가입</button>
+      </div>
+      <label class="form-label" for="auth-id">아이디</label>
+      <input class="text-input auth-in" id="auth-id" maxlength="16" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="영문·숫자 3~16자" />
+      <label class="form-label" for="auth-pw">비밀번호</label>
+      <input class="text-input auth-in" id="auth-pw" type="password" maxlength="32" autocomplete="current-password" placeholder="비밀번호" />
+      <div id="auth-nick-field" class="hidden">
+        <label class="form-label" for="auth-nick">닉네임</label>
+        <input class="text-input auth-in" id="auth-nick" maxlength="12" autocomplete="off" placeholder="2~12자" />
+      </div>
+      <p class="form-err" id="auth-err"></p>
+      <p class="auth-note"><svg class="ic"><use href="#i-lock"/></svg><span>비밀번호는 <b>솔트 SHA-256 해시</b>로만 저장됩니다. 다른 기기에서도 같은 아이디·비밀번호로 로그인하면 코인·스킨·전적이 그대로 이어집니다.</span></p>
+      <div class="overlay-actions">
+        <button class="cta" id="auth-submit"><span>로그인</span><svg class="ic"><use href="#i-arrow-right"/></svg></button>
+        <button class="cta ghost" id="auth-close"><span>닫기</span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ MY ACCOUNT MODAL ============ -->
+  <div id="account-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="내 계정">
+    <div class="overlay-card narrow acct-card">
+      <p class="kicker">내 계정</p>
+      <h2 id="acct-nick">—</h2>
+      <p class="acct-id">아이디 <b id="acct-id">—</b></p>
+      <div class="hairline center"></div>
+      <div class="acct-wallet"><svg class="ic"><use href="#i-coin"/></svg><span>코인</span><b id="acct-coins">0</b></div>
+      <div class="acct-stats" id="acct-stats"></div>
+      <label class="form-label" for="acct-nick-input">닉네임 변경</label>
+      <div class="acct-rename">
+        <input class="text-input auth-in" id="acct-nick-input" maxlength="12" autocomplete="off" />
+        <button class="line-btn acct-save" id="acct-nick-save"><span>변경</span></button>
+      </div>
+      <div class="overlay-actions">
+        <button class="cta" id="acct-shop"><svg class="ic"><use href="#i-bag"/></svg><span>스킨 상점</span></button>
+        <button class="cta ghost" id="acct-logout"><span>로그아웃</span></button>
+        <button class="cta ghost" id="acct-close"><span>닫기</span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ SKIN SHOP MODAL ============ -->
+  <div id="shop-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="스킨 상점">
+    <div class="overlay-card shop-card">
+      <div class="shop-head">
+        <div class="shop-title"><p class="kicker">스킨 상점</p><h2>큐 &amp; 볼 스킨</h2></div>
+        <div class="shop-wallet"><svg class="ic"><use href="#i-coin"/></svg><b id="shop-coins">0</b></div>
+        <button class="icon-btn shop-close" id="shop-close" aria-label="닫기"><svg class="ic"><use href="#i-close"/></svg></button>
+      </div>
+      <div class="shop-tabs" id="shop-tabs" role="tablist">
+        <button class="shop-tab selected" data-kind="cue" role="tab">당구 큐대</button>
+        <button class="shop-tab" data-kind="ball" role="tab">볼링공</button>
+      </div>
+      <div class="skin-grid" id="skin-grid"></div>
+      <p class="shop-note" id="shop-note"></p>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
   <div id="loading" class="loading"><div class="loading-box"><div class="spinner"></div><span id="loading-text">불러오는 중</span></div></div>
 
-  <script type="module" src="js/main.js?v=1.2"></script>
+  <script type="module" src="js/main.js?v=1.3"></script>
 </body>
 </html>

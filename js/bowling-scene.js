@@ -16,7 +16,8 @@ import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
 import { BowlingPhysics, LANE, BALL_R, pinLatheProfile, pinSpots, ballSpeed, BOWL_SPEED } from './bowling-physics.js';
 import { BowlingRules, SPARE_STAGES, pinX } from './bowling-rules.js';
-import { CRT_SOUNDS } from './audio.js';
+import { CRT_SOUNDS, JINGLE_VOL } from './audio.js';
+import { BALL_SKINS, findSkin } from './skins.js';
 
 /* ---------------- Bowling Club model layout (assets/models/bowling_club_layout.json) ---------------- */
 const CLUB = {
@@ -52,11 +53,56 @@ const lerp = (a, b, t) => a + (b - a) * t;
 const easeInOut = (t) => t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
 const easeInOutCubic = (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+const PIN_ROLL_AXIS = new THREE.Vector3(1, 0, 0);   // v1.3: fallen pins roll/tumble around the lane's x axis
+const PIT_HIDE_Y = -0.33;                           // v1.3: a pin is hidden only after dropping below this line into the pit
 const hexA = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`; };
 
 function canvasTex(w, h, draw) {
   const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
+}
+
+/* -------------------- v1.3 bowling ball skin painter (equirect 2:1 sphere map) -------------------- */
+function drawBallSkinTexture(ctx, w, h, L, seedStr) {
+  // deterministic pseudo-random from the skin id so a skin always looks the same
+  let seed = 2166136261;
+  for (let i = 0; i < String(seedStr).length; i++) { seed ^= String(seedStr).charCodeAt(i); seed = Math.imul(seed, 16777619); }
+  const rnd = () => { seed = Math.imul(seed ^ (seed >>> 15), 2246822507); seed ^= seed >>> 13; return ((seed >>> 0) % 100000) / 100000; };
+  // base coat: poles → equator → poles so the gradient wraps a sphere seamlessly
+  const g = ctx.createLinearGradient(0, 0, 0, h);
+  g.addColorStop(0, L.base2); g.addColorStop(0.45, L.base); g.addColorStop(0.62, L.base2); g.addColorStop(1, L.base);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+  // broad marble swirls
+  const band = (color, alpha, width, amp, f1, f2, yBase, phase) => {
+    ctx.strokeStyle = hexA(color, alpha); ctx.lineWidth = width; ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (let x = -8; x <= w + 8; x += 4) {
+      const t = (x / w) * Math.PI * 2;
+      const y = h * yBase + Math.sin(t * f1 + phase) * h * amp + Math.sin(t * f2 + phase * 1.7) * h * amp * 0.45;
+      if (x === -8) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  };
+  for (let k = 0; k < 3; k++) {
+    const yb = 0.22 + k * 0.28 + rnd() * 0.05;
+    band(L.swirl2, 0.55, 16 + rnd() * 16, 0.11, 1 + k, 3 + k, yb, rnd() * 6.28);
+    band(L.swirl, 0.7, 5 + rnd() * 9, 0.09, 1.5 + k, 4 + k, yb + 0.05, rnd() * 6.28);
+  }
+  // fine pearl veins
+  for (let k = 0; k < 5; k++) {
+    const yb = 0.12 + rnd() * 0.76;
+    band(L.swirl, 0.4, 1.5 + rnd() * 2.5, 0.07, 2 + rnd() * 2, 5 + rnd() * 2, yb, rnd() * 6.28);
+  }
+  // pearl sparkle specks
+  for (let i = 0; i < 220; i++) {
+    ctx.fillStyle = hexA(L.swirl, 0.25 + rnd() * 0.45);
+    const r = 0.6 + rnd() * 1.6;
+    ctx.beginPath(); ctx.arc(rnd() * w, rnd() * h, r, 0, Math.PI * 2); ctx.fill();
+  }
+  // soft lacquer glow at the equator
+  const gl = ctx.createLinearGradient(0, h * 0.36, 0, h * 0.64);
+  gl.addColorStop(0, 'rgba(255,255,255,0)'); gl.addColorStop(0.5, 'rgba(255,255,255,0.10)'); gl.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = gl; ctx.fillRect(0, h * 0.36, w, h * 0.28);
 }
 
 export class BowlingGame {
@@ -440,6 +486,33 @@ export class BowlingGame {
     this.ballGroup.add(mesh); this.ballGroup.visible = false;
     this.scene.add(this.ballGroup);
     this.ballMesh = mesh;
+    this.ballBaseMat = mat;          // v1.3: the original bowling_ball.glb material (미드나잇 블루)
+    this.ballTexCache = {};
+  }
+
+  /** v1.3 shop skin: restyle the 3D bowling ball (clearcoat · colour · marble pearl texture) — instant. */
+  applyBallSkin(skinId) {
+    const skin = findSkin('ball', skinId) || BALL_SKINS[0];
+    this.ballSkin = skin.id;
+    if (!this.ballMesh) return;
+    const L = skin.look;
+    if (L.original) { this.ballMesh.material = this.ballBaseMat; return; }
+    this.ballTexCache = this.ballTexCache || {};
+    let tex = this.ballTexCache[skin.id];
+    if (!tex) {
+      const c = document.createElement('canvas'); c.width = 512; c.height = 256;
+      drawBallSkinTexture(c.getContext('2d'), 512, 256, L, skin.id);
+      tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace; tex.wrapS = THREE.RepeatWrapping; tex.anisotropy = 8;
+      this.ballTexCache[skin.id] = tex;
+    }
+    const mat = new THREE.MeshPhysicalMaterial({
+      map: tex, color: 0xffffff, roughness: L.rough, metalness: L.metal,
+      clearcoat: 1.0, clearcoatRoughness: L.clearcoatRough, envMapIntensity: L.env,
+    });
+    const old = this.ballMesh.material;
+    this.ballMesh.material = mat;
+    if (old && old !== this.ballBaseMat && old.dispose) { try { old.dispose(); } catch (_) {} }
   }
 
   /* ------------------------- monitor gag show (logo + typography + particles) ------------------------- */
@@ -654,6 +727,7 @@ export class BowlingGame {
     const spots = pinSpots(); const hm = {}; for (const s of spots) hm[s.id] = s;
     for (let id = 1; id <= 10; id++) {
       const pm = this.pinMeshes[id];
+      pm.wrap.userData.pitGone = false;
       pm.wrap.visible = true; pm.wrap.position.set(hm[id].x, 0, hm[id].z);
       pm.wrap.quaternion.identity(); pm.wrap.scale.setScalar(1);
     }
@@ -689,6 +763,8 @@ export class BowlingGame {
     this.rules = new BowlingRules(mode, opts);
     this.multi = opts.multi ? { slot: opts.slot | 0, names: (opts.names || []).slice() } : null;
     this.pendingResult = null; this.shotSeq = 0;
+    this.app.audio.stopLoop('bowl_roll_loop');
+    this._rollLoopOn = false;
     if (!this.physics) this.physics = new BowlingPhysics(this.RAPIER);
     this.physics.clearBall();
     this.aim = { x: 0.0, power: 0.62, angle: 0, spin: 0.15, z: 0.06 };
@@ -705,7 +781,8 @@ export class BowlingGame {
   }
 
   stop() {
-    this.app.audio.stopLoop('bowl_roll_loop'); this.app.audio.stopLoop('bowl_machine_loop'); this.app.audio.stopLoop('bowl_return_loop');
+    this.app.audio.stopLoop('bowl_roll_loop');
+    this._rollLoopOn = false;
     if (this.physics) this.physics.clearBall();
     this._stopShow();
     this.state = 'idle';
@@ -723,6 +800,7 @@ export class BowlingGame {
     for (let id = 1; id <= 10; id++) {
       const on = standing.includes(id);
       const pm = this.pinMeshes[id];
+      pm.wrap.userData.pitGone = false;          // v1.3: fresh rack — clear the "dropped into the pit" flag
       pm.wrap.visible = on;
       pm.wrap.position.set(this.pinHome[id].x, 0, this.pinHome[id].z);
       pm.wrap.quaternion.identity(); pm.wrap.scale.setScalar(1);
@@ -734,21 +812,16 @@ export class BowlingGame {
     this._drawMonitor();
     this.ballReturn = { t: 0, dur: 0.9 };
     this.ballGroup.visible = true;
-    this._ballReturnSound();
-    if (skipRack) { this.app.audio.stopLoop('bowl_machine_loop'); this._afterRackIn(); return; }
+    // v1.3 sound rule: NO ball-return / motor / rolling loop when the ball is placed on the approach.
+    // Entering aim (or the rack set) must be silent apart from one soft landing tick below.
+    if (skipRack) { this._afterRackIn(); return; }
     // deck descends from the machine and sets the rack on the deck (0.66 s)
     this.pinsetter = { kind: 'set', t: 0, set: standing.slice(), onDone: () => { this.pinsetter = null; this._afterRackIn(); } };
-    this.app.audio.play('bowl_sweep', { volume: 0.35 });
-    this.app.audio.startLoop('bowl_machine_loop', { gain: 0.14, rate: 1, wanted: true });
-  }
-
-  _ballReturnSound() {
-    this.app.audio.startLoop('bowl_return_loop', { gain: 0.10, rate: 0.70, cutoff: 900, wanted: true });
-    setTimeout(() => { try { this.app.audio.stopLoop('bowl_return_loop', 0.35); } catch (_) {} }, 950);
+    // one very short, soft mechanical click when the deck starts down (no whirring sweep, no motor drone)
+    this.app.audio.play('ui_click', { volume: 0.14, rate: 0.8 });
   }
 
   _afterRackIn() {
-    this.app.audio.stopLoop('bowl_machine_loop');
     if (this.state !== 'pinsetter') return;
     this._startAIM();
   }
@@ -901,7 +974,9 @@ export class BowlingGame {
     this.camState = 'follow';
     this.ballReturn = null;
     this.app.audio.play('pool_cue', { volume: 0.30, rate: 1.15 });
-    this.app.audio.startLoop('bowl_roll_loop', { gain: 0.30, rate: 0.8, cutoff: 4200, wanted: true });
+    // v1.3: the rolling loop is NOT started here — update() starts it only once the ball is really
+    // rolling on the lane (speed > 0.5 m/s, before the pin deck) and stops it at the deck / stop.
+    this._rollLoopOn = false;
     if (!remote && this.multi) {
       this.shotSeq = (this.rules.rollCount ? this.rules.rollCount() : 0) + 1;
       this.onShot && this.onShot({ seq: this.shotSeq, by: this.multi.slot, x: shot.x, z: shot.z, speed: shot.speed, angleDeg: shot.angleDeg, spin: shot.spin });
@@ -1015,11 +1090,18 @@ export class BowlingGame {
       }
       const bs = this.physics.ballState;
       const s = clamp((-bs.z) / 18.288, 0, 1);
-      if (bs.inGutter) {
-        this.app.audio.updateLoop('bowl_roll_loop', { gain: 0.12, rate: 0.55, cutoff: 700 });
-      } else if (!bs.inPit) {
-        this.app.audio.updateLoop('bowl_roll_loop', { gain: clamp(0.06 + bs.speed / 20, 0.05, 0.5) * (1 - 0.35 * s), rate: clamp(0.62 + bs.speed / 13, 0.55, 1.55), cutoff: lerp(4200, 1200, s) });
-      } else this.app.audio.updateLoop('bowl_roll_loop', { gain: 0.04, rate: 0.6, cutoff: 900 });
+      // v1.3 sound rule — rolling rumble ONLY while the thrown ball actually rolls down the lane:
+      //   state 'rolling' && speed > 0.5 m/s && before the pin deck && not in the pit/gutter.
+      // Aim state, impact, pin deck and stop are completely silent (loop stopped immediately).
+      const nearDeck = bs.z < LANE.headPinZ + 2.2;
+      const canRoll = this.state === 'rolling' && !bs.inPit && !bs.inGutter && !nearDeck && bs.speed > 0.5;
+      if (canRoll) {
+        if (!this._rollLoopOn) { this.app.audio.startLoop('bowl_roll_loop', { gain: 0.20, rate: 0.8, cutoff: 4200 }); this._rollLoopOn = true; }
+        this.app.audio.updateLoop('bowl_roll_loop', { gain: clamp(0.05 + bs.speed / 22, 0.04, 0.32) * (1 - 0.3 * s), rate: clamp(0.62 + bs.speed / 13, 0.55, 1.5), cutoff: lerp(4200, 1400, s) });
+      } else if (this._rollLoopOn) {
+        this.app.audio.stopLoop('bowl_roll_loop', 0.05);
+        this._rollLoopOn = false;
+      }
       // impact switch 2.2 m before the head pin (≈0.27 s early) with a 0.30 s crossfade
       if (this.camState === 'follow' && bs.z < LANE.headPinZ + 2.2) this._toImpact();
       // ---- layered settle detection + hard timeout ----
@@ -1088,16 +1170,19 @@ export class BowlingGame {
   }
 
   _syncPinsFromPhysics() {
-    const L = LANE;
     if (!this.physics) return;
     for (const ps of this.physics.pinStates()) {
       const pm = this.pinMeshes[ps.id]; if (!pm) continue;
+      const ud = pm.wrap.userData;
       if (ps.removed) { pm.wrap.visible = false; continue; }
-      const inPit = ps.z < L.pitStart - 0.02 || ps.y < -0.18;
-      if (inPit) { pm.wrap.visible = false; continue; }
-      if (!this.pinsetter || this.pinsetter.kind !== 'rack-in') pm.wrap.visible = true;
+      // v1.3: a knocked pin is NOT hidden when it crosses the deck end — it stays on screen while it tumbles
+      // toward the pit and drops under gravity; it only disappears once it has fallen below the pit line
+      // (y < PIT_HIDE_Y). Once gone it stays hidden until the next rack (hysteresis — no flicker at the line).
       pm.wrap.position.set(ps.x, ps.y, ps.z);
       pm.wrap.quaternion.set(ps.qx, ps.qy, ps.qz, ps.qw);
+      if (ps.y < PIT_HIDE_Y) ud.pitGone = true;
+      if (ud.pitGone) { pm.wrap.visible = false; continue; }
+      if (!this.pinsetter || this.pinsetter.kind !== 'rack-in') pm.wrap.visible = true;
     }
   }
 
@@ -1117,6 +1202,7 @@ export class BowlingGame {
     if (this.state !== 'rolling' && this.state !== 'impact') return;
     const a = this.app.audio;
     try { a.stopLoop('bowl_roll_loop'); } catch (_) {}
+    this._rollLoopOn = false;
     let fallen = [], standingAfter = [];
     try {
       const standingBefore = this.rules.standingPins();
@@ -1175,7 +1261,12 @@ export class BowlingGame {
       this._startShow(kind);          // real downloaded clip on the monitor glass (VideoTexture) + Korean banner
       showDur = this.show ? this.show.dur : SHOW_DEF[kind].dur;
       const list = CRT_SOUNDS[kind] || [];
-      list.forEach((n, i) => setTimeout(() => { a.play(n, { volume: 0.85 }); if (n === 'ann_strike') a.play(kind === 'turkey' ? 'bowl_fanfare' : 'bowl_strike', { volume: 0.8 }); }, i * 300));
+      // v1.3: soft Kenney-chime jingle per outcome (no announcer voice!) + the pin-crash layer underneath
+      list.forEach((n, i) => setTimeout(() => {
+        if (n.startsWith('jingle_')) a.play(n, { volume: JINGLE_VOL });
+        else a.play(n, { volume: 0.6 });
+        if (n === 'jingle_strike' || n === 'jingle_turkey' || n === 'jingle_double') a.play('bowl_strike', { volume: 0.6 });
+      }, i * 300));
     } else if (out.pins > 0) {
       if (!this._soundCount) a.play('bowl_pin_hit', { volume: 0.75 });
       a.play('pool_clack_med', { volume: 0.35 });
@@ -1184,14 +1275,21 @@ export class BowlingGame {
     this.state = 'pinsetter';
     // full pinsetter cycle (2.12 s): pick up standing pins → rake drops → sweeps dead wood into the pit
     // → rake rises → deck lowers the next rack → deck rises
+    // v1.3: only fallen pins STILL visible around the deck join the rake push; pins that already dropped
+    // into the pit stay hidden (they are never popped back on screen).
+    const push = [];
+    for (const id of (fallen || [])) {
+      const pm = this.pinMeshes[id]; if (!pm || !pm.wrap.visible) continue;
+      const pos = pm.wrap.position;
+      push.push({ id, x: pos.x, y: pos.y, z: pos.z, vz: 0, vy: 0, dropped: false, done: false });
+    }
     this.pinsetter = {
-      kind: 'full', t: 0, fallen: (fallen || []).slice(), next: this.rules.standingPins().slice(),
+      kind: 'full', t: 0, fallen: (fallen || []).slice(), next: this.rules.standingPins().slice(), push,
       onDone: () => { this.pinsetter = null; this._afterSettle(out); },
     };
     try { this.physics.removePins(fallen || []); } catch (_) {}
-    for (const id of (fallen || [])) { const pm = this.pinMeshes[id]; if (pm) pm.wrap.visible = true; }
-    a.play('bowl_sweep', { volume: 0.35 });
-    a.startLoop('bowl_machine_loop', { gain: 0.14, rate: 1, wanted: true });
+    // v1.3: no sweep whirr and no motor drone during the pinsetter cycle — only one soft landing tick
+    // when the next rack touches the deck (see _updatePinsetter).
     // camera flies to the 3D monitor for the score + CGI show, then eases back
     this._startMonitorZoom(kind ? Math.max(1.60, showDur + 0.35) : 1.30);
     this._updateHud();
@@ -1205,14 +1303,13 @@ export class BowlingGame {
   }
 
   _afterSettle(out) {
-    try { this.app.audio.stopLoop('bowl_machine_loop'); } catch (_) {}
     this.hudMessage = out.message || '';
     this._drawMonitor(); this._updateHud();
     if (out.gameOver) {
       this.state = 'over';
       try {
-        this.app.audio.play('ann_game_over', { volume: 0.7 });
-        if (this.rules.winner === 0) this.app.audio.play('ann_victory', { volume: 0.8 });
+        // v1.3: soft chime instead of the old announcer voice (note: main.onGameOver also plays the result jingle)
+        if (!this.app.onGameOver) this.app.audio.play(this.rules.winner === 0 ? 'jingle_victory' : 'jingle_gameover', { volume: JINGLE_VOL });
         const t = this.rules.totals();
         let message = '';
         if (this.rules.mode === 'spare') message = `스페어 챌린지 ${t[0]}/5 성공`;
@@ -1234,18 +1331,25 @@ export class BowlingGame {
 
   /* ------------------------- pinsetter animation ------------------------- */
   _updatePinsetter(dt) {
-    const ps = this.pinsetter; ps.t += dt; const t = ps.t;
+    const ps = this.pinsetter; const prevT = ps.t; ps.t += dt; const t = ps.t;
     const sw = this.sweep, rk = this.rackPlate;
-    const setPins = (ids, y) => { for (const id of ids) { const pm = this.pinMeshes[id]; if (!pm) continue; pm.wrap.visible = true; pm.wrap.position.set(this.pinHome[id].x, Math.max(0, y), this.pinHome[id].z); pm.wrap.quaternion.identity(); } };
+    const setPins = (ids, y) => { for (const id of ids) { const pm = this.pinMeshes[id]; if (!pm) continue; pm.wrap.userData.pitGone = false; pm.wrap.visible = true; pm.wrap.position.set(this.pinHome[id].x, Math.max(0, y), this.pinHome[id].z); pm.wrap.quaternion.identity(); } };
     if (ps.kind === 'set') {
       const kd = clamp(t / 0.30, 0, 1), ku = clamp((t - 0.30) / 0.30, 0, 1);
       rk.visible = t < 0.62;
+      if (prevT < 0.30 && t >= 0.30) this.app.audio.play('hit_plate', { volume: 0.16, rate: 0.78 });   // rack touches the deck — one soft tick
       if (t < 0.30) { const y = lerp(DECK.upY, DECK.setY, easeInOut(kd)); rk.position.set(0, y, DECK.rackZ); setPins(ps.set, y - DECK.setY); }
       else { const y = lerp(DECK.setY, DECK.upY, easeInOut(ku)); rk.position.set(0, y, DECK.rackZ); setPins(ps.set, 0); }
       if (t >= 0.62) { rk.visible = false; ps.onDone(); }
       return;
     }
     // ---- full cycle (2.12 s) ----
+    // v1.3: one soft landing tick as the next rack is set on the deck (no whirr / no motor loop)
+    if (prevT < 1.82 && t >= 1.82) this.app.audio.play('hit_plate', { volume: 0.18, rate: 0.82 });
+    // v1.3: fallen pins are pushed by the rake and tumble on toward the pit — they only vanish after they
+    // have really dropped below the pit floor line (never popped out on the lane).
+    const rakeZ = (t >= 0.54 && t < 0.96) ? lerp(DECK.sweepInZ, DECK.sweepOutZ, easeInOut((t - 0.54) / 0.42)) : null;
+    this._advanceSweepPins(ps, dt, rakeZ);
     const pinY = (id) => this.pinMeshes[id] && this.pinMeshes[id].wrap;
     if (t < 0.30) {
       // ① the deck picks the standing pins up out of the rake's way
@@ -1261,21 +1365,13 @@ export class BowlingGame {
       sw.position.set(0, lerp(1.30, 0.135, k), DECK.sweepInZ);
     } else if (t < 0.96) {
       // ③ the rake pushes the fallen pins back into the pit
-      const k = easeInOut((t - 0.54) / 0.42);
-      const z = lerp(DECK.sweepInZ, DECK.sweepOutZ, k);
-      sw.position.set(0, 0.135, z);
-      for (const id of ps.fallen) {
-        const pm = this.pinMeshes[id]; if (!pm) continue;
-        pm.wrap.visible = k < 0.88;
-        pm.wrap.position.set(pm.wrap.position.x * 0.9, -k * 0.26, Math.min(pm.wrap.position.z - 0.0, z + 0.055));
-        pm.wrap.rotation.x = -k * 1.35;
-      }
+      sw.position.set(0, 0.135, rakeZ);
+      // (the pins themselves are moved by _advanceSweepPins — pushed flush with the rake, then dropped)
     } else if (t < 1.16) {
       // ④ the rake lifts back up into the machine
       const k = easeInOut((t - 0.96) / 0.20);
       sw.position.set(0, lerp(0.135, 1.36, k), DECK.sweepOutZ);
       sw.visible = t < 1.14;
-      for (const id of ps.fallen) { const pm = this.pinMeshes[id]; if (pm) pm.wrap.visible = false; }
     } else if (t < 1.82) {
       // ⑤ the deck descends with the next rack (pins hang in the cups)
       sw.visible = false; rk.visible = true;
@@ -1291,6 +1387,44 @@ export class BowlingGame {
       rk.visible = t < 2.08; rk.position.set(0, y, DECK.rackZ);
       setPins(ps.next, 0);
       if (t >= 2.12) { rk.visible = false; ps.onDone(); }
+    }
+  }
+
+  /**
+   * v1.3 — natural fallen-pin exit.
+   *  · while the rake sweeps (rakeZ given) any fallen pin ahead of it is carried flush with the rake face; it
+   *    rolls/tumbles (quaternion spin) instead of snapping.
+   *  · once its centre passes the deck end (z < pitStart) gravity takes over (vy -= 9.81·dt): it drops into the
+   *    pit, keeps drifting a little, stops at the pit back stop, and is hidden ONLY when y < -0.35 (below the
+   *    pit line, out of view). No pin ever pops out of existence on the lane.
+   */
+  _advanceSweepPins(ps, dt, rakeZ) {
+    const pins = ps.push; if (!pins || !pins.length) return;
+    const PIT_LINE = PIT_HIDE_Y, PIT_BACK = -19.58;
+    for (const p of pins) {
+      if (p.done) continue;
+      const pm = this.pinMeshes[p.id]; if (!pm) { p.done = true; continue; }
+      let moved = 0;
+      if (rakeZ !== null && !p.dropped && p.z > rakeZ - 0.055) {
+        const nz = rakeZ - 0.055;
+        if (nz < p.z) { const dz = p.z - nz; p.z = nz; moved += dz; p.vz = -clamp(dz / Math.max(dt, 1e-4), 0, 1.8); }
+      }
+      if (p.z < LANE.pitStart) p.dropped = true;
+      if (p.dropped) {
+        p.vy -= 9.81 * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        p.vz *= Math.max(0, 1 - 1.2 * dt);
+        if (p.z < PIT_BACK) { p.z = PIT_BACK; p.vz = 0; }
+        moved += Math.abs(p.vz) * dt;
+        if (p.y < PIT_LINE) { pm.wrap.position.set(p.x, p.y, p.z); pm.wrap.visible = false; p.done = true; continue; }
+      }
+      if (moved > 0) {
+        const q = this._tumbleQ || (this._tumbleQ = new THREE.Quaternion());
+        q.setFromAxisAngle(PIN_ROLL_AXIS, -moved / 0.09);
+        pm.wrap.quaternion.premultiply(q);
+      }
+      pm.wrap.position.set(p.x, p.y, p.z);
     }
   }
 
