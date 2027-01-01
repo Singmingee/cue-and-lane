@@ -1772,3 +1772,8 @@ textarea.adm-in.adm-ta { width: 100%; height: auto; padding: 8px 10px; resize: v
   #pool-remain .pr-mid .mb.eight { width: 18px; height: 18px; }
   #pool-remain .pr-mid .mb.eight::before { inset: 4px; }
 }
+
+/* ---- v1.9 방 참가 버튼 내부 '코드 입력' 라벨: 여백·대비 정리 (골드 칩) ---- */
+#btn-join { gap: 6px; }
+#btn-join small { display: inline-flex; align-items: center; padding: 2px 8px; margin-left: 2px; border-radius: 999px; background: rgba(231, 189, 125, 0.16); border: 1px solid rgba(231, 189, 125, 0.55); color: var(--brass-hi); font-weight: 800; font-size: 10.5px; letter-spacing: 0.02em; line-height: 1.25; white-space: nowrap; }
+@media (max-width: 760px) { #btn-join small { display: none; } }
