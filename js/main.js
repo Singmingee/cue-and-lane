@@ -490,7 +490,13 @@ async function hostStartMatch() {
       const init = pool.snapshotForStart();
       await Net.putStart(net.code, { seq, by: net.pid, cfg, init, at: net.startAt });
     } else {
-      await startBowlingOnline(cfg.mode, names, mySlot, cfg.games || 1);
+      const tc = cfg.teams || null;
+      let teamOpts = {};
+      if (tc && tc.teamNames && tc.teamNames.length > 1) {
+        const teamOf = players.map((p, i) => (typeof p.team === 'number' ? p.team : Math.floor(i / Math.max(1, tc.membersPerTeam))));
+        teamOpts = { teamOf, teamNames: tc.teamNames.slice() };
+      }
+      await startBowlingOnline(cfg.mode, names, mySlot, cfg.games || 1, teamOpts);
       await Net.putStart(net.code, { seq, by: net.pid, cfg, at: net.startAt });
     }
   } catch (e) { toast('시작하지 못했습니다 — 네트워크를 확인하세요'); }
