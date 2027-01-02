@@ -11,7 +11,8 @@
  * The pure helpers (countActivePresence / parsePresence) have no DOM or network so unit tests
  * can check the stale-session rule directly.
  */
-import { FB_BASE } from './net.js?v=2.0';
+import { FB_BASE } from './net.js?v=2.0.5';
+import { isTitleId } from './titles.js?v=2.0.5';
 
 export const PRESENCE_ROOT = '/cue-and-lane/presence';
 export const PRESENCE_MAX_AGE_MS = 60000;
@@ -31,6 +32,7 @@ export function listActivePresence(obj, now = Date.now(), maxAge = PRESENCE_MAX_
       sid: String(k),
       name: typeof s.name === 'string' ? s.name.slice(0, 24) : '',
       page: typeof s.page === 'string' ? s.page : 'hub',
+      title: (typeof s.title === 'string' && isTitleId(s.title)) ? s.title : '',   // v2.0.5: equipped title banner
       ts,
     });
   }
@@ -55,6 +57,7 @@ export class Presence {
     this.sid = newSessionId();
     this.page = 'hub';
     this.name = '';
+    this.title = '';
     this.running = false;
     this.timer = 0;
     this.state = { online: false, count: 0, list: [], error: '' };
@@ -69,7 +72,7 @@ export class Presence {
     try {
       const res = await this.fetchImpl(`${this.url}/${this.sid}.json?print=silent`, {
         method: 'PUT', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
-        body: JSON.stringify({ ts: Date.now(), page: this.page, name: this.name || '' }),
+        body: JSON.stringify({ ts: Date.now(), page: this.page, name: this.name || '', title: this.title || '' }),
       });
       return !!res && res.ok;
     } catch (_) { return false; }
@@ -98,9 +101,9 @@ export class Presence {
     await this._put();
     await this.refreshCount();
   }
-  async start(page = 'hub', name = '') {
+  async start(page = 'hub', name = '', title = '') {
     if (this.running) return;
-    this.running = true; this.page = page; this.name = name;
+    this.running = true; this.page = page; this.name = name; this.title = isTitleId(title) ? title : '';
     this._onHide = () => { if (this.running) { this.running = false; clearInterval(this.timer); this._delKeepalive(); } };
     this._onVis = () => { if (document.visibilityState === 'visible' && this.running) this.heartbeat(); };
     try { window.addEventListener('pagehide', this._onHide); window.addEventListener('beforeunload', this._onHide); document.addEventListener('visibilitychange', this._onVis); } catch (_) {}
@@ -110,5 +113,7 @@ export class Presence {
   }
   async setPage(page) { this.page = page; if (this.running) await this._put(); }
   async setName(name) { this.name = name || ''; if (this.running) await this._put(); }
+  async setTitle(title) { const t = isTitleId(title) ? title : ''; if (t === this.title) return; this.title = t; if (this.running) await this._put(); }
+  async setProfile(name, title) { this.name = name || ''; this.title = isTitleId(title) ? title : ''; if (this.running) await this._put(); }
   stop() { if (this.running) this._onHide && this._onHide(); }
 }

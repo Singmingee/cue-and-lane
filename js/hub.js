@@ -6,9 +6,9 @@
  * assets → geometry/materials/textures are shared (no extra GPU memory, single WebGL context).
  */
 import * as THREE from 'three';
-import { FELT_Y, POCKET_TABLE } from './pool-scene.js?v=2.0';
-import { rackPositions } from './pool-rules.js?v=2.0';
-import { pinSpots, BALL_R } from './bowling-physics.js?v=2.0';
+import { FELT_Y, POCKET_TABLE } from './pool-scene.js?v=2.0.5';
+import { rackPositions } from './pool-rules.js?v=2.0.5';
+import { pinSpots, BALL_R } from './bowling-physics.js?v=2.0.5';
 
 // bowling lane strip placement: head pin lands at (3.3, 0, -4.5) with the lane running back-right
 const LANE_ROT = -0.25;

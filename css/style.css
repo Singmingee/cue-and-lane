@@ -2245,3 +2245,163 @@ textarea.adm-in.adm-ta { width: 100%; height: auto; padding: 8px 10px; resize: v
   .presence-badge i, :is(#pool-lobby-layer, #bowl-lobby-layer) .feat-card.ready::after { animation: none; }
   .hub-v15 button, .lobby-layer button { transition: none !important; }
 }
+
+/* =====================================================================================
+   CUE & LANE v2.0.5 — 칭호 배너 36종(CC0 webp) · 오늘의 할인 팝업 · 칭호 상점 탭 · 실사 3D 전용 상점
+   월넛/슬레이트/브러시드 황동 토큰(--ui-*) 통일 · 터치 타깃 ≥ 44px · 390×844 / 1024×768 오버플로 0
+   ===================================================================================== */
+.title-banner {
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  overflow: hidden; border-radius: 4px; border: 1px solid rgba(196, 154, 76, 0.55);
+  background: #120f0d; vertical-align: middle; isolation: isolate; flex: none; max-width: 100%;
+}
+.title-banner img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 0; pointer-events: none; }
+.title-banner .tb-scrim {
+  position: absolute; inset: 0; z-index: 1;
+  background: linear-gradient(90deg, rgba(8, 7, 6, 0.86) 0%, rgba(8, 7, 6, 0.5) 55%, rgba(8, 7, 6, 0.68) 100%);
+}
+.title-banner b {
+  position: relative; z-index: 2; font-family: var(--font-display); font-weight: 800; letter-spacing: 0.02em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+  color: #fff6e2; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95), 0 0 8px rgba(0, 0, 0, 0.85);
+}
+.title-banner.tb-sm { height: 24px; min-width: 70px; max-width: 136px; padding: 0 8px; }
+.title-banner.tb-sm b { font-size: 11px; }
+.title-banner.tb-md { height: 30px; padding: 0 12px; }
+.title-banner.tb-md b { font-size: 13px; }
+.title-banner.tb-lg { height: 56px; width: 100%; padding: 0 14px; }
+.title-banner.tb-lg b { font-size: clamp(16px, 2.2vw, 22px); }
+.title-banner.empty { border-style: dashed; border-color: rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.03); }
+.title-banner.empty b { color: var(--ui-ink-2, #9d917e); font-weight: 700; text-shadow: none; font-size: 12px; }
+.title-banner.empty.tb-lg b { font-size: 15px; }
+.title-banner.r-common { border-color: rgba(157, 145, 126, 0.55); }
+.title-banner.r-rare { border-color: rgba(90, 160, 205, 0.68); }
+.title-banner.r-epic { border-color: rgba(178, 120, 220, 0.72); }
+.title-banner.r-mythic { border-color: rgba(230, 200, 132, 0.92); box-shadow: inset 0 0 0 1px rgba(230, 200, 132, 0.25), 0 3px 10px rgba(0, 0, 0, 0.45); }
+
+/* 상단 프로필 칩 (허브 헤더 · 로비 메타) */
+#hub-title-chip { flex: none; margin: 0 2px; }
+:is(#pool-lobby-layer, #bowl-lobby-layer) .lobby-title-chip.has-title {
+  display: inline-flex; height: auto; padding: 0; border-radius: 0; background: none; box-shadow: none;
+  overflow: visible; max-width: 100%;
+}
+:is(#pool-lobby-layer, #bowl-lobby-layer) .lobby-title-chip .title-banner { max-width: 100%; }
+
+/* 내 계정 모달 배너 */
+.acct-title { display: flex; flex-direction: column; align-items: center; gap: 6px; margin: 10px 0 2px; }
+.acct-title .title-banner { width: 100%; }
+.acct-title-sub { font-size: 11.5px; color: var(--ivory-dim); line-height: 1.4; }
+
+/* 상점 — 오늘의 할인 버튼 · 칭호 탭 카드 */
+.shop-deal-btn {
+  flex: none; min-height: 44px; padding: 0 14px; border: 1px solid rgba(196, 154, 76, 0.55); border-radius: 4px;
+  background: linear-gradient(180deg, #2b251f, #1a1714); color: var(--ui-brass-hi);
+  font-family: var(--font-display); font-weight: 800; font-size: 12.5px; letter-spacing: 0.02em;
+  box-shadow: 0 3px 0 var(--ui-lip);
+}
+.shop-deal-btn .ic { color: var(--ui-brass-hi); }
+.shop-deal-btn:hover { border-color: var(--ui-brass-hi); color: #fff6e2; }
+.shop-deal-btn:active { transform: translateY(2px); box-shadow: 0 1px 0 var(--ui-lip); }
+.skin-grid.title-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.title-card .title-stage { position: relative; width: 100%; aspect-ratio: 16 / 7; border-radius: 6px; overflow: hidden; background: #0b0d11; display: flex; margin-bottom: 2px; }
+.title-card .title-stage .title-banner { width: 100%; height: 100%; border-radius: 6px; }
+.title-card .title-stage .title-banner b { font-size: clamp(13px, 1.5vw, 17px); }
+.title-card.locked .title-stage { opacity: 0.74; filter: saturate(0.72); }
+.title-rarity {
+  font-family: var(--font-display); font-size: 10.5px; letter-spacing: 0.04em; padding: 2px 7px; border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.14); color: var(--ivory-dim); flex: none;
+}
+.title-rarity.r-common { color: #c9c0b0; border-color: rgba(157, 145, 126, 0.5); }
+.title-rarity.r-rare { color: #8cc7e8; border-color: rgba(90, 160, 205, 0.55); }
+.title-rarity.r-epic { color: #cfa6f0; border-color: rgba(178, 120, 220, 0.55); }
+.title-rarity.r-mythic { color: var(--ui-brass-hi); border-color: rgba(230, 200, 132, 0.7); }
+.skin-btn.locked { background: rgba(255, 255, 255, 0.03); border-color: rgba(255, 255, 255, 0.12); color: var(--ivory-faint); cursor: default; }
+.skin-btn.locked .ic { width: 13px; height: 13px; }
+.skin-stage { position: relative; }
+.deal-tag {
+  position: absolute; top: 6px; left: 6px; z-index: 2; padding: 3px 7px; border-radius: 3px;
+  background: linear-gradient(180deg, #e0584c, #b83a30); color: #fff3ea;
+  font-family: var(--font-display); font-weight: 800; font-size: 10.5px; letter-spacing: 0.02em;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+/* 오늘의 할인 팝업 */
+.deal-card-wrap {
+  width: min(760px, 100%); text-align: left; padding: 20px 22px 16px;
+  background: linear-gradient(180deg, #1c1814 0%, #0f0d0b 100%);
+  border: 1px solid rgba(196, 154, 76, 0.5); border-radius: 12px;
+}
+.deal-head { display: flex; align-items: center; gap: 10px; }
+.deal-title { flex: 1 1 auto; min-width: 0; }
+.deal-title .kicker { margin: 0 0 4px; color: var(--ui-brass-hi); font-size: 10.5px; letter-spacing: 0.18em; }
+.deal-title h2 { font-size: clamp(22px, 3vw, 30px); }
+.deal-close { width: 44px; height: 44px; min-width: 44px; flex: none; display: inline-flex; align-items: center; justify-content: center; }
+.deal-close .ic { width: 24px; height: 24px; }
+.deal-sub { margin: 8px 0 12px; font-size: 12.5px; color: var(--ui-ink-2); }
+.deal-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.deal-card {
+  display: flex; flex-direction: column; border: 1px solid rgba(196, 154, 76, 0.3); border-radius: 8px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.015)); overflow: hidden; min-width: 0;
+}
+.deal-card.owned { border-color: rgba(196, 154, 76, 0.55); }
+.deal-art { position: relative; height: 108px; display: flex; align-items: center; justify-content: center; background: radial-gradient(120% 120% at 50% 30%, #242933 0%, #0b0d11 74%); }
+.deal-thumb { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+.deal-banner { position: absolute; inset: 0; display: flex; }
+.deal-banner .title-banner { width: 100%; height: 100%; border-radius: 0; border-left: 0; border-right: 0; border-top: 0; }
+.deal-banner .title-banner b { font-size: 17px; }
+.deal-off {
+  position: absolute; top: 8px; right: 8px; z-index: 2; padding: 3px 8px; border-radius: 3px;
+  background: linear-gradient(180deg, #e6c884, #c49a4c); color: var(--ui-on-brass);
+  font-family: var(--font-display); font-weight: 900; font-size: 13px; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+}
+.deal-kind {
+  position: absolute; left: 8px; bottom: 8px; z-index: 2; padding: 2px 7px; border-radius: 3px;
+  background: rgba(12, 10, 8, 0.8); border: 1px solid rgba(196, 154, 76, 0.4); color: var(--ui-brass-hi);
+  font-family: var(--font-display); font-size: 10.5px; letter-spacing: 0.04em;
+}
+.deal-body { display: flex; flex-direction: column; gap: 5px; padding: 10px 10px 11px; flex: 1; min-width: 0; }
+.deal-name { font-family: var(--font-display); font-weight: 800; font-size: 14.5px; color: var(--ui-ivory); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.deal-tier { font-size: 11px; color: var(--ui-ink-2); }
+.deal-prices { display: flex; align-items: baseline; gap: 8px; margin-top: auto; }
+.deal-orig { font-size: 12px; color: var(--ivory-faint); text-decoration: line-through; font-variant-numeric: tabular-nums; }
+.deal-now { display: inline-flex; align-items: center; gap: 4px; font-family: var(--font-display); font-weight: 900; font-size: 19px; color: var(--ui-brass-hi); font-variant-numeric: tabular-nums; }
+.deal-now .ic { width: 15px; height: 15px; }
+.deal-card .skin-btn { min-height: 44px; margin-top: 4px; }
+.deal-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+.deal-hide-label { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 4px; font-size: 13px; color: var(--ivory-dim); cursor: pointer; }
+.deal-hide-label input { width: 18px; height: 18px; accent-color: var(--ui-brass); }
+.deal-ok { min-height: 44px; padding: 0 22px; font-size: 15px; }
+
+/* 접속자 목록 · 온라인 대전 방 — 상대 칭호 배너 */
+.pm-body .title-banner { align-self: flex-start; margin-top: 2px; }
+.player-list .pl-name { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
+.player-list .pl-name .title-banner { flex: none; }
+
+@media (max-width: 760px) {
+  /* 허브 헤더는 폭이 좁아 모바일에서는 배너를 숨기고(로비 메타·계정 모달에 표시) */
+  #hub-title-chip { display: none !important; }
+  .skin-grid.title-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .shop-deal-btn { padding: 0 10px; font-size: 11px; gap: 4px; min-height: 40px; }
+  .shop-deal-btn .ic { width: 14px; height: 14px; }
+  .title-banner.tb-lg { height: 46px; }
+}
+@media (max-width: 560px) {
+  .deal-card-wrap { padding: 16px 13px 12px; }
+  .deal-list { grid-template-columns: repeat(auto-fit, minmax(126px, 1fr)); gap: 8px; }
+  .deal-art { height: 86px; }
+  .deal-card .skin-btn { font-size: 11.5px; padding: 8px 6px; min-height: 44px; }
+  .deal-title h2 { font-size: 21px; }
+  .deal-now { font-size: 16px; }
+  .shop-card .shop-head { flex-wrap: wrap; }
+  .shop-deal-btn { order: 5; }
+}
+
+/* v2.0.5 당구 조작감 — 뒤로 당기기 0% 취소 / 풀파워 진입 텐션 강조 */
+.p14-power.cancel .p14-power-tag { color: #ff9b8f; }
+.p14-power.cancel .p14-power-val { color: #ff9b8f; }
+.p14-power.cancel .p14-power-track { border-color: rgba(224, 88, 76, 0.65); }
+.p14-power.pullmax .p14-power-track { border-color: var(--brass-hi); box-shadow: 0 0 0 2px rgba(230, 200, 132, 0.35), 0 0 18px rgba(230, 200, 132, 0.45); }
+.p14-power.pullmax .p14-power-tag { color: #ffe7ad; text-shadow: 0 0 8px rgba(230, 200, 132, 0.6); }
+.p14-power.tension .p14-power-thumb { animation: clTensionPulse 0.5s var(--ui-ease) infinite alternate; }
+@keyframes clTensionPulse { from { box-shadow: 0 0 8px rgba(255, 225, 165, 0.7); } to { box-shadow: 0 0 18px rgba(255, 225, 165, 1); } }
+@media (prefers-reduced-motion: reduce) { .p14-power.tension .p14-power-thumb { animation: none; } }

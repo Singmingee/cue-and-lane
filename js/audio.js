@@ -168,6 +168,7 @@ export function resetHapticCount() { hapticHits = 0; }
 /** Power-proportional shot buzz: soft taps stay silent, a strong hit gives one short pulse. */
 export function hapticPatternFor(kind, power = 0.5) {
   const p = Math.max(0, Math.min(1, Number.isFinite(Number(power)) ? Number(power) : 0.5));
+  if (kind === 'poolTension') return [12];   // v2.0.5: short tick when the cue pull reaches full power
   if (kind === 'poolBreak') return p > 0.86 ? [25, 35, 18] : null;
   if (kind === 'poolShot') { if (p < 0.45) return null; return [Math.round(14 + p * 14)]; }
   if (kind === 'strike') return [25, 35, 18];

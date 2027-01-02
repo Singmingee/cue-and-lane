@@ -12,6 +12,8 @@
  * through the existing serialize/normalize profile path, and works for the guest wallet too.
  */
 
+import { TITLE_LIST, findTitle, titleName as catalogTitleName } from './titles.js?v=2.0.5';
+
 export const DAILY_REWARDS = [30, 45, 60, 80, 100, 120, 200];
 export const DAILY_CYCLE_LEN = 7;
 
@@ -19,27 +21,29 @@ export const PASS_MAX_LEVEL = 15;
 /** cumulative XP required to REACH level (index 0 = level 1 starts at 0 XP) */
 export const PASS_LEVEL_XP = [0, 100, 220, 360, 520, 700, 900, 1120, 1360, 1620, 1900, 2200, 2520, 2860, 3220];
 
-export const TITLES = {
-  rookie: '루키', striker: '스트라이커', breakshot: '브레이크 샷', potter: '클러치 포터',
-  ace: '에이스', champion: '챔피언', master: '마스터', legend: '그랜드 마스터',
-};
+/** v2.0.5 — pass-reward titles now come from the 36-title catalog (titles.js); `progress.titles` keeps the pass ids. */
+export const TITLES = Object.fromEntries(TITLE_LIST.filter((t) => t.unlock === 'pass').map((t) => [t.id, t.name]));
 
+const passReward = (level, id, extra = {}) => {
+  const t = findTitle(id);
+  return { level, title: id, label: `${extra.coins ? extra.coins + ' 코인 · ' : ''}칭호 · ${t ? t.name : id}`, ...(extra.coins ? { coins: extra.coins } : {}) };
+};
 export const PASS_REWARDS = [
   { level: 1, coins: 100, label: '100 코인' },
-  { level: 2, title: 'rookie', label: '칭호 · 루키' },
+  passReward(2, 'ch_survivor'),
   { level: 3, coins: 150, label: '150 코인' },
-  { level: 4, title: 'striker', label: '칭호 · 스트라이커' },
+  passReward(4, 'ch_inverter'),
   { level: 5, coins: 200, label: '200 코인' },
-  { level: 6, title: 'breakshot', label: '칭호 · 브레이크 샷' },
+  passReward(6, 'ch_unbroken'),
   { level: 7, coins: 250, label: '250 코인' },
-  { level: 8, title: 'potter', label: '칭호 · 클러치 포터' },
+  passReward(8, 'ch_ripper'),
   { level: 9, coins: 300, label: '300 코인' },
-  { level: 10, title: 'ace', label: '칭호 · 에이스' },
+  passReward(10, 'ch_nosteal'),
   { level: 11, coins: 350, label: '350 코인' },
-  { level: 12, title: 'champion', label: '칭호 · 챔피언' },
+  passReward(12, 'ch_drink2'),
   { level: 13, coins: 450, label: '450 코인' },
-  { level: 14, title: 'master', label: '칭호 · 마스터' },
-  { level: 15, coins: 800, title: 'legend', label: '800 코인 + 칭호 · 그랜드 마스터' },
+  passReward(14, 'jx_777'),
+  passReward(15, 'jx_hunter', { coins: 800 }),
 ];
 
 /** XP table — deliberately modest so the 15 pass levels are an earned climb, not a giveaway. */
@@ -336,4 +340,4 @@ export function equipTitle(progress, titleId) {
   p.title = titleId;
   return { ok: true, progress: p };
 }
-export function titleName(id) { return (id && TITLES[id]) || ''; }
+export function titleName(id) { return catalogTitleName(id) || (id && TITLES[id]) || ''; }

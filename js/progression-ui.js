@@ -2,11 +2,12 @@
  * CUE & LANE v1.6 — DOM UI for solo progression: daily reward · battle pass · boss battles ·
  * What's New popup. Pure DOM (no three.js); talks to the account store for persistence.
  */
-import { store } from './account.js?v=2.0';
+import { store } from './account.js?v=2.0.5';
 import {
   DAILY_REWARDS, PASS_MAX_LEVEL, PASS_REWARDS, BOSSES, BOSS_SPORTS, BOSS_MAX_STAGE, TITLES,
   dailyState, passInfo, missionState, bossList, bossNext, titleName,
-} from './progression.js?v=2.0';
+} from './progression.js?v=2.0.5';
+import { titleBadgeHtml } from './titles.js?v=2.0.5';
 
 const $ = (id) => document.getElementById(id);
 const show = (el) => el && el.classList.remove('hidden');
@@ -14,7 +15,7 @@ const hide = (el) => el && el.classList.add('hidden');
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (n) => Number(n || 0).toLocaleString('ko-KR');
 
-let hooks = { audio: null, toast: () => {}, startBoss: () => {}, refresh: () => {} };
+let hooks = { audio: null, toast: () => {}, startBoss: () => {}, refresh: () => {}, onWhatsNewClose: null };
 let bossTab = 'pool';
 let wired = false;
 
@@ -27,7 +28,8 @@ function prog() {
 export function refreshProgressUI() {
   const p = store.profile(); const g = (p && p.progress) || {};
   const ds = dailyState(g); const pi = passInfo(g);
-  const title = p && p.progress && p.progress.title ? titleName(p.progress.title) : '';
+  const equippedTitle = p && p.equippedTitle ? p.equippedTitle : null;
+  const title = equippedTitle ? titleName(equippedTitle) : '';
   for (const sport of BOSS_SPORTS) {
     const pre = sport === 'pool' ? 'pool' : 'bowl';
     const bn = bossNext(sport, g); const cleared = (g.bosses && g.bosses[sport]) || 0;
@@ -53,8 +55,13 @@ export function refreshProgressUI() {
       const bbar = bEl.querySelector('.feat-bar i'); if (bbar) bbar.style.width = Math.max(5, Math.round(Math.max(0, Math.min(BOSS_MAX_STAGE, cleared)) / BOSS_MAX_STAGE * 100)) + '%';
     }
   }
-  // title chips in lobbies / hub
-  document.querySelectorAll('.js-title-chip').forEach((el) => { el.textContent = title || ''; el.classList.toggle('hidden', !title); });
+  // v2.0.5 — equipped title banners (CC0 webp + Korean title text) in lobbies / hub
+  const bannerHtml = equippedTitle ? titleBadgeHtml(equippedTitle, { size: 'sm' }) : '';
+  document.querySelectorAll('.js-title-chip').forEach((el) => {
+    el.innerHTML = bannerHtml; el.classList.toggle('hidden', !bannerHtml); el.classList.toggle('has-title', !!bannerHtml);
+  });
+  const hubChip = $('hub-title-chip');
+  if (hubChip) { hubChip.innerHTML = bannerHtml; hubChip.classList.toggle('hidden', !bannerHtml); }
   if (!$('daily-modal').classList.contains('hidden')) renderDaily();
   if (!$('pass-modal').classList.contains('hidden')) renderPass();
   if (!$('boss-modal').classList.contains('hidden')) renderBoss();
@@ -144,7 +151,7 @@ function openModal(id) { show($(id)); hooks.audio && hooks.audio.play('ui_click'
 
 /* ------------------------------ What's New (once per version) ------------------------------ */
 export const SEEN_VER_KEY = 'cl_seen_ver';
-export const APP_VERSION = '2.0';
+export const APP_VERSION = '2.0.5';
 export function maybeShowWhatsNew() {
   const m = $('whatsnew-modal'); if (!m) return false;
   let seen = ''; try { seen = localStorage.getItem(SEEN_VER_KEY) || ''; } catch (_) {}
@@ -155,6 +162,8 @@ export function maybeShowWhatsNew() {
 function closeWhatsNew() {
   hide($('whatsnew-modal'));
   try { localStorage.setItem(SEEN_VER_KEY, APP_VERSION); } catch (_) {}
+  // v2.0.5: 오늘의 할인 팝업은 What's New 와 겹치지 않게 그 뒤에 순서대로 뜬다
+  try { if (typeof hooks.onWhatsNewClose === 'function') hooks.onWhatsNewClose(); } catch (_) {}
 }
 
 /* ------------------------------ wiring ------------------------------ */

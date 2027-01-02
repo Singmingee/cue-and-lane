@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
   <meta name="theme-color" content="#0c0e11" />
   <title>CUE &amp; LANE — 3D 당구 · 볼링</title>
-  <link rel="stylesheet" href="css/style.css?v=2.0" />
+  <link rel="stylesheet" href="css/style.css?v=2.0.5" />
   <script type="importmap">
   { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/jsm/" } }
   </script>
@@ -83,6 +83,7 @@
       </div>
       <div class="h14-top-right">
         <button type="button" class="presence-badge hidden" id="presence-hub" aria-label="현재 접속자 보기" aria-haspopup="dialog"><i></i><b>0명 접속 중</b></button>
+        <span class="title-banner sm hidden" id="hub-title-chip" aria-live="polite"></span>
         <button class="line-btn h14-tool js-gfx" id="btn-gfx" aria-label="그래픽 품질 전환"><svg class="ic"><use href="#i-gfx"/></svg><span class="js-gfx-label">그래픽 높음</span></button>
         <button class="coin-chip" id="coin-chip" aria-label="코인 잔액 · 스킨 상점"><svg class="ic"><use href="#i-coin"/></svg><span id="coin-val">0</span></button>
         <button class="line-btn h14-tool js-sound" id="btn-sound" aria-pressed="true"><svg class="ic"><use href="#i-sound"/></svg><span class="js-sound-label" id="btn-sound-label">소리 켜짐</span></button>
@@ -644,9 +645,9 @@
         <h3>당구</h3>
         <ul>
           <li><b>조준</b> — 화면을 좌우로 드래그(천천히 = 미세 조준), 하단 <b>◀ ▶</b> 버튼으로 한 칸씩 미세 조준. 대상을 탭하면 그쪽으로 조준합니다.</li>
-          <li><b>샷</b> — 화면을 <b>아래로 당겼다 놓기</b>(큐를 뒤로 당겨 파워 상승 후 놓으면 타격), 왼쪽 세로 <b>파워 게이지</b> 드래그, 또는 <b>타격</b> 버튼 길게 누르기.</li>
+          <li><b>샷</b> — 화면을 <b>아래로 당겼다 놓기</b>(큐를 뒤로 당겨 파워 상승 후 놓으면 타격 · 맨 앞 0%까지 되돌리면 안전 취소), 왼쪽 세로 <b>파워 게이지</b> 드래그, 또는 <b>타격</b> 버튼 길게 누르기. 풀파워에 들어가면 짧은 진동으로 알려 줍니다.</li>
           <li><b>당점</b> — 왼쪽 아래 미니볼을 드래그해 밀기/끌기와 좌우 사이드 스핀을 줍니다.</li>
-          <li><b>시점</b> — 카메라 버튼으로 근접 → 3/4 → 탑뷰 순환. 두 손가락(우클릭) 드래그로 오빗.</li>
+          <li><b>시점</b> — 카메라 버튼으로 근접 → 3/4 → 탑뷰 순환. 두 손가락(우클릭) 드래그로 오빗 — 한 손가락은 조준/당기기 전용이라 카메라와 겹치지 않습니다.</li>
           <li><b>에임 가이드</b> — 반투명 고스트볼 + 얇은 도트 예측선 + 골드 타격 진행선 + 탄젠트(분리각) 보조선. <b>가이드</b> 버튼(또는 하드 모드)으로 켜고 끕니다. PC에서는 <b>←/→</b> 미세 조준 · <b>Space</b> 타격 · <b>V</b> 시점 전환.</li>
           <li><b>8볼 (WPA)</b> — 브레이크 4쿠션/포켓 합법, 오픈 테이블에서 첫 포켓으로 그룹 확정, <b>8번은 콜포켓</b>. 브레이크 파울은 키친 볼인핸드, 일반 파울은 전역 볼인핸드.</li>
           <li><b>9볼 (WPA)</b> — 최저 번호 선접촉, 9번 콤비네이션 합법, 브레이크 후 <b>PUSH OUT</b>, <b>3연속 파울은 패배</b>.</li>
@@ -666,7 +667,7 @@
         <ul>
           <li><b>계정</b> — <b>프로필/로그인</b>에서 아이디·비밀번호로 가입/로그인. 비밀번호는 <b>클라우드 DB에 솔트 SHA-256 해시</b>로 저장되고(원문 저장 안 함, 이 기기에는 세션만 남음), 코인·스킨·전적이 다른 기기와 동기화됩니다. 실제 서비스용 비밀번호는 쓰지 마세요.</li>
           <li><b>코인</b> — 당구 승리·목표 달성, 볼링 게임 완료·스트라이크/스페어·스페어 챌린지 클리어에서 획득. 결과 창에 <b>+코인</b> 카운트업이 표시됩니다.</li>
-          <li><b>스킨 상점</b> — <b>큐대 9종 · 볼링공 15종</b>(기본 스킨 + 실사 3D 스킨 12종 포함)을 코인으로 구매하고 바로 3D에 장착합니다.</li>
+          <li><b>스킨 상점</b> — <b>큐대 3종 · 볼링공 9종</b>(전부 실사 3D .glb 스킨 + 3D 렌더링 썸네일)과 <b>칭호 36종</b>을 코인·전적·배틀패스로 얻고 바로 3D에 장착합니다. 매일 바뀌는 <b>오늘의 할인</b>(20%~40%)도 확인하세요.</li>
           <li><b>솔로 콘텐츠</b> — 매일 1회 <b>일일 보상</b>(7일 출석), 경기·승리·스트라이크·스페어·포켓·연속 득점으로 쌓는 <b>배틀패스</b>(Lv.1~15), 당구·볼링 각 <b>보스전 5단계</b>(루키 → 아마추어 → 클럽 챔피언 → 마스터 → 그랜드 마스터)가 로비에 있습니다.</li>
           <li><b>접속자 수</b> — 허브·로비 상단의 초록 배지로 지금 접속 중인 인원을 실시간으로 보여줍니다.</li>
         </ul>
@@ -680,7 +681,7 @@
         <p class="credit-line">레트로 전광판 애니메이션 34종 — Brunswick Frameworx Exciter(1995/1999 Brunswick) 볼링장 애니메이션. archive.org <b>brunswick-frameworx-ten-pin-animations</b> 아카이브와 파일 용량·MD5로 1:1 대조해 식별했고, 사용자가 수집한 GIF 35종(중복 1종 제외)을 1회 재생 MP4로 변환해 넣었습니다 (전체 목록 assets/CREDITS.md)</p>
         <p class="credit-line">폰트: <b>Pretendard</b> (SIL Open Font License 1.1) · 엔진: three.js 0.188.0 (MIT, EffectComposer·UnrealBloomPass 포함) · @dimforge/rapier3d-compat 0.21.0 (Apache-2.0)</p>
         <p class="credit-line">그래픽 (OpenGameArt): "Bowling Game GUI Elements" by <b>brightretro</b> (CC BY 3.0) · 결과 차임(jingle_*): Kenney Interface Sounds(CC0) 청음 레이어링</p>
-        <p class="credit-line">CC0: Poly Haven "Billiard Hall" (Greg Zaal) · ambientCG · Grab3D · Carve · Freesound 실녹음 CC0 · Kenney Impact/Interface/UI/Digital Audio · OpenVFX</p>
+        <p class="credit-line">CC0: Poly Haven "Billiard Hall" (Greg Zaal) · ambientCG · Grab3D · Carve · Freesound 실녹음 CC0 · Kenney Impact/Interface/UI/Digital Audio · OpenVFX · 칭호 배너 배경 36종 — "Horror Texture Pack" · "Seamless Space Backgrounds" by <b>Screaming Brain Studios</b> (OpenGameArt, CC0)</p>
       </div>
       <div class="overlay-actions"><button class="cta" id="help-close"><span>닫기</span><svg class="ic"><use href="#i-check"/></svg></button></div>
     </div>
@@ -719,6 +720,7 @@
       <p class="kicker">내 계정</p>
       <h2 id="acct-nick">—</h2>
       <p class="acct-id">아이디 <b id="acct-id">—</b></p>
+      <div class="acct-title" id="acct-title-banner"></div>
       <div class="hairline center"></div>
       <div class="acct-wallet"><svg class="ic"><use href="#i-coin"/></svg><span>코인</span><b id="acct-coins">0</b></div>
       <div class="acct-stats" id="acct-stats"></div>
@@ -729,6 +731,7 @@
       </div>
       <div class="overlay-actions">
         <button class="cta" id="acct-shop"><svg class="ic"><use href="#i-bag"/></svg><span>스킨 상점</span></button>
+        <button class="cta ghost" id="acct-titles"><svg class="ic"><use href="#i-crown"/></svg><span>칭호 관리</span></button>
         <button class="cta ghost hidden" id="acct-admin"><svg class="ic"><use href="#i-shield"/></svg><span>관리자 패널</span></button>
         <button class="cta ghost" id="acct-logout"><span>로그아웃</span></button>
         <button class="cta ghost" id="acct-close"><span>닫기</span></button>
@@ -740,16 +743,36 @@
   <div id="shop-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="스킨 상점">
     <div class="overlay-card shop-card">
       <div class="shop-head">
-        <div class="shop-title"><p class="kicker">스킨 상점</p><h2>큐 &amp; 볼 스킨</h2></div>
+        <div class="shop-title"><p class="kicker">스킨 상점</p><h2>큐 &amp; 볼 스킨 · 칭호</h2></div>
+        <button class="line-btn shop-deal-btn" id="shop-deal-btn" type="button"><svg class="ic"><use href="#i-flag"/></svg><span>오늘의 할인</span></button>
         <div class="shop-wallet"><svg class="ic"><use href="#i-coin"/></svg><b id="shop-coins">0</b></div>
         <button class="icon-btn shop-close" id="shop-close" aria-label="닫기"><svg class="ic"><use href="#i-close"/></svg></button>
       </div>
       <div class="shop-tabs" id="shop-tabs" role="tablist">
         <button class="shop-tab selected" data-kind="cue" role="tab">당구 큐대</button>
         <button class="shop-tab" data-kind="ball" role="tab">볼링공</button>
+        <button class="shop-tab" data-kind="title" role="tab">칭호</button>
       </div>
       <div class="skin-grid" id="skin-grid"></div>
       <p class="shop-note" id="shop-note"></p>
+    </div>
+  </div>
+
+  <!-- ============ v2.0.5 오늘의 할인 팝업 ============ -->
+  <div id="deal-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="오늘의 할인">
+    <div class="overlay-card deal-card-wrap">
+      <div class="deal-head">
+        <div class="deal-title"><p class="kicker">DAILY DEAL · <span id="deal-date">—</span></p><h2>오늘의 할인</h2></div>
+        <div class="shop-wallet"><svg class="ic"><use href="#i-coin"/></svg><b id="deal-coins">0</b></div>
+        <button class="icon-btn deal-close" id="deal-close" aria-label="닫기"><svg class="ic" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <div class="hairline center"></div>
+      <p class="deal-sub">매일 자정(KST) 새로운 할인 · 오늘만 이 가격으로 바로 구매할 수 있어요.</p>
+      <div class="deal-list" id="deal-list"></div>
+      <div class="deal-foot">
+        <label class="deal-hide-label" for="deal-hide"><input type="checkbox" id="deal-hide" /><span>오늘 하루 보지 않기</span></label>
+        <button class="cta gold-cta deal-ok" id="deal-ok"><span>확인</span><svg class="ic"><use href="#i-check"/></svg></button>
+      </div>
     </div>
   </div>
 
@@ -811,17 +834,17 @@
     </div>
   </div>
 
-  <!-- ============ v2.0 What's New (버전당 1회) ============ -->
-  <div id="whatsnew-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="v2.0 업데이트 안내">
+  <!-- ============ v2.0.5 What's New (버전당 1회) ============ -->
+  <div id="whatsnew-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="v2.0.5 업데이트 안내">
     <div class="overlay-card prog-card whatsnew-card">
-      <div class="prog-head"><div><p class="kicker">UPDATE v2.0</p><h2>새로운 업데이트</h2></div><button class="icon-btn" id="whatsnew-close" aria-label="닫기"><svg class="ic"><use href="#i-close"/></svg></button></div>
+      <div class="prog-head"><div><p class="kicker">UPDATE v2.0.5</p><h2>새로운 업데이트</h2></div><button class="icon-btn" id="whatsnew-close" aria-label="닫기"><svg class="ic"><use href="#i-close"/></svg></button></div>
       <div class="hairline center"></div>
       <ul class="wn-list">
-        <li><b>실사풍 HDRI 환경광</b> — 당구장과 볼링장 공간의 실제 촬영 환경광(HDRI)을 불러와, 당구공·볼링공·레일·레인에 공간의 빛과 반사가 자연스럽게 맺힙니다.</li>
-        <li><b>고급 PBR 소재로 재질 업그레이드</b> — 당구대 울 천은 벨벳처럼 가장자리가 부드럽게 빛나는 sheen 마감, 볼링 레인은 오일 패턴에 따라 앞·중간 구간은 거울처럼 반짝이고 뒤쪽 드라이 구간은 매트하게 바뀌는 광택, 당구공·볼링공은 미세 사용 스크래치가 들어간 레진 마감으로 바뀌었습니다.</li>
-        <li><b>볼링 레인 실시간 평면 반사</b> — 핀·모니터·네온·조명이 레인에 실시간으로 비칩니다. 오일이 많은 앞·중간 구간은 선명하게, 핀 근처 드라이 구간은 흐리고 은은하게 표현됩니다. (그래픽 높음에서 켜지고, 그래픽 낮음에서는 자동으로 꺼져 부드럽게 유지됩니다)</li>
-        <li><b>현실적인 공간 소품</b> — 당구장에는 레일 구석 파란 초크 큐브, 펜던트 램프 발광부, 뒷벽 큐 랙 실루엣, 먼지 입자가 추가되었고, 볼링장에는 볼 리턴 고무 범퍼·금속 트림·예비 공·스위프 바 금속 프레임과 바닥 접촉 그림자가 보강되었습니다.</li>
-        <li><b>안정성</b> — 그래픽 메모리를 다 쓰고 나면 스스로 정리하고, 그래픽 장치가 잠시 끊겨도 자동으로 복구합니다.</li>
+        <li><b>칭호 36종</b> — 당구·볼링 전용 칭호 배너가 추가되었습니다. 상점 <b>칭호 탭</b>에서 전적 달성·배틀패스 보상·코인 구매 칭호를 확인하고 장착하세요. 장착한 칭호는 상단 프로필 칩, 내 계정, 현재 접속자 목록과 온라인 대전 방에도 배너로 표시됩니다.</li>
+        <li><b>오늘의 할인</b> — 매일 자정(KST)마다 실사 3D 스킨과 칭호 2~3종이 <b>20%~40% 할인</b>됩니다. 첫 접속 시 팝업으로 알려 주고, 상점의 <b>오늘의 할인</b> 버튼으로 언제든 다시 볼 수 있으며, 구매하면 할인가 그대로 코인이 차감됩니다.</li>
+        <li><b>상점은 실사 3D 스킨만</b> — 2D/절차적 큐대·볼링공 스킨을 모두 정리했습니다. 상점의 모든 카드는 실사 3D(.glb) 모델과 3D 렌더링 썸네일입니다. (이미 2D 스킨을 쓰던 계정은 기본 실사 3D 스킨으로 자동 전환)</li>
+        <li><b>볼링 유도선 축소</b> — 레인 끝까지 이어지던 훅 가이드를 파울라인에서 약 4.5 m(화살표 부근)까지만 짧게 보여 주고 부드럽게 사라지게 했습니다. 초반 방향만 참고하고 백엔드 훅은 감으로 읽어 보세요.</li>
+        <li><b>당구 조작감 업그레이드</b> — 미세 조준이 더 착 붙도록 각도 반응과 관성을 다듬었고, 뒤로 당겨 치기에서 맨 앞(0%)까지 되돌리면 안전하게 취소됩니다. 풀파워 진입 시 짧은 진동과 큐 텐션 강조, 두 손가락 카메라 회전과 한 손가락 조준의 충돌도 막았습니다.</li>
       </ul>
       <div class="overlay-actions"><button class="cta gold-cta" id="whatsnew-close2"><span>확인</span><svg class="ic"><use href="#i-check"/></svg></button></div>
     </div>
@@ -868,6 +891,6 @@
     </div>
   </div>
 
-  <script type="module" src="js/main.js?v=2.0"></script>
+  <script type="module" src="js/main.js?v=2.0.5"></script>
 </body>
 </html>

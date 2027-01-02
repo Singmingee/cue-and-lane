@@ -4,16 +4,16 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
-import { PoolPhysics, makePocketTable, makeCaromTable, powerToSpeed, speedToPower } from './pool-physics.js?v=2.0';
-import { PoolRules, chooseAIShot, POOL_MODES, POCKET_LABELS as POCKET_NAMES, isSolid, isStripe } from './pool-rules.js?v=2.0';
-import { CUE_SKINS, findSkin } from './skins.js?v=2.0';
+import { PoolPhysics, makePocketTable, makeCaromTable, powerToSpeed, speedToPower } from './pool-physics.js?v=2.0.5';
+import { PoolRules, chooseAIShot, POOL_MODES, POCKET_LABELS as POCKET_NAMES, isSolid, isStripe } from './pool-rules.js?v=2.0.5';
+import { CUE_SKINS, findSkin } from './skins.js?v=2.0.5';
 import { EffectComposer } from '../vendor/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from '../vendor/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from '../vendor/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from '../vendor/jsm/postprocessing/OutputPass.js';
-import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=2.0';
-import { tiled } from './pbr-env.js?v=2.0';
-import { spatialFromCamera, hapticPatternFor } from './audio.js?v=2.0';
+import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=2.0.5';
+import { tiled } from './pbr-env.js?v=2.0.5';
+import { spatialFromCamera, hapticPatternFor } from './audio.js?v=2.0.5';
 
 export const FELT_Y = 0.7614; // measured felt surface height of pool_table.glb (metres)
 // v1.2 cue power curve lives in pool-physics.js (powerToSpeed / speedToPower) so Node tests can import it
@@ -1527,15 +1527,16 @@ export class PoolGame {
   /** v1.2 hard mode: hide the aim guides (aim by feel). Restores them when switched off. */
   toggleGuide() { this.hard = !this.hard; this.aimDirty = true; this.app.audio.play('ui_select', { volume: 0.7 }); this._syncHud(); this.app.onBanner && this.app.onBanner(this.hard ? '하드 모드 — 가이드 숨김' : '가이드 표시', 1.6); }
 
-  /** v1.8 — LERP/damping aim: `aim` is the target (drag · ◀▶ · tap · AI · online), `aimSmooth` is what the
-   *  cue, aim guide and camera draw. Exponential damping ≈ 67 ms time-constant: weighty, never sluggish —
-   *  a fast swipe still catches up within ~0.2 s and the ◀▶ micro buttons keep their exact 0.0045 rad step. */
+  /** v2.0.5 — LERP/damping aim: `aim` is the target (drag · ◀▶ · tap · AI · online), `aimSmooth` is what the
+   *  cue, aim guide and camera draw. Exponential damping ≈ 50 ms time-constant (was 67 ms): the target angle
+   *  sticks to the drag without the over-eager twitch — slow drags are fine, fast swipes catch up in ~0.15 s,
+   *  and the ◀▶ micro buttons keep their exact 0.0045 rad step. Tiny residuals snap so nothing drifts. */
   _updateAimSmoothing(dt) {
     const raw = this.aim - this.aimSmooth;
     const d = Math.atan2(Math.sin(raw), Math.cos(raw));            // shortest arc (−π..π)
     const step = Math.max(0, Math.min(0.1, Number(dt) || 0));
-    const k = 1 - Math.exp(-step * 15);
-    if (Math.abs(d) < 0.00002) { this.aimSmooth = this.aim; this.aimLag = 0; return; }
+    const k = 1 - Math.exp(-step * 20);
+    if (Math.abs(d) < 0.000015) { this.aimSmooth = this.aim; this.aimLag = 0; this.aimDirty = true; return; }
     this.aimSmooth += d * k;
     this.aimSmooth = Math.atan2(Math.sin(this.aimSmooth), Math.cos(this.aimSmooth));
     this.aimLag = Math.abs(d) * (1 - k);
@@ -1557,6 +1558,8 @@ export class PoolGame {
       shotCall: this.rules.shotCall,
       target: this.rules.target, camLock: !!this._camLock, hard: !!this.hard,
       foulStreak: this.rules.foulStreak ? this.rules.foulStreak[this.rules.turn] : 0,
+      // v2.0.5: pull-drag feedback — drag back to the front (0%) = cancelled shot · full power reached
+      pullCancel: !!this._pullCancel, fullPull: !!this._pullFull,
       pushOutCalled: this.rules.shotPushOut,
       balls: this.physics ? this.physics.balls.filter((b) => b.active && b.id !== 0).map((b) => b.id) : [],
       // v1.6 pool UX: potted tray + dim-in-place icons + 8-ball solid/stripe grouping
@@ -1597,7 +1600,7 @@ export class PoolGame {
     if (!cue || !cue.active) return;
     if (this._camLock) return;
     // v1.8: the shot always leaves along the exact target line — snap the damped visual aim so cue & guide match
-    this.aimSmooth = this.aim; this.aimLag = 0;
+    this.aimSmooth = this.aim; this.aimLag = 0; this._pullCancel = false; this._pullFull = false;
     this.state = 'striking';
     this.rules.beginShot(this.physics);
     this.shotSeq = this.rules.shots;
@@ -1683,33 +1686,56 @@ export class PoolGame {
     if (this._bound) return;
     this._bound = true;
     el.addEventListener('pointerdown', (e) => {
-      el.setPointerCapture && el.setPointerCapture(e.pointerId);
-      const p = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), button: e.button, mode: null, power0: this.power };
+      try { el.setPointerCapture && el.setPointerCapture(e.pointerId); } catch (_) {}   // v2.0.5: guard synthetic/lost pointers
+      const p = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), button: e.button, mode: null, power0: this.power, suspended: false, moved: 0 };
       this.pointers.set(e.pointerId, p);
-      if (this.pointers.size >= 2 || e.button === 2) { this.orbit.dragging = true; this.orbitPrev = { x: e.clientX, y: e.clientY }; }
+      // v2.0.5 touch hit-zone rule: 1 finger = aim / pull ONLY · 2 fingers (or right mouse) = camera orbit ONLY.
+      // When a second finger lands, the first finger is suspended (its mode cleared) so aim & camera never fight.
+      if (this.pointers.size >= 2 || e.button === 2) {
+        this.orbit.dragging = true; this.orbitPrev = { x: e.clientX, y: e.clientY };
+        for (const q of this.pointers.values()) { q.mode = null; q.suspended = true; }
+        this._pullCancel = false; this._pullFull = false;
+      }
     });
     el.addEventListener('pointermove', (e) => {
       const p = this.pointers.get(e.pointerId); if (!p) return;
       const dx = e.clientX - p.x, dy = e.clientY - p.y;
       p.x = e.clientX; p.y = e.clientY;
       if (this.orbit.dragging) {
-        // orbit camera (2-finger or right mouse)
+        // orbit camera (2-finger or right mouse) — never touches the aim angle
         this.orbitAzUser = (this.orbitAzUser ?? 0) + dx * 0.006;
         this.orbitElUser = clamp((this.orbitElUser ?? 0) + dy * 0.004, -0.45, 0.55);
         return;
       }
+      if (p.suspended) return;   // v2.0.5: finger leftover from a pinch/orbit — ignored until lifted
       if (this.state === 'aim' && !this.rules.isAI() && !this.ballInHand && this.myTurn() && !this._camLock) {
         const tx = e.clientX - p.sx, ty = e.clientY - p.sy;
         p.moved = (p.moved ?? 0) + Math.abs(dx) + Math.abs(dy);
         // v1.4 drag feel: mostly horizontal = fine aim · pull DOWN = pull the cue back (power up), release to strike
         if (!p.mode && p.moved > 9) p.mode = Math.abs(ty) > Math.abs(tx) * 1.15 ? 'pull' : 'aim';
         if (p.mode === 'pull') {
-          this.setPower(clamp(p.power0 + ty * 0.0017, 0.05, 1));
+          // v2.0.5 pull curve: 0 → 250 px maps to 0 → 100 % with a soft start (fine low power) and a firm top end.
+          // Dragging back to the very front (pull < 14 px · 0%) flags a safe cancel — releasing there never shoots.
+          const pull = Math.max(0, ty);
+          const t = clamp(pull / 250, 0, 1);
+          const ease = t * (0.6 + 0.4 * t);
+          this._pullCancel = pull < 14;
+          if (this._pullCancel) { this.power = 0.05; this._pullFull = false; }
+          else {
+            this.setPower(clamp(0.05 + 0.95 * ease, 0.05, 1));
+            if (this.power >= 0.99 && !p.fullHit) {   // v2.0.5: full-power entry → short haptic + tension class
+              p.fullHit = true; this._pullFull = true;
+              try { const a = this.app.audio; const pat = hapticPatternFor('poolTension', 1); if (pat && a && typeof a.vibrate === 'function') a.vibrate(pat); } catch (_) {}
+              try { this.app.audio.play('ui_select', { volume: 0.3 }); } catch (_) {}
+            } else if (this.power < 0.99) this._pullFull = false;
+          }
+          this.aimDirty = true; this._syncHud();
         } else {
-          // slow, precise aim drag (8 Ball Pool feel): non-linear fine control at slow pointer speeds
+          // v2.0.5 fine aim drag: three stepped gains — slow drags get pixel-fine (1.1 mrad/px),
+          // medium 1.9 mrad/px, fast swipes 2.8 mrad/px so the target angle sticks without twitching.
           const nowT = performance.now(); const dtm = Math.max(8, nowT - (p.tPrev || p.t)); p.tPrev = nowT;
           const speed = Math.abs(dx) / dtm;           // px/ms
-          const gain = speed < 0.25 ? 0.0016 : 0.0026;
+          const gain = speed < 0.18 ? 0.0011 : speed < 0.6 ? 0.0019 : 0.0028;
           this.aim += dx * gain;
           this.aimDirty = true;
         }
@@ -1719,16 +1745,27 @@ export class PoolGame {
       const p = this.pointers.get(e.pointerId);
       this.pointers.delete(e.pointerId);
       if (this.pointers.size < 2) this.orbit.dragging = false;
+      // fingers that were part of an orbit stay parked (suspended) — a fresh touch is needed to aim again
+      if (this.pointers.size === 1) { const rest = this.pointers.values().next().value; if (rest) { rest.mode = null; rest.suspended = true; } }
       if (!p) return;
       const dt = performance.now() - p.t;
       const tx = e.clientX - p.sx, ty = e.clientY - p.sy;
       const moved = p.moved ?? Math.hypot(tx, ty);
-      if (p.mode === 'pull' && ty > 24 && moved >= 24 && this.state === 'aim' && !this.rules.isAI() && !this.ballInHand && this.myTurn() && !this._camLock) {
-        this.power = clamp(this.power, 0.08, 1);
+      if (p.mode === 'pull' && this.state === 'aim' && !this.rules.isAI() && !this.ballInHand && this.myTurn() && !this._camLock) {
+        // v2.0.5 safe cancel: released at 0% (front) or dragged back → restore the previous power, no shot
+        if (ty < 24 || this._pullCancel) {
+          this._pullCancel = false; this._pullFull = false;
+          this.power = clamp(p.power0, 0.05, 1); this.aimDirty = true; this._syncHud();
+          this.app.onBanner && this.app.onBanner('샷 취소', 1.1);
+          return;
+        }
+        this._pullCancel = false; this._pullFull = false;
+        this.setPower(clamp(this.power, 0.05, 1));
         this.shoot();
         return;
       }
-      if (moved < 8 && dt < 350) this._handleTap(e.clientX, e.clientY, el);
+      this._pullCancel = false; this._pullFull = false;
+      if (moved < 8 && dt < 350 && !p.suspended) this._handleTap(e.clientX, e.clientY, el);
     };
     el.addEventListener('pointerup', up);
     el.addEventListener('pointercancel', up);

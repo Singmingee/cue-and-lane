@@ -1,9 +1,17 @@
 /*
- * CUE & LANE v1.3 — account (ID/PW login · sign-up · my account) + skin shop UI.
+ * CUE & LANE v2.0.5 — account (ID/PW login · sign-up · my account) + 3D skin & title shop UI + 오늘의 할인 popup.
  * Pure DOM: reads/writes the account store (account.js) and asks main to refresh the 3D skins.
+ *
+ *   v2.0.5 (#49680): every shop skin card is a real 3D .glb skin with its real 3D WebP thumbnail.
+ *                   The 2D canvas previews and all procedural skins are gone.
+ *   v2.0.5 (#49651): 칭호 tab (36 CC0 banner titles) + 오늘의 할인 popup (KST date seed, 20~40% OFF,
+ *                   today's-deal price is the exact price the store deducts).
  */
-import { store, profileAverages, freshProfile } from './account.js?v=2.0';
-import { skinList, findSkin } from './skins.js?v=2.0';
+import { store, profileAverages, freshProfile } from './account.js?v=2.0.5';
+import { skinList, findSkin, is3DShopSkin } from './skins.js?v=2.0.5';
+import { TITLE_LIST, TITLE_RARITY, findTitle, titleBadgeHtml, titleCondition, titleImg } from './titles.js?v=2.0.5';
+import { dailyDeals, dealFor } from './deals.js?v=2.0.5';
+import { kstDateKey } from './progression.js?v=2.0.5';
 
 const $ = (id) => document.getElementById(id);
 const show = (el) => el && el.classList.remove('hidden');
@@ -17,137 +25,16 @@ let authBusy = false;
 let shopKind = 'cue';
 let wired = false;
 
-/* ------------------------------ colour helpers (2D previews) ------------------------------ */
-const _rgb = (hex) => { const n = parseInt(String(hex).replace('#', ''), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
-const _hex = (r, g, b) => '#' + [r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
-const _sh = (hex, k) => { const [r, g, b] = _rgb(hex); return k >= 0 ? _hex(r + (255 - r) * k, g + (255 - g) * k, b + (255 - b) * k) : _hex(r * (1 + k), g * (1 + k), b * (1 + k)); };
-const _a = (hex, a) => { const [r, g, b] = _rgb(hex); return `rgba(${r},${g},${b},${a})`; };
+const DEAL_HIDE_KEY = 'cl_deal_hide_v1';   // v2.0.5 — "오늘 하루 보지 않기" stores today's KST date key
+let dealsShownThisLoad = false;
 
-function vGrad(ctx, y0, y1, color, hi = 0.32, lo = -0.45) {
-  const g = ctx.createLinearGradient(0, y0, 0, y1);
-  g.addColorStop(0, _sh(color, hi)); g.addColorStop(0.45, color); g.addColorStop(1, _sh(color, lo));
-  return g;
-}
+function todayKey() { return kstDateKey(); }
 
-/** 2D cue stick preview (butt on the left → tip on the right). */
-export function drawCuePreview(cv, skin) {
-  const ctx = cv.getContext('2d'); const W = cv.width, H = cv.height;
-  ctx.clearRect(0, 0, W, H);
-  const L = skin.look;
-  const cy = H * 0.52;
-  const x0 = 16, len = W - 32;
-  const scale = len / 1.826;
-  const yScale = H / 150;
-  // segments from butt cap (left) to tip (right): [name, len, rStart, rEnd]
-  const segs = [
-    ['cap', 0.020, 0.0160, 0.0164],
-    ['butt', 0.150, 0.0164, 0.0150],
-    ['wrap', 0.240, 0.0150, 0.0144],
-    ['forearm', 0.380, 0.0144, 0.0125],
-    ['ring', 0.036, 0.0125, 0.0119],
-    ['shaft', 0.960, 0.0116, 0.0074],
-    ['ferrule', 0.028, 0.0074, 0.0066],
-    ['tip', 0.012, 0.0066, 0.0062],
-  ];
-  const colors = {
-    cap: L.ring, ring: L.ring, ferrule: L.ferrule, tip: L.tip,
-    butt: L.buttMap === 'wood' || L.buttMap ? L.butt : L.butt, wrap: L.wrap, forearm: L.forearm, shaft: L.shaft,
-  };
-  // soft shadow under the stick
-  ctx.save();
-  ctx.globalAlpha = 0.5; ctx.fillStyle = 'rgba(0,0,0,0.55)';
-  ctx.beginPath(); ctx.ellipse(W / 2, cy + 18 * yScale, W * 0.44, 5 * yScale, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.restore();
-  let x = x0;
-  for (const [name, sl, r0, r1] of segs) {
-    const w = sl * scale;
-    const a = r0 * 620 * yScale, b = r1 * 620 * yScale;
-    const col = colors[name];
-    ctx.fillStyle = vGrad(ctx, cy - Math.max(a, b), cy + Math.max(a, b), col, name === 'ring' || name === 'cap' ? 0.55 : 0.3, name === 'ring' || name === 'cap' ? -0.5 : -0.45);
-    ctx.beginPath();
-    ctx.moveTo(x, cy - a); ctx.lineTo(x + w, cy - b); ctx.lineTo(x + w, cy + b); ctx.lineTo(x, cy + a); ctx.closePath(); ctx.fill();
-    if (name === 'forearm') {
-      // inlay pattern: rings + diamonds
-      const inl = L.inlay;
-      const bx = x, bw = w;
-      ctx.fillStyle = inl;
-      const thick = Math.max(1.5, 2.2 * yScale);
-      if (L.forearmPattern === 'diamond' || L.forearmPattern === 'ivory_band') {
-        ctx.fillRect(bx, cy - a * 0.92, bw, thick); ctx.fillRect(bx, cy + a * 0.92 - thick, bw, thick);
-        for (let i = 0; i < 3; i++) {
-          const cx = bx + bw * (0.25 + i * 0.25), rx = Math.max(2.5, bw * 0.06), ry = a * 0.62;
-          ctx.beginPath(); ctx.moveTo(cx, cy - ry); ctx.lineTo(cx + rx, cy); ctx.lineTo(cx, cy + ry); ctx.lineTo(cx - rx, cy); ctx.closePath(); ctx.fill();
-        }
-      } else if (L.forearmPattern === 'gold_ring') {
-        ctx.fillRect(bx, cy - a * 0.95, bw, thick * 1.3); ctx.fillRect(bx, cy + a * 0.95 - thick * 1.3, bw, thick * 1.3);
-        ctx.fillRect(bx, cy - thick * 0.6, bw, thick * 1.2);
-      } else if (L.forearmPattern === 'carbon_brass') {
-        ctx.fillRect(bx, cy - a * 0.96, bw, thick); ctx.fillRect(bx, cy + a * 0.96 - thick, bw, thick);
-        ctx.fillRect(bx, cy - thick * 0.5, bw, thick);
-      } else if (L.forearmPattern === 'pinstripe') {
-        for (const k of [-0.55, 0.55]) ctx.fillRect(bx, cy + a * k - thick * 0.5, bw, thick * 0.9);
-      } else if (L.forearmPattern === 'chrome_lines') {
-        ctx.fillRect(bx, cy - a * 0.96, bw, thick); ctx.fillRect(bx, cy + a * 0.96 - thick, bw, thick);
-        ctx.fillRect(bx + bw * 0.42, cy - thick * 0.5, bw * 0.16, thick);
-      }
-    }
-    if (name === 'shaft' && (L.shaftMap === 'carbon' || L.shaftMap === 'chrome')) {
-      // subtle weave / sheen lines along the shaft
-      ctx.save(); ctx.globalAlpha = 0.16; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1;
-      for (let i = 1; i < 9; i++) { const xx = x + (w * i) / 9; ctx.beginPath(); ctx.moveTo(xx, cy - a * 0.8); ctx.lineTo(xx, cy + a * 0.8); ctx.stroke(); }
-      ctx.restore();
-    }
-    // top highlight line
-    ctx.save(); ctx.globalAlpha = 0.35; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(x, cy - a * 0.55); ctx.lineTo(x + w, cy - b * 0.55); ctx.stroke(); ctx.restore();
-    x += w;
-  }
-}
-
-/** 2D bowling ball preview (glossy sphere + marble swirls + three finger holes). */
-export function drawBallPreview(cv, skin) {
-  const ctx = cv.getContext('2d'); const W = cv.width, H = cv.height;
-  ctx.clearRect(0, 0, W, H);
-  const L = skin.look;
-  const cx = W / 2, cy = H / 2, R = Math.min(W, H) * 0.39;
-  // shadow
-  ctx.save(); ctx.globalAlpha = 0.5; ctx.fillStyle = '#000';
-  ctx.beginPath(); ctx.ellipse(cx, cy + R * 1.04, R * 0.86, R * 0.16, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
-  // base sphere
-  ctx.save();
-  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.clip();
-  const g = ctx.createRadialGradient(cx - R * 0.38, cy - R * 0.42, R * 0.08, cx, cy, R * 1.16);
-  g.addColorStop(0, _sh(L.base2, 0.55)); g.addColorStop(0.34, L.base2); g.addColorStop(0.72, L.base); g.addColorStop(1, _sh(L.base, -0.55));
-  ctx.fillStyle = g; ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
-  // marble swirls
-  ctx.lineCap = 'round';
-  for (let k = 0; k < 3; k++) {
-    ctx.strokeStyle = _a(L.swirl2, 0.5); ctx.lineWidth = R * (0.2 - k * 0.04);
-    ctx.beginPath(); ctx.moveTo(cx - R * 1.1, cy + R * (0.45 - k * 0.42));
-    ctx.bezierCurveTo(cx - R * 0.35, cy - R * (0.55 + k * 0.2), cx + R * 0.25, cy + R * (0.75 - k * 0.5), cx + R * 1.1, cy - R * (0.35 - k * 0.3));
-    ctx.stroke();
-    ctx.strokeStyle = _a(L.swirl, 0.72); ctx.lineWidth = R * (0.075 - k * 0.012);
-    ctx.beginPath(); ctx.moveTo(cx - R * 1.05, cy + R * (0.25 - k * 0.45));
-    ctx.bezierCurveTo(cx - R * 0.3, cy - R * (0.7 + k * 0.15), cx + R * 0.3, cy + R * (0.5 - k * 0.55), cx + R * 1.05, cy - R * (0.5 - k * 0.28));
-    ctx.stroke();
-  }
-  // finger holes
-  const holes = [[-0.12, -0.5, 0.13], [0.13, -0.56, 0.13], [0.02, -0.26, 0.14]];
-  for (const [hx, hy, hr] of holes) {
-    const hg = ctx.createRadialGradient(cx + hx * R - R * 0.02, cy + hy * R - R * 0.02, R * 0.02, cx + hx * R, cy + hy * R, R * hr);
-    hg.addColorStop(0, '#020203'); hg.addColorStop(0.8, '#0a0a0c'); hg.addColorStop(1, _sh(L.base, 0.12));
-    ctx.fillStyle = hg; ctx.beginPath(); ctx.ellipse(cx + hx * R, cy + hy * R, R * hr * 0.86, R * hr, -0.2, 0, Math.PI * 2); ctx.fill();
-  }
-  // rim reflection on the lower right + specular highlight
-  ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = R * 0.06;
-  ctx.beginPath(); ctx.arc(cx, cy, R * 0.85, 0.2, 1.25); ctx.stroke();
-  const sp = ctx.createRadialGradient(cx - R * 0.4, cy - R * 0.45, 1, cx - R * 0.4, cy - R * 0.45, R * 0.42);
-  sp.addColorStop(0, 'rgba(255,255,255,0.85)'); sp.addColorStop(0.5, 'rgba(255,255,255,0.22)'); sp.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = sp; ctx.beginPath(); ctx.ellipse(cx - R * 0.4, cy - R * 0.46, R * 0.3, R * 0.18, -0.5, 0, Math.PI * 2); ctx.fill();
-  ctx.restore();
-  // glass edge
-  ctx.strokeStyle = 'rgba(255,255,255,0.16)'; ctx.lineWidth = 1.2;
-  ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
+/** Today's price for a shop item (skin or title): deal price when it is on today's 오늘의 할인 list. */
+function priceToday(kind, id, regular) {
+  const d = dealFor(kind, id, todayKey());
+  if (d && d.price < regular) return { price: d.price, pct: d.pct };
+  return { price: regular, pct: 0 };
 }
 
 /* ------------------------------ shared render ------------------------------ */
@@ -158,8 +45,24 @@ function render(snap) {
   const cv = $('coin-val'); if (cv) cv.textContent = fmt(coins);
   const lbl = $('btn-account-label'); if (lbl) lbl.textContent = snap.signedIn && p ? p.nick : '로그인';
   const acc = $('btn-account'); if (acc) acc.classList.toggle('signed', !!snap.signedIn);
+  applyTitleBanners(p);
   if (!$('shop-modal').classList.contains('hidden')) renderShop();
   if (!$('account-modal').classList.contains('hidden')) renderAccount();
+  if (!$('deal-modal').classList.contains('hidden')) renderDealModal();
+}
+
+/** v2.0.5 — equipped title banner on the top profile chips (hub header + pool/bowling lobbies). */
+export function applyTitleBanners(p) {
+  const id = p && p.equippedTitle ? p.equippedTitle : null;
+  const html = id ? titleBadgeHtml(id, { size: 'sm' }) : '';
+  for (const elId of ['hub-title-chip']) {
+    const el = $(elId); if (!el) continue;
+    el.innerHTML = html; el.classList.toggle('hidden', !html);
+  }
+  document.querySelectorAll('.js-title-chip').forEach((el) => {
+    el.innerHTML = html; el.classList.toggle('hidden', !html);
+    el.classList.toggle('has-title', !!html);
+  });
 }
 
 function applyProfileChange(snap) {
@@ -230,6 +133,12 @@ function renderAccount() {
   $('acct-nick').textContent = p.nick;
   $('acct-id').textContent = '@' + (s.id || '');
   $('acct-coins').textContent = fmt(p.coins);
+  const tb = $('acct-title-banner');
+  if (tb) {
+    tb.innerHTML = p.equippedTitle
+      ? titleBadgeHtml(p.equippedTitle, { size: 'lg' }) + `<small class="acct-title-sub">${esc(titleCondition(findTitle(p.equippedTitle)))}</small>`
+      : '<span class="title-banner empty tb-lg"><b>장착한 칭호 없음</b></span><small class="acct-title-sub">상점 · 칭호 탭에서 장착할 수 있어요</small>';
+  }
   const av = profileAverages(p);
   const st = p.stats;
   const best = st.pool.best || '—';
@@ -239,7 +148,7 @@ function renderAccount() {
     <div class="acct-row"><span class="acct-k">당구</span><span class="acct-v"><b>${st.pool.wins}승 ${st.pool.losses}패</b> · 최고점 <b>${best}</b> · 평균 <b>${pavg}</b></span></div>
     <div class="acct-row"><span class="acct-k">볼링</span><span class="acct-v"><b>${st.bowl.games}게임</b> · 최고점 <b>${st.bowl.high || '—'}</b> · 평균 <b>${bavg}</b> · 스트라이크 <b>${st.bowl.strikes}</b> · 스페어 <b>${st.bowl.spares}</b></span></div>
     <div class="acct-row"><span class="acct-k">스페어 챌린지</span><span class="acct-v">도전 <b>${st.spare.runs}회</b> · 클리어 <b>${st.spare.cleared}</b> · 최고 <b>${st.spare.best}/5</b></span></div>
-    <div class="acct-row"><span class="acct-k">보유 스킨</span><span class="acct-v">큐대 <b>${p.owned.cue.length}/${skinList('cue').length}</b> · 볼링공 <b>${p.owned.ball.length}/${skinList('ball').length}</b></span></div>`;
+    <div class="acct-row"><span class="acct-k">보유 스킨 · 칭호</span><span class="acct-v">큐대 <b>${p.owned.cue.length}/${skinList('cue').length}</b> · 볼링공 <b>${p.owned.ball.length}/${skinList('ball').length}</b> · 칭호 <b>${(p.titles || []).length}/${TITLE_LIST.length}</b></span></div>`;
   const inp = $('acct-nick-input');
   if (document.activeElement !== inp) inp.value = p.nick;
 }
@@ -253,16 +162,50 @@ function openAccount() {
 /* ------------------------------ shop modal ------------------------------ */
 
 function openShop(kind) {
-  if (kind === 'cue' || kind === 'ball') shopKind = kind;
+  if (kind === 'cue' || kind === 'ball' || kind === 'title') shopKind = kind;
   show($('shop-modal'));
   renderShop();
 }
 
-function skinButton(skin, owned, equipped, coins) {
-  if (equipped) return `<button class="skin-btn equipped" data-act="equipped" data-id="${skin.id}" disabled><svg class="ic"><use href="#i-check"/></svg><span>장착 중</span></button>`;
-  if (owned) return `<button class="skin-btn equip" data-act="equip" data-id="${skin.id}"><span>장착</span></button>`;
-  const poor = coins < skin.price;
-  return `<button class="skin-btn buy${poor ? ' poor' : ''}" data-act="buy" data-id="${skin.id}"><svg class="ic"><use href="#i-coin"/></svg><span>구매 · ${fmt(skin.price)}</span></button>`;
+function skinButton(skin, owned, equipped, coins, kind) {
+  if (equipped) return `<button class="skin-btn equipped" data-act="equipped" data-kind="${kind}" data-id="${skin.id}" disabled><svg class="ic"><use href="#i-check"/></svg><span>장착 중</span></button>`;
+  if (owned) return `<button class="skin-btn equip" data-act="equip" data-kind="${kind}" data-id="${skin.id}"><span>장착</span></button>`;
+  const { price, pct } = priceToday(kind, skin.id, skin.price);
+  const poor = coins < price;
+  return `<button class="skin-btn buy${poor ? ' poor' : ''}" data-act="buy" data-kind="${kind}" data-id="${skin.id}"><svg class="ic"><use href="#i-coin"/></svg><span>${pct ? `할인 구매 · ${fmt(price)}` : `구매 · ${fmt(price)}`}</span></button>`;
+}
+
+function skinCardHtml(skin, p, kind) {
+  const owned = p.owned[kind].includes(skin.id);
+  const eq = p.equipped[kind] === skin.id;
+  const { pct } = priceToday(kind, skin.id, skin.price);
+  const media = `<img class="skin-thumb" src="${skin.thumb}?v=2.0.5" alt="${esc(skin.name)}" loading="lazy" decoding="async" draggable="false"${skin.author ? ` title="${esc(skin.name)} — ${esc(skin.author)} (${esc(skin.license || 'CC BY 4.0')})"` : ''}/>`;
+  return `<div class="skin-card real3d${eq ? ' equipped' : ''}${owned ? ' owned' : ''}" data-id="${skin.id}" data-kind="${kind}">
+    <div class="skin-stage">${media}${pct ? `<span class="deal-tag">오늘의 할인 -${pct}%</span>` : ''}</div>
+    <div class="skin-top"><b class="skin-name">${esc(skin.name)}</b><span class="skin-tier">${esc(skin.tier)}</span></div>
+    <p class="skin-desc">${esc(skin.desc)}</p>
+    ${skinButton(skin, owned, eq, p.coins, kind)}
+  </div>`;
+}
+
+function titleCardHtml(t, p) {
+  const owned = (p.titles || []).includes(t.id);
+  const eq = p.equippedTitle === t.id;
+  const r = TITLE_RARITY[t.rarity] || TITLE_RARITY.common;
+  let btn;
+  if (eq) btn = `<button class="skin-btn equipped" data-act="equipped" data-kind="title" data-id="${t.id}" disabled><svg class="ic"><use href="#i-check"/></svg><span>장착 중</span></button>`;
+  else if (owned) btn = `<button class="skin-btn equip" data-act="equip" data-kind="title" data-id="${t.id}"><span>장착</span></button>`;
+  else if (t.unlock === 'buy') {
+    const { price, pct } = priceToday('title', t.id, t.price);
+    const poor = p.coins < price;
+    btn = `<button class="skin-btn buy${poor ? ' poor' : ''}" data-act="buy" data-kind="title" data-id="${t.id}"><svg class="ic"><use href="#i-coin"/></svg><span>${pct ? `할인 구매 · ${fmt(price)}` : `구매 · ${fmt(price)}`}</span></button>`;
+  } else btn = `<button class="skin-btn locked" data-act="locked" data-kind="title" data-id="${t.id}" disabled><svg class="ic"><use href="#i-lock"/></svg><span>${t.unlock === 'stat' ? '전적 달성' : t.unlock === 'pass' ? `패스 Lv.${t.passLevel}` : '기본'}</span></button>`;
+  return `<div class="skin-card title-card${eq ? ' equipped' : ''}${owned ? ' owned' : ''}${owned ? '' : ' locked'}" data-id="${t.id}" data-kind="title">
+    <div class="title-stage ${r.cls}">${titleBadgeHtml(t.id, { size: 'lg' })}</div>
+    <div class="skin-top"><b class="skin-name">${esc(t.name)}</b><span class="title-rarity ${r.cls}">${r.kr}</span></div>
+    <p class="skin-desc">${esc(t.en)} · ${esc(titleCondition(t))}</p>
+    ${btn}
+  </div>`;
 }
 
 function renderShop() {
@@ -270,51 +213,150 @@ function renderShop() {
   const sc = $('shop-coins'); if (sc) sc.textContent = fmt(p.coins);
   document.querySelectorAll('#shop-tabs .shop-tab').forEach((b) => b.classList.toggle('selected', b.dataset.kind === shopKind));
   const grid = $('skin-grid'); if (!grid) return;
-  const list = skinList(shopKind);
-  grid.innerHTML = list.map((skin) => {
-    const owned = p.owned[shopKind].includes(skin.id);
-    const eq = p.equipped[shopKind] === skin.id;
-    // v1.6: real 3D skins show their pre-rendered WebP thumbnail (img — zero canvas/WebGL work);
-    // the v1.3 procedural skins keep their lightweight 2D canvas preview.
-    const media = skin.thumb
-      ? `<img class="skin-thumb" src="${skin.thumb}?v=2.0" alt="${esc(skin.name)}" loading="lazy" decoding="async" draggable="false"${skin.author ? ` title="${esc(skin.name)} — ${esc(skin.author)} (${esc(skin.license || 'CC BY 4.0')})"` : ''}/>`
-      : `<canvas class="skin-prev" width="300" height="225" data-prev="${skin.id}"></canvas>`;
-    return `<div class="skin-card${eq ? ' equipped' : ''}${owned ? ' owned' : ''}${skin.model ? ' real3d' : ''}" data-id="${skin.id}">
-      <div class="skin-stage">${media}</div>
-      <div class="skin-top"><b class="skin-name">${esc(skin.name)}</b><span class="skin-tier">${esc(skin.tier)}</span></div>
-      <p class="skin-desc">${esc(skin.desc)}</p>
-      ${skinButton(skin, owned, eq, p.coins)}
-    </div>`;
-  }).join('');
-  grid.querySelectorAll('canvas[data-prev]').forEach((cv) => {
-    const skin = findSkin(shopKind, cv.dataset.prev); if (!skin) return;
-    if (shopKind === 'cue') drawCuePreview(cv, skin); else drawBallPreview(cv, skin);
-  });
+  if (shopKind === 'title') {
+    grid.classList.add('title-grid');
+    grid.innerHTML = TITLE_LIST.map((t) => titleCardHtml(t, p)).join('');
+  } else {
+    grid.classList.remove('title-grid');
+    const list = skinList(shopKind).filter(is3DShopSkin);   // v2.0.5: real 3D .glb skins only
+    grid.innerHTML = list.map((skin) => skinCardHtml(skin, p, shopKind)).join('');
+  }
   const note = $('shop-note');
   if (note) {
     const s = store.snapshot();
     note.textContent = s.signedIn
-      ? '구매한 스킨과 코인은 계정에 저장돼 다른 기기에서도 그대로 이어집니다.'
+      ? '구매한 스킨·칭호와 코인은 계정에 저장돼 다른 기기에서도 그대로 이어집니다.'
       : '게스트로 모은 코인은 이 기기에만 저장돼요 · 로그인하면 다른 기기와 이어집니다.';
-    note.textContent += ' 실사 3D 스킨은 Sketchfab CC BY 4.0 모델입니다 (저작자 크레딧: assets/CREDITS.md).';
+    note.textContent += ' 상점의 모든 스킨은 실사 3D(.glb) 모델 + 3D 렌더링 썸네일입니다 (Sketchfab CC BY 4.0 · assets/CREDITS.md). 칭호 배너 배경은 CC0 텍스처 36종입니다.';
   }
+  const dealBtn = $('shop-deal-btn');
+  if (dealBtn) dealBtn.classList.toggle('hot', dailyDeals(todayKey()).length > 0);
 }
 
 function onGridClick(e) {
   const btn = e.target.closest('.skin-btn'); if (!btn) return;
   const act = btn.dataset.act; const id = btn.dataset.id;
-  if (!act || act === 'equipped') return;
+  const kind = btn.dataset.kind || shopKind;
+  if (!act || act === 'equipped' || act === 'locked') return;
+  if (kind === 'title') {
+    if (act === 'equip') {
+      const r = store.equipTitle(id);
+      if (r.ok) { if (hooks.audio) hooks.audio.play('ui_confirm'); hooks.toast(`${r.title ? r.title.name : '칭호'} 장착 완료`); }
+      else { if (hooks.audio) hooks.audio.play('ui_back'); hooks.toast(r.error || '장착하지 못했습니다'); }
+      return;
+    }
+    if (act === 'buy') {
+      const r = store.buyTitle(id);
+      if (r.ok) { if (hooks.audio) hooks.audio.play('ui_confirm'); hooks.toast(`${r.title.name} 구매 완료${r.discounted ? ` · 오늘의 할인 -${r.pct}% (${fmt(r.price)} 코인)` : ` · ${fmt(r.price)} 코인`} · 바로 장착했습니다`); }
+      else { if (hooks.audio) hooks.audio.play('ui_back'); hooks.toast(r.error || '구매하지 못했습니다'); }
+    }
+    return;
+  }
   if (act === 'equip') {
-    const r = store.equip(shopKind, id);
+    const r = store.equip(kind, id);
     if (r.ok) { if (hooks.audio) hooks.audio.play('ui_confirm'); hooks.toast(`${r.skin.name} 장착 완료`); }
     else { if (hooks.audio) hooks.audio.play('ui_back'); hooks.toast(r.error || '장착하지 못했습니다'); }
     return;
   }
   if (act === 'buy') {
-    const r = store.buy(shopKind, id);
-    if (r.ok) { if (hooks.audio) hooks.audio.play('ui_confirm'); hooks.toast(`${r.skin.name} 구매 완료 · 바로 장착했습니다`); }
+    const r = store.buy(kind, id);
+    if (r.ok) { if (hooks.audio) hooks.audio.play('ui_confirm'); hooks.toast(`${r.skin.name} 구매 완료${r.discounted ? ` · 오늘의 할인 -${r.pct}% (${fmt(r.price)} 코인)` : ''} · 바로 장착했습니다`); }
     else { if (hooks.audio) hooks.audio.play('ui_back'); hooks.toast(r.error || '구매하지 못했습니다'); }
   }
+}
+
+/* ------------------------------ v2.0.5 오늘의 할인 popup ------------------------------ */
+
+const KIND_LABEL = { cue: '당구 큐대', ball: '볼링공', title: '칭호' };
+
+function dealCardHtml(d, p) {
+  const owned = d.kind === 'title' ? (p.titles || []).includes(d.id) : (p.owned[d.kind] || []).includes(d.id);
+  const equipped = d.kind === 'title' ? p.equippedTitle === d.id : p.equipped[d.kind] === d.id;
+  const art = d.artType === 'banner'
+    ? `<div class="deal-banner ${d.rarity ? TITLE_RARITY[d.rarity].cls : ''}">${titleBadgeHtml(d.id, { size: 'lg' })}</div>`
+    : `<img class="deal-thumb" src="${d.art}?v=2.0.5" alt="${esc(d.name)}" loading="lazy" decoding="async" draggable="false"/>`;
+  const poor = p.coins < d.price;
+  let btn;
+  if (equipped) btn = `<button class="skin-btn equipped" disabled><svg class="ic"><use href="#i-check"/></svg><span>장착 중</span></button>`;
+  else if (owned) btn = `<button class="skin-btn equip" data-act="deal-equip" data-kind="${d.kind}" data-id="${d.id}"><span>장착</span></button>`;
+  else btn = `<button class="skin-btn buy${poor ? ' poor' : ''}" data-act="deal-buy" data-kind="${d.kind}" data-id="${d.id}"><svg class="ic"><use href="#i-coin"/></svg><span>할인가 구매 · ${fmt(d.price)}</span></button>`;
+  return `<div class="deal-card${owned ? ' owned' : ''}" data-kind="${d.kind}" data-id="${d.id}">
+    <div class="deal-art">
+      ${art}
+      <span class="deal-off">-${d.pct}%</span>
+      <span class="deal-kind">${KIND_LABEL[d.kind] || ''}</span>
+    </div>
+    <div class="deal-body">
+      <b class="deal-name">${esc(d.name)}</b>
+      <span class="deal-tier">${esc(d.tier || '')}</span>
+      <div class="deal-prices"><s class="deal-orig">${fmt(d.original)}</s><b class="deal-now"><svg class="ic"><use href="#i-coin"/></svg>${fmt(d.price)}</b></div>
+      ${btn}
+    </div>
+  </div>`;
+}
+
+function renderDealModal() {
+  const p = store.profile() || freshProfile('플레이어');
+  const list = $('deal-list'); if (!list) return;
+  const deals = dailyDeals(todayKey());
+  const coinsEl = $('deal-coins'); if (coinsEl) coinsEl.textContent = fmt(p.coins);
+  const dateEl = $('deal-date'); if (dateEl) dateEl.textContent = todayKey().replace(/-/g, '.');
+  list.innerHTML = deals.map((d) => dealCardHtml(d, p)).join('');
+  const cb = $('deal-hide');
+  if (cb) { let hid = ''; try { hid = localStorage.getItem(DEAL_HIDE_KEY) || ''; } catch (_) {} cb.checked = hid === todayKey(); }
+}
+
+function onDealListClick(e) {
+  const btn = e.target.closest('.skin-btn'); if (!btn) return;
+  const act = btn.dataset.act; const kind = btn.dataset.kind; const id = btn.dataset.id;
+  if (!act) return;
+  if (act === 'deal-equip') {
+    const r = kind === 'title' ? store.equipTitle(id) : store.equip(kind, id);
+    if (r.ok) { if (hooks.audio) hooks.audio.play('ui_confirm'); hooks.toast('장착 완료'); }
+    else { if (hooks.audio) hooks.audio.play('ui_back'); hooks.toast(r.error || '장착하지 못했습니다'); }
+    return;
+  }
+  if (act === 'deal-buy') {
+    const r = kind === 'title' ? store.buyTitle(id) : store.buy(kind, id);
+    if (r.ok) {
+      if (hooks.audio) hooks.audio.play('ui_confirm');
+      const nm = r.title ? r.title.name : r.skin.name;
+      hooks.toast(`오늘의 할인 구매 완료 · ${nm} · ${fmt(r.price)} 코인 (-${r.pct}%) · 바로 장착`);
+    } else { if (hooks.audio) hooks.audio.play('ui_back'); hooks.toast(r.error || '구매하지 못했습니다'); }
+  }
+}
+
+/** Open the 오늘의 할인 popup on demand (shop header button). */
+export function openDeals() {
+  show($('deal-modal'));
+  renderDealModal();
+  dealsShownThisLoad = true;
+}
+
+function closeDeals() { hide($('deal-modal')); }
+
+/**
+ * Show today's deal popup on first visit (unless "오늘 하루 보지 않기" was checked today,
+ * or another overlay like What's New is open — the main flow calls this right after What's New closes).
+ */
+export function maybeShowDeals() {
+  if (dealsShownThisLoad) return false;
+  const m = $('deal-modal'); if (!m) return false;
+  let hid = ''; try { hid = localStorage.getItem(DEAL_HIDE_KEY) || ''; } catch (_) {}
+  if (hid === todayKey()) return false;
+  // never stack on top of another modal (What's New etc.)
+  const anyOpen = Array.from(document.querySelectorAll('.overlay')).some((o) => o !== m && !o.classList.contains('hidden'));
+  if (anyOpen) return false;
+  dealsShownThisLoad = true;
+  show(m);
+  renderDealModal();
+  return true;
+}
+
+function onDealHideChange(e) {
+  const on = !!e.target.checked;
+  try { if (on) localStorage.setItem(DEAL_HIDE_KEY, todayKey()); else localStorage.removeItem(DEAL_HIDE_KEY); } catch (_) {}
+  hooks.toast(on ? '오늘은 이 할인 팝업을 다시 띄우지 않아요' : '다음 접속 때 다시 보여드릴게요', 1800);
 }
 
 /* ------------------------------ wiring ------------------------------ */
@@ -336,6 +378,14 @@ export function initAccountUI(options = {}) {
   const sm = $('shop-modal'); if (sm) sm.addEventListener('click', (e) => { if (e.target === sm) hide(sm); });
   document.querySelectorAll('#shop-tabs .shop-tab').forEach((b) => b.addEventListener('click', () => { if (hooks.audio) hooks.audio.play('ui_select'); shopKind = b.dataset.kind; renderShop(); }));
   const grid = $('skin-grid'); if (grid) grid.addEventListener('click', onGridClick);
+  const dealBtn = $('shop-deal-btn'); if (dealBtn) dealBtn.addEventListener('click', () => { if (hooks.audio) hooks.audio.play('ui_select'); openDeals(); });
+
+  // v2.0.5 오늘의 할인 modal
+  const dClose = $('deal-close'); if (dClose) dClose.addEventListener('click', () => { if (hooks.audio) hooks.audio.play('ui_back'); closeDeals(); });
+  const dm = $('deal-modal'); if (dm) dm.addEventListener('click', (e) => { if (e.target === dm) closeDeals(); });
+  const dList = $('deal-list'); if (dList) dList.addEventListener('click', onDealListClick);
+  const dHide = $('deal-hide'); if (dHide) dHide.addEventListener('change', onDealHideChange);
+  const dOk = $('deal-ok'); if (dOk) dOk.addEventListener('click', () => { if (hooks.audio) hooks.audio.play('ui_confirm'); closeDeals(); });
 
   // auth modal
   $('auth-tab-login').addEventListener('click', () => { if (hooks.audio) hooks.audio.play('ui_select'); setAuthMode('login'); });
@@ -350,7 +400,8 @@ export function initAccountUI(options = {}) {
   // account modal
   $('acct-close').addEventListener('click', () => { if (hooks.audio) hooks.audio.play('ui_back'); hide($('account-modal')); });
   const acm = $('account-modal'); if (acm) acm.addEventListener('click', (e) => { if (e.target === acm) hide(acm); });
-  $('acct-shop').addEventListener('click', () => { if (hooks.audio) hooks.audio.play('ui_click'); hide($('account-modal')); openShop(shopKind); });
+  $('acct-shop').addEventListener('click', () => { if (hooks.audio) hooks.audio.play('ui_click'); hide($('account-modal')); openShop(shopKind === 'title' ? 'title' : shopKind); });
+  const act = $('acct-titles'); if (act) act.addEventListener('click', () => { if (hooks.audio) hooks.audio.play('ui_click'); hide($('account-modal')); openShop('title'); });
   $('acct-logout').addEventListener('click', () => {
     if (hooks.audio) hooks.audio.play('ui_back');
     store.logout(); hide($('account-modal'));
@@ -363,14 +414,25 @@ export function initAccountUI(options = {}) {
   });
   $('acct-nick-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('acct-nick-save').click(); });
 
-  store.on((snap) => { render(snap); applyProfileChange(snap); });
+  store.on((snap) => {
+    render(snap);
+    applyProfileChange(snap);
+    // v2.0.5 — announce newly earned achievement / pass titles right away
+    try {
+      const notices = store.takeTitleNotices ? store.takeTitleNotices() : [];
+      for (const id of notices) {
+        const t = findTitle(id);
+        if (t) hooks.toast(`새 칭호 획득 · ${t.name} — 상점 칭호 탭에서 장착하세요`, 3000);
+      }
+    } catch (_) {}
+  });
 }
 
-/** Called by main after store.restore() to paint the wallet / login button. */
+/** Called by main after store.restore() to paint the wallet / login button / title banner. */
 export function refreshAccountUI() {
   const snap = store.snapshot();
   render(snap);
   applyProfileChange(snap);
 }
 
-export { openAuth, openAccount, openShop };
+export { openAuth, openAccount, openShop, closeDeals };

@@ -14,19 +14,19 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
-import { BowlingPhysics, LANE, BALL_R, pinLatheProfile, pinSpots, ballSpeed, BOWL_SPEED, OIL_PATTERNS, oilLane, hookArcX } from './bowling-physics.js?v=2.0';
-import { BowlingRules, SPARE_STAGES, pinX } from './bowling-rules.js?v=2.0';
-import { CRT_SOUNDS, JINGLE_VOL, panFromX, hapticPatternFor } from './audio.js?v=2.0';
-import { BALL_SKINS, findSkin } from './skins.js?v=2.0';
-import { RETRO_POOLS, pickRetroClip, FunnyPicker, RETRO_FADE_SEC } from './funny-anims.js?v=2.0';
-import { bowlingAIShot } from './bowling-ai.js?v=2.0';
+import { BowlingPhysics, LANE, BALL_R, pinLatheProfile, pinSpots, ballSpeed, BOWL_SPEED, OIL_PATTERNS, oilLane, hookArcX } from './bowling-physics.js?v=2.0.5';
+import { BowlingRules, SPARE_STAGES, pinX } from './bowling-rules.js?v=2.0.5';
+import { CRT_SOUNDS, JINGLE_VOL, panFromX, hapticPatternFor } from './audio.js?v=2.0.5';
+import { BALL_SKINS, findSkin } from './skins.js?v=2.0.5';
+import { RETRO_POOLS, pickRetroClip, FunnyPicker, RETRO_FADE_SEC } from './funny-anims.js?v=2.0.5';
+import { bowlingAIShot } from './bowling-ai.js?v=2.0.5';
 import { EffectComposer } from '../vendor/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from '../vendor/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from '../vendor/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from '../vendor/jsm/postprocessing/OutputPass.js';
-import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=2.0';
-import { PlanarReflection } from './planar-reflect.js?v=2.0';
-import { tiled } from './pbr-env.js?v=2.0';
+import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=2.0.5';
+import { PlanarReflection } from './planar-reflect.js?v=2.0.5';
+import { tiled } from './pbr-env.js?v=2.0.5';
 
 /* ---------------- Bowling Club model layout (assets/models/bowling_club_layout.json) ---------------- */
 const CLUB = {
@@ -64,7 +64,7 @@ const SHOW_DEF = {
 // v1.9 — every outcome plays ONE one-shot retro clip from the exact pool that matches it (js/funny-anims.js ·
 // 34 Brunswick Frameworx MP4s in assets/crt/retro/). loop = false → the clip ends on its held last frame and
 // the monitor fades to black (0.45 s) then back to the score board. setShowMedia(kind, url) still overrides.
-const FUNNY_VER = '?v=2.0';
+const FUNNY_VER = '?v=2.0.5';
 const RETRO_ZOOM_MAX = 8.7;   // v1.9.6: monitor zoom hold cap (s) — covers the longest 8.17 s clip + 0.45 s fade; tap skips
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -3035,7 +3035,7 @@ export class BowlingGame {
     const dotGeo = new THREE.CircleGeometry(0.019, 14);
     const glowGeo = new THREE.CircleGeometry(0.032, 14);
     this._guideDots = [];
-    const N = 24;   // v1.9: full hook path (release → dry back-end, 14.5 m) at ~0.6 m spacing
+    const N = 24;   // v2.0.5 (#49705): 24 thin dots packed into the short foul-line → arrow hint (4.5 m at ~0.19 m spacing)
     for (let i = 0; i < N; i++) {
       const mat = new THREE.MeshBasicMaterial({ color: 0xd9a03c, transparent: true, opacity: 0.32, depthWrite: false, toneMapped: true });
       const d = new THREE.Mesh(dotGeo, mat); d.rotation.x = -Math.PI / 2; d.renderOrder = 7; d.frustumCulled = false;
@@ -3062,21 +3062,24 @@ export class BowlingGame {
     g.visible = visible;
     if (!visible) return;
     const x0 = this.aimSmoothX, z0 = this.aim.z - 0.14;
-    const GUIDE_LEN = 14.5;   // v1.9: shows the whole real hook (oil zone → dry back-end) so the dial visibly bends the line
-    const zEnd = Math.max(z0 - GUIDE_LEN, -14.5);
+    // v2.0.5 (#49705): the guide now stops at the arrows — foul line → ~4.5 m (23% of the 19.16 m lane).
+    // Only the launch direction / early break is hinted; the mid-lane skid and back-end hook are up to the player's read.
+    const GUIDE_LEN = 4.5;
+    this.guideLen = GUIDE_LEN;
+    const zEnd = Math.max(z0 - GUIDE_LEN, -LANE.length);
     const n = this._guideDots.length;
     for (let i = 0; i < n; i++) {
       const k = (i + 1) / n;
       const z = z0 + (zEnd - z0) * k;
       const d = z0 - z;                       // distance travelled from the release point
       const x = clamp(x0 + this.hookOffset(this.aim, d), -LANE.halfWidth + 0.06, LANE.halfWidth - 0.06);
-      const fade = Math.pow(1 - k, 0.55);
+      const fade = Math.pow(1 - k, 0.85);      // v2.0.5: smooth fade-out all the way to zero at the arrow end
       const o = this._guideDots[i];
       o.d.position.set(x, 0.016, z); o.gl.position.set(x, 0.015, z);
       const sc = 0.72 + 0.34 * fade;
       o.d.scale.setScalar(sc); o.gl.scale.setScalar(sc);
-      o.mat.opacity = 0.2 + 0.26 * fade;
-      o.gm.opacity = 0.03 + 0.045 * fade;
+      o.mat.opacity = 0.46 * fade;
+      o.gm.opacity = 0.075 * fade;
     }
   }
 

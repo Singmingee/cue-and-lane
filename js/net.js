@@ -95,8 +95,9 @@ export function sortPlayers(players) {
 }
 
 /* ------------------------------ room actions ------------------------------ */
-export async function createRoom({ name, game, mode, games, maxPlayers, teams, gameKind }) {
+export async function createRoom({ name, game, mode, games, maxPlayers, teams, gameKind, title }) {
   const pid = getPid();
+  const titleId = typeof title === 'string' ? title.slice(0, 32) : '';   // v2.0.5: equipped title banner shown in the room
   let code = null;
   for (let tries = 0; tries < 6; tries++) {
     const c = genCode();
@@ -107,18 +108,19 @@ export async function createRoom({ name, game, mode, games, maxPlayers, teams, g
   const now = Date.now();
   const room = {
     meta: { game, mode, games: games || 1, maxPlayers, hostId: pid, hostName: name, status: 'lobby', createdAt: now, startSeq: 0, v: 1, teams: teams || null, gameKind: gameKind || 'solo' },
-    players: { [pid]: { id: pid, name, slot: 0, ready: true, joinedAt: now, lastSeen: now } },
+    players: { [pid]: { id: pid, name, title: titleId, slot: 0, ready: true, joinedAt: now, lastSeen: now } },
   };
   await fb.put(`${ROOT}/${code}`, room);
   return { code, pid, slot: 0 };
 }
 
-export async function joinRoom(code, name) {
+export async function joinRoom(code, name, title) {
   const pid = getPid();
+  const titleId = typeof title === 'string' ? title.slice(0, 32) : '';
   const room = await fb.get(`${ROOT}/${code}`, 6000);
   if (!room || !room.meta) throw new NetError('no_room', 'room not found');
   if (room.players && room.players[pid]) {
-    await fb.patch(`${ROOT}/${code}/players/${pid}`, { name, lastSeen: Date.now() });
+    await fb.patch(`${ROOT}/${code}/players/${pid}`, { name, title: titleId, lastSeen: Date.now() });
     return { code, pid, slot: room.players[pid].slot };
   }
   if (room.meta.status !== 'lobby') throw new NetError('in_game', 'game already started');
@@ -127,7 +129,7 @@ export async function joinRoom(code, name) {
   const used = new Set(players.map((p) => p.slot));
   let slot = 0; while (used.has(slot)) slot++;
   const now = Date.now();
-  await fb.put(`${ROOT}/${code}/players/${pid}`, { id: pid, name, slot, ready: false, joinedAt: now, lastSeen: now });
+  await fb.put(`${ROOT}/${code}/players/${pid}`, { id: pid, name, title: titleId, slot, ready: false, joinedAt: now, lastSeen: now });
   return { code, pid, slot };
 }
 
@@ -146,6 +148,10 @@ export async function leaveRoom(code, pid, isHost) {
 
 export async function heartbeat(code, pid) {
   await fb.patch(`${ROOT}/${code}/players/${pid}`, { lastSeen: Date.now() });
+}
+/** v2.0.5 — update my equipped title in an online room (so the lobby list reflects an equip change). */
+export async function setPlayerTitle(code, pid, title) {
+  await fb.patch(`${ROOT}/${code}/players/${pid}`, { title: typeof title === 'string' ? title.slice(0, 32) : '' });
 }
 export async function setReady(code, pid, ready) {
   await fb.patch(`${ROOT}/${code}/players/${pid}`, { ready });

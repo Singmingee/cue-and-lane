@@ -3,20 +3,21 @@
  * redesign UI wiring, in-game HUD, online rooms over Firebase RTDB, toasts.
  */
 import * as THREE from 'three';
-import { loadPbrAssets } from './pbr-env.js?v=2.0';
-import { AudioManager, JINGLE_VOL, setHapticsEnabled, HAPTIC_KEY } from './audio.js?v=2.0';
-import { CRT } from './crt.js?v=2.0';
-import { PoolGame } from './pool-scene.js?v=2.0';
-import { BowlingGame } from './bowling-scene.js?v=2.0';
-import { HubStage } from './hub.js?v=2.0';
-import { POOL_MODES } from './pool-rules.js?v=2.0';
-import * as Net from './net.js?v=2.0';
-import { store as accountStore } from './account.js?v=2.0';
-import { initAccountUI, refreshAccountUI } from './account-ui.js?v=2.0';
-import { initAdmin } from './admin.js?v=2.0';
-import { initProgressionUI, refreshProgressUI, maybeShowWhatsNew } from './progression-ui.js?v=2.0';
-import { Presence } from './presence.js?v=2.0';
-import { countBowlingMarks } from './account.js?v=2.0';
+import { loadPbrAssets } from './pbr-env.js?v=2.0.5';
+import { AudioManager, JINGLE_VOL, setHapticsEnabled, HAPTIC_KEY } from './audio.js?v=2.0.5';
+import { CRT } from './crt.js?v=2.0.5';
+import { PoolGame } from './pool-scene.js?v=2.0.5';
+import { BowlingGame } from './bowling-scene.js?v=2.0.5';
+import { HubStage } from './hub.js?v=2.0.5';
+import { POOL_MODES } from './pool-rules.js?v=2.0.5';
+import * as Net from './net.js?v=2.0.5';
+import { store as accountStore } from './account.js?v=2.0.5';
+import { initAccountUI, refreshAccountUI, maybeShowDeals, applyTitleBanners } from './account-ui.js?v=2.0.5';
+import { initAdmin } from './admin.js?v=2.0.5';
+import { initProgressionUI, refreshProgressUI, maybeShowWhatsNew } from './progression-ui.js?v=2.0.5';
+import { Presence } from './presence.js?v=2.0.5';
+import { titleBadgeHtml } from './titles.js?v=2.0.5';
+import { countBowlingMarks } from './account.js?v=2.0.5';
 
 const $ = (id) => document.getElementById(id);
 const show = (el) => el && el.classList.remove('hidden');
@@ -550,6 +551,8 @@ function initProgression() {
     audio: app.audio, toast,
     startBoss: startBossGame,
     refresh: () => { refreshAccountUI(); updatePoolHomeUI(); updateBowlHomeUI(); },
+    // v2.0.5: What's New 가 닫힌 뒤 오늘의 할인 팝업을 순서대로 띄운다 (겹침 방지)
+    onWhatsNewClose: () => { try { maybeShowDeals(); } catch (_) {} },
   });
   progressionReady = true;
   refreshProgressUI();
@@ -557,10 +560,14 @@ function initProgression() {
     presence = new Presence();
     window.__presence = presence;
     presence.on((st) => updatePresenceBadges(st));
-    presence.start(presencePageFor(screen), Net.getNick());
+    presence.start(presencePageFor(screen), Net.getNick(), equippedTitleId());
     window.addEventListener('pagehide', () => { try { presence && presence.stop(); } catch (_) {} });
   } catch (e) { console.warn('[presence] init failed', e); }
-  try { maybeShowWhatsNew(); } catch (_) {}
+  try { if (!maybeShowWhatsNew()) maybeShowDeals(); } catch (_) {}
+}
+/** v2.0.5 — currently equipped title id (or '') for presence · online rooms. */
+function equippedTitleId() {
+  try { const p = accountStore.profile(); return (p && p.equippedTitle) || ''; } catch (_) { return ''; }
 }
 function updatePresenceBadges(st) {
   presenceState = st || null;
@@ -595,7 +602,8 @@ function renderPresenceModal() {
     const name = esc(String(p.name || '').trim() || '게스트');
     const loc = PRESENCE_PAGE_LABEL[p.page] || '메인 허브';
     const initial = esc(Array.from(String(p.name || '').trim() || 'G')[0].toUpperCase());
-    return `<li class="pm-row${me ? ' me' : ''}"><span class="pm-avatar" aria-hidden="true">${initial}</span><span class="pm-body"><b class="pm-name">${name}</b><small class="pm-loc">${esc(loc)}</small></span>${me ? '<em class="pm-me">나</em>' : ''}</li>`;
+    const tb = p.title ? titleBadgeHtml(p.title, { size: 'sm' }) : '';
+    return `<li class="pm-row${me ? ' me' : ''}"><span class="pm-avatar" aria-hidden="true">${initial}</span><span class="pm-body"><b class="pm-name">${name}</b>${tb}<small class="pm-loc">${esc(loc)}</small></span>${me ? '<em class="pm-me">나</em>' : ''}</li>`;
   }).join('');
 }
 async function openPresenceModal() {
@@ -820,7 +828,7 @@ async function createRoom(game, mode, games, extra = {}) {
   const teamCfg = extra.teams && extra.teams.length ? { teamNames: extra.teams.map((t) => t.name), membersPerTeam: extra.teams[0].members.length } : null;
   const maxPlayers = game === 'pool' ? 2 : (teamCfg ? teamCfg.teamNames.length * teamCfg.membersPerTeam : 4);
   try {
-    const info = await Net.createRoom({ name: nick, game, mode, games, maxPlayers, teams: teamCfg, gameKind: extra.gameKind || (teamCfg ? 'team' : 'solo') });
+    const info = await Net.createRoom({ name: nick, game, mode, games, maxPlayers, teams: teamCfg, gameKind: extra.gameKind || (teamCfg ? 'team' : 'solo'), title: equippedTitleId() });
     net.code = info.code; net.pid = info.pid; net.slot = info.slot; net.isHost = true;
     net.startSeq = 0;
     net.roomStage = game === 'pool' ? 'pool' : 'bowl';
@@ -998,7 +1006,7 @@ function renderRoom(room) {
   const players = Net.sortPlayers(room.players);
   const now = Date.now();
   net.isHost = meta.hostId === net.pid;
-  const key = JSON.stringify([meta.game, meta.mode, meta.games, meta.maxPlayers, meta.status, meta.hostId, meta.teams || null, players.map((p) => [p.id, p.name, p.ready, p.slot, p.team, now - (p.lastSeen || 0) < 12000])]);
+  const key = JSON.stringify([meta.game, meta.mode, meta.games, meta.maxPlayers, meta.status, meta.hostId, meta.teams || null, players.map((p) => [p.id, p.name, p.title || '', p.ready, p.slot, p.team, now - (p.lastSeen || 0) < 12000])]);
   if (key === net.lastRoomKey) return;
   net.lastRoomKey = key;
   $('room-code').textContent = net.code || '----';
@@ -1014,7 +1022,8 @@ function renderRoom(room) {
     const isHost = p.id === meta.hostId;
     const tag = off ? '오프라인' : isHost ? '방장' : (p.ready ? '준비 완료' : '준비 전');
     const cls = off ? 'off' : isHost ? 'host' : (p.ready ? 'ready' : '');
-    return `<li><span class="pl-idx">${String(i + 1).padStart(2, '0')}</span><span class="pl-name">${esc(p.name || '플레이어')}</span><span class="pl-tag ${cls}"><span class="dot"></span>${tag}</span></li>`;
+    const tb = p.title ? titleBadgeHtml(p.title, { size: 'sm' }) : '';
+    return `<li><span class="pl-idx">${String(i + 1).padStart(2, '0')}</span><span class="pl-name">${esc(p.name || '플레이어')}${tb}</span><span class="pl-tag ${cls}"><span class="dot"></span>${tag}</span></li>`;
   }).join('');
   // team league: live team assignment (host picks the team per player; auto by joining order otherwise)
   const teamsWrap = $('room-teams');
@@ -1059,7 +1068,7 @@ async function submitJoin() {
   if (code.length < 4) { $('join-err').textContent = '방 코드는 4자리입니다.'; return; }
   $('join-err').textContent = '';
   try {
-    const info = await Net.joinRoom(code, nick);
+    const info = await Net.joinRoom(code, nick, equippedTitleId());
     net.code = info.code; net.pid = info.pid; net.slot = info.slot; net.isHost = false; net.startSeq = 0;
     const room = await Net.getRoom(code);
     net.room = room;
@@ -1151,15 +1160,20 @@ function renderPoolTray(s) {
   poolTrayPrev = potted;
 }
 function poolPowerUI(s) {
-  const pct = Math.round((s.power ?? 0.55) * 100);
+  // v2.0.5: pull-drag dragged back to the front (0%) = safe cancel · full power reached = 'pullmax' tension
+  const cancel = !!s.pullCancel;
+  const pct = cancel ? 0 : Math.round((s.power ?? 0.55) * 100);
   const fill = $('pool-power-fill'), thumb = $('pool-power-thumb'), val = $('pool-power-val');
   if (fill) fill.style.height = pct + '%';
   if (thumb) thumb.style.bottom = pct + '%';
   if (val) val.textContent = pct;
   const tag = $('pool-power-tag'), box = $('pool-power-ui');
-  if (tag) tag.textContent = pct >= 86 ? '브레이크!' : pct >= 60 ? '강하게' : pct >= 35 ? '보통' : '부드럽게';
-  const hot = pct >= 85 && (s.state === undefined || s.state === 'aim');
-  if (box) { box.classList.toggle('break', pct >= 86); box.classList.toggle('tension', hot); }
+  if (tag) tag.textContent = cancel ? '취소 · 놓으면 안 침' : pct >= 86 ? '브레이크!' : pct >= 60 ? '강하게' : pct >= 35 ? '보통' : '부드럽게';
+  const hot = !cancel && pct >= 85 && (s.state === undefined || s.state === 'aim');
+  if (box) {
+    box.classList.toggle('break', !cancel && pct >= 86); box.classList.toggle('tension', hot);
+    box.classList.toggle('cancel', cancel); box.classList.toggle('pullmax', !!s.fullPull && !cancel);
+  }
   const slider = $('pool-power'); if (slider && document.activeElement !== slider) slider.value = pct;
   const track = $('pool-power-track'); if (track) track.setAttribute('aria-valuenow', String(pct));
 }
@@ -1616,7 +1630,9 @@ function applyAccountProfile(profile, snap) {
   if (pool && pool.applyCueSkin) pool.applyCueSkin(profile.equipped.cue);
   if (bowling && bowling.applyBallSkin) bowling.applyBallSkin(profile.equipped.ball);
   if (snap && snap.signedIn) { Net.setNick(profile.nick); updateNickUI(); }
-  try { if (presence) presence.setName(Net.getNick()); } catch (_) {}
+  try { if (presence) { presence.setName(Net.getNick()); presence.setTitle(profile.equippedTitle || ''); } } catch (_) {}
+  try { if (net.code) Net.setPlayerTitle(net.code, net.pid, profile.equippedTitle || '').catch(() => {}); } catch (_) {}
+  try { applyTitleBanners(profile); } catch (_) {}
   try { if (progressionReady) refreshProgressUI(); } catch (_) {}
 }
 

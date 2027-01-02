@@ -11,7 +11,7 @@
  *   · 4-Ball   (KBF): both reds hit +1, opponent cue first / miss = -1, target score (100 / 150 / 200).
  * Rules only see the PoolPhysics state and its event stream, so they run in Node for tests.
  */
-import { PoolPhysics } from './pool-physics.js?v=2.0';
+import { PoolPhysics } from './pool-physics.js?v=2.0.5';
 
 export const POOL_MODES = {
   '8ball': { name: '8볼', sub: '8-Ball', kind: 'pocket' },

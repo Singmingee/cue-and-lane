@@ -215,3 +215,7 @@ AI 생성물 0건. LottieFiles에서 내려받은 GIF 35종을 결과별 랜덤 
   - `assets/textures/felt_*` — ambientCG **Fabric 086** (`Fabric086`) — https://ambientcg.com/a/Fabric086 — CC0
 - **자체 생성 마스크** — `oil_pattern_mask.png`, `ball_scratch_roughness.png`, `pin_wear_roughness.png` (프로젝트 생성)
 - 상세: 루트 `THIRD_PARTY_NOTICES.md` · `assets/TEXTURE_GUIDE.md`
+
+## v2.0.5 추가 — CC0 칭호 배너 배경 36종 (`assets/titles/*.webp`, 2027-01-02)
+- **"Horror Texture Pack" (512×512)** · **"Seamless Space Backgrounds" (1024×1024)** by **Screaming Brain Studios** (`screamingbrainstudios`) — https://opengameart.org/content/horror-texture-pack — **CC0**
+  - 36장을 칭호 배너 배경으로 이식(`assets/titles/{id}.webp`, 파일 이름은 내부 식별자로만 사용). 문구·이름·획득 조건은 전부 CUE & LANE 당구·볼링 전용으로 새로 작성.

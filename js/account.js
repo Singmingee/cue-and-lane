@@ -10,9 +10,11 @@
  *
  * All game/coin/shop rules below are pure functions so they run in Node for the unit tests.
  */
-import { FB_BASE } from './net.js?v=2.0';
-import { CUE_SKINS, BALL_SKINS, findSkin, skinList } from './skins.js?v=2.0';
-import { freshProgress, normalizeProgress, mergeProgress, claimDaily as progClaimDaily, recordMatch as progRecordMatch, claimPassLevel as progClaimPass, clearBoss as progClearBoss, equipTitle as progEquipTitle, kstDateKey } from './progression.js?v=2.0';
+import { FB_BASE } from './net.js?v=2.0.5';
+import { CUE_SKINS, BALL_SKINS, findSkin, skinList } from './skins.js?v=2.0.5';
+import { freshProgress, normalizeProgress, mergeProgress, claimDaily as progClaimDaily, recordMatch as progRecordMatch, claimPassLevel as progClaimPass, clearBoss as progClearBoss, equipTitle as progEquipTitle, kstDateKey } from './progression.js?v=2.0.5';
+import { DEFAULT_TITLE_ID, findTitle, isTitleId, sortTitles, computeAutoTitles } from './titles.js?v=2.0.5';
+import { dealPrice, dealFor } from './deals.js?v=2.0.5';
 
 export const USERS_ROOT = '/cue-and-lane/users';
 export const SESSION_KEY = 'cue_lane_session_v1';
@@ -118,6 +120,9 @@ export function freshProfile(nick) {
       spare: { runs: 0, cleared: 0, best: 0 },
     },
     progress: freshProgress(),   // v1.6: daily reward · battle pass · bosses · titles
+    // v2.0.5: 칭호 36종 — 보유 목록과 장착 칭호(없으면 null). 기존 계정에 없어도 안전한 기본값.
+    titles: [DEFAULT_TITLE_ID],
+    equippedTitle: null,
     createdAt: 0,
     updatedAt: 0,
   };
@@ -146,6 +151,15 @@ export function normalizeProfile(raw) {
   p.stats.bowl = { games: num(rb.games), wins: num(rb.wins), losses: num(rb.losses), high: num(rb.high), total: num(rb.total), strikes: num(rb.strikes), spares: num(rb.spares) };
   p.stats.spare = { runs: num(rsp.runs), cleared: num(rsp.cleared), best: num(rsp.best) };
   p.progress = normalizeProgress(raw.progress);
+  // v2.0.5: 칭호 — 최상위 titles / equippedTitle (없던 기존 계정은 progress.titles · progress.title 에서 안전하게 흡수)
+  const rawTitles = [];
+  if (Array.isArray(raw.titles)) rawTitles.push(...raw.titles);
+  if (raw.progress && Array.isArray(raw.progress.titles)) rawTitles.push(...raw.progress.titles);
+  p.titles = sortTitles([DEFAULT_TITLE_ID, ...rawTitles, ...computeAutoTitles(p)]);
+  const legacyEq = raw.equippedTitle !== undefined && raw.equippedTitle !== null
+    ? raw.equippedTitle
+    : (raw.progress && raw.progress.title ? raw.progress.title : null);
+  p.equippedTitle = (legacyEq && isTitleId(legacyEq) && p.titles.includes(legacyEq)) ? legacyEq : null;
   p.createdAt = num(raw.createdAt); p.updatedAt = num(raw.updatedAt);
   return p;
 }
@@ -166,6 +180,8 @@ export function serializeProfile(profile) {
       spare: { ...p.stats.spare },
     },
     progress: normalizeProgress(p.progress),
+    titles: p.titles.slice(),
+    equippedTitle: p.equippedTitle || null,
     createdAt: p.createdAt,
     updatedAt: p.updatedAt,
   };
@@ -265,6 +281,8 @@ export function applyPoolGame(profile, info = {}) {
   }
   const award = awardPool(info);
   p.coins += award.coins;
+  // v2.0.5: stats changed after the clone — refresh stat-achievement titles (영웅 칭호 즉시 획득)
+  p.titles = sortTitles([...(p.titles || []), ...computeAutoTitles(p)]);
   return { ok: true, profile: p, award };
 }
 
@@ -288,6 +306,8 @@ export function applyBowlingGame(profile, info = {}) {
     b.strikes += m.strikes; b.spares += m.spares;
   }
   p.coins += award.coins;
+  // v2.0.5: refresh stat-achievement titles right after the box score changes
+  p.titles = sortTitles([...(p.titles || []), ...computeAutoTitles(p)]);
   return { ok: true, profile: p, award };
 }
 
@@ -297,17 +317,30 @@ export function ownsSkin(profile, kind, id) {
   return !!(profile && profile.owned && Array.isArray(profile.owned[kind]) && profile.owned[kind].includes(id));
 }
 
-/** Buy a skin with coins. Blocks duplicates and insufficient balance. Auto-equips on success. */
-export function buySkin(profile, kind, id) {
+/**
+ * v2.0.5 — today's real price for a shop item: 오늘의 할인(dealPrice) 이 있으면 그 가격, 없으면 원가.
+ * `dateKey` 가 없으면(null/undefined) 정가를 쓴다 — store 는 항상 KST 날짜 키를 넘겨 실제 차감도 같은 할인가를 쓴다.
+ */
+export function priceToday(kind, id, regularPrice, dateKey) {
+  if (!dateKey) return { price: regularPrice, pct: 0 };
+  const d = dealFor(kind, id, dateKey);
+  if (d && d.price < regularPrice) return { price: d.price, pct: d.pct };
+  return { price: regularPrice, pct: 0 };
+}
+
+/** Buy a skin with coins. Blocks duplicates and insufficient balance. Auto-equips on success.
+ *  v2.0.5: a KST dateKey applies today's 오늘의 할인 price (the exact same deterministic deal price shown in the popup). */
+export function buySkin(profile, kind, id, dateKey) {
   const skin = findSkin(kind, id);
   if (!skin) return { ok: false, error: '없는 스킨입니다.', profile };
   const p = cloneProfile(profile);
   if (ownsSkin(p, kind, id)) return { ok: false, error: '이미 보유한 스킨입니다.', profile: p };
-  if (p.coins < skin.price) return { ok: false, error: `코인이 부족합니다. (필요 ${skin.price} · 보유 ${p.coins})`, profile: p };
-  p.coins -= skin.price;
+  const { price, pct } = priceToday(kind, id, skin.price, dateKey);
+  if (p.coins < price) return { ok: false, error: `코인이 부족합니다. (필요 ${price} · 보유 ${p.coins})`, profile: p };
+  p.coins -= price;
   p.owned[kind].push(id);
   p.equipped[kind] = id;
-  return { ok: true, profile: p, skin };
+  return { ok: true, profile: p, skin, price, pct, discounted: pct > 0 };
 }
 
 /** Equip an owned skin. */
@@ -320,6 +353,45 @@ export function equipSkin(profile, kind, id) {
   return { ok: true, profile: p, skin };
 }
 
+/* ------------------------------ v2.0.5 — titles (pure) ------------------------------ */
+
+/** Owned titles of a profile (always includes the default title). */
+export function titleList(profile) { return (profile && Array.isArray(profile.titles)) ? profile.titles.slice() : [DEFAULT_TITLE_ID]; }
+
+/** Grant every auto-earned title (stat achievements + claimed pass rewards). Returns newly added ids. */
+export function grantAutoTitles(profile) {
+  const p = cloneProfile(profile);
+  const before = new Set(profile && Array.isArray(profile.titles) ? profile.titles : []);
+  const added = p.titles.filter((id) => !before.has(id));
+  return { profile: p, added };
+}
+
+/** Buy a coin title (오늘의 할인 price applied when dateKey is given). Auto-equips on success. */
+export function buyTitle(profile, id, dateKey) {
+  const t = findTitle(id);
+  if (!t) return { ok: false, error: '없는 칭호입니다.', profile };
+  const p = cloneProfile(profile);
+  if (p.titles.includes(id)) return { ok: false, error: '이미 보유한 칭호입니다.', profile: p };
+  if (t.unlock !== 'buy' || !(t.price > 0)) return { ok: false, error: '구매할 수 없는 칭호입니다.', profile: p };
+  const { price, pct } = priceToday('title', id, t.price, dateKey);
+  if (p.coins < price) return { ok: false, error: `코인이 부족합니다. (필요 ${price} · 보유 ${p.coins})`, profile: p };
+  p.coins -= price;
+  p.titles = sortTitles([...p.titles, id]);
+  p.equippedTitle = id;
+  return { ok: true, profile: p, title: t, price, pct, discounted: pct > 0 };
+}
+
+/** Equip an owned title (null → equip nothing). */
+export function equipTitleFor(profile, id) {
+  const p = cloneProfile(profile);
+  if (!id) { p.equippedTitle = null; return { ok: true, profile: p, title: null }; }
+  const t = findTitle(id);
+  if (!t) return { ok: false, error: '없는 칭호입니다.', profile: p };
+  if (!p.titles.includes(id)) return { ok: false, error: '아직 보유하지 않은 칭호입니다.', profile: p };
+  p.equippedTitle = id;
+  return { ok: true, profile: p, title: t };
+}
+
 /** Merge a guest local wallet into an account profile (coins + skins); clears the guest wallet. */
 export function mergeGuestProfile(profile, guest) {
   const p = cloneProfile(profile);
@@ -329,7 +401,9 @@ export function mergeGuestProfile(profile, guest) {
   const extraBall = g.owned.ball.filter((id) => !p.owned.ball.includes(id));
   const mergedProg = mergeProgress(p.progress, g.progress);
   const progChanged = JSON.stringify(mergedProg) !== JSON.stringify(normalizeProgress(p.progress));
-  if (!g.coins && !extraCue.length && !extraBall.length && !progChanged) return { profile: p, merged: false };
+  const mergedTitles = sortTitles([...(p.titles || []), ...(g.titles || [])]);
+  const extraTitles = mergedTitles.filter((id) => !(p.titles || []).includes(id));
+  if (!g.coins && !extraCue.length && !extraBall.length && !progChanged && !extraTitles.length) return { profile: p, merged: false };
   p.coins += g.coins;
   p.owned.cue = uniq([...p.owned.cue, ...g.owned.cue]);
   p.owned.ball = uniq([...p.owned.ball, ...g.owned.ball]);
@@ -337,6 +411,8 @@ export function mergeGuestProfile(profile, guest) {
     if (g.equipped[kind] && p.owned[kind].includes(g.equipped[kind])) p.equipped[kind] = g.equipped[kind];
   }
   p.progress = mergedProg;
+  p.titles = mergedTitles;
+  if (g.equippedTitle && mergedTitles.includes(g.equippedTitle)) p.equippedTitle = g.equippedTitle;
   return { profile: normalizeProfile(p), merged: true };
 }
 
@@ -398,6 +474,12 @@ export function createStore({ storage, api, now = () => Date.now() } = {}) {
   const listeners = new Set();
   const state = { signedIn: false, id: null, profile: null, guest: true, syncing: false, lastError: '' };
   let pushTimer = 0;
+  const titleNotices = [];   // v2.0.5: newly unlocked achievement titles waiting to be announced by the UI
+  function noteNewTitles(before, after) {
+    const old = new Set((before && Array.isArray(before.titles)) ? before.titles : []);
+    const nowList = (after && Array.isArray(after.titles)) ? after.titles : [];
+    for (const id of nowList) if (!old.has(id)) titleNotices.push(id);
+  }
 
   const readJSON = (k) => { try { const s = st.getItem(k); return s ? JSON.parse(s) : null; } catch (_) { return null; } };
   const writeJSON = (k, v) => { try { st.setItem(k, JSON.stringify(v)); } catch (_) {} };
@@ -572,8 +654,15 @@ export function createStore({ storage, api, now = () => Date.now() } = {}) {
       return { ok: true, profile: p };
     },
 
+    /** v2.0.5 — 오늘의 할인(KST 날짜 시드) 가격으로 실제 코인을 차감한다. */
     buy(kind, skinId) {
-      const r = buySkin(state.profile, kind, skinId);
+      const r = buySkin(state.profile, kind, skinId, kstDateKey(now()));
+      if (r.ok) { state.profile = r.profile; persist(); emit(); }
+      return r;
+    },
+
+    buyTitle(id) {
+      const r = buyTitle(state.profile, id, kstDateKey(now()));
       if (r.ok) { state.profile = r.profile; persist(); emit(); }
       return r;
     },
@@ -585,14 +674,16 @@ export function createStore({ storage, api, now = () => Date.now() } = {}) {
     },
 
     recordPool(info) {
-      const r = applyPoolGame(state.profile, info);
-      state.profile = r.profile; persist(); emit();
+      const before = state.profile;
+      const r = applyPoolGame(before, info);
+      state.profile = r.profile; noteNewTitles(before, r.profile); persist(); emit();
       return r.award;
     },
 
     recordBowling(info) {
-      const r = applyBowlingGame(state.profile, info);
-      state.profile = r.profile; persist(); emit();
+      const before = state.profile;
+      const r = applyBowlingGame(before, info);
+      state.profile = r.profile; noteNewTitles(before, r.profile); persist(); emit();
       return r.award;
     },
 
@@ -613,29 +704,44 @@ export function createStore({ storage, api, now = () => Date.now() } = {}) {
       return r;
     },
     claimPassLevel(level) {
-      const r = progClaimPass(state.profile.progress, level);
+      const before = state.profile;
+      const r = progClaimPass(before.progress, level);
       if (!r.ok) return r;
-      const p = cloneProfile(state.profile);
+      const p = cloneProfile(before);
       p.progress = r.progress; p.coins = Math.max(0, p.coins + (r.reward.coins || 0));
-      state.profile = p; persist(); emit();
+      // v2.0.5: pass reward title lands in profile.titles (auto-earned from the claimed level) and auto-equips
+      p.titles = sortTitles([...p.titles, ...computeAutoTitles(p)]);
+      if (r.reward.title && p.titles.includes(r.reward.title)) p.equippedTitle = r.reward.title;
+      state.profile = p; noteNewTitles(before, p); persist(); emit();
       return { ...r, coins: p.coins };
     },
     clearBoss(sport, stage) {
-      const r = progClearBoss(state.profile.progress, sport, stage);
+      const before = state.profile;
+      const r = progClearBoss(before.progress, sport, stage);
       if (!r.ok) return r;
-      const p = cloneProfile(state.profile);
+      const p = cloneProfile(before);
       p.progress = r.progress; p.coins = Math.max(0, p.coins + (r.reward || 0));
-      state.profile = p; persist(); emit();
+      state.profile = p; noteNewTitles(before, p); persist(); emit();
       return { ...r, coins: p.coins };
     },
+    /** v2.0.5 — 칭호 장착/해제 (null 이면 해제). 보유하지 않은 칭호는 거절. */
     equipTitle(id) {
-      const r = progEquipTitle(state.profile.progress, id);
+      const r = equipTitleFor(state.profile, id);
       if (!r.ok) return r;
-      const p = cloneProfile(state.profile);
-      p.progress = r.progress;
-      state.profile = p; persist(); emit();
+      state.profile = r.profile; persist(); emit();
       return r;
     },
+    /** v2.0.5 — 전적·패스 달성 칭호를 즉시 재계산해 반영. Returns newly unlocked ids. */
+    syncTitles() {
+      const before = state.profile;
+      const p = cloneProfile(before);
+      const old = new Set((before && before.titles) || []);
+      const added = p.titles.filter((id) => !old.has(id));
+      if (added.length) { state.profile = p; noteNewTitles(before, p); persist(); emit(); }
+      return added;
+    },
+    /** v2.0.5 — 아직 알리지 않은 새 칭호 획득 알림을 꺼내 간다 (UI 토스트용). */
+    takeTitleNotices() { return titleNotices.splice(0, titleNotices.length); },
 
     /** v1.5: grant / deduct coins (mail rewards, redeem codes, admin adjustments). Returns the new balance. */
     addCoins(delta) {
