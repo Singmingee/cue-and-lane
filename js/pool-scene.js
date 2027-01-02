@@ -2315,6 +2315,8 @@ export class PoolGame {
     let pull = 0.02 + (this.power - 0.5) * 0.07;
     if (this.cueAnim) pull = this.cueAnim.pull ?? 0;
     else if (this.powerHeld) pull = (this.power - 0.5) * 0.09 + 0.03;
+    // v2.0.5: full-power pull → the cue draws back further and trembles slightly (tension emphasis)
+    else if (this._pullFull) pull += 0.03 + 0.006 * Math.sin(performance.now() * 0.045);
     // tip is at local z≈0; the shaft/butt extend toward local -z.
     // v1.1 FIX: rotation.y = atan2(dx, dz) maps local +z onto the aim direction, so the butt sits
     // behind the cue ball (-aimDir) and the blue tip faces the back of the cue ball (+aimDir).
