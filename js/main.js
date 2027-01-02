@@ -4,19 +4,19 @@
  */
 import * as THREE from 'three';
 import { HDRLoader } from '../vendor/jsm/loaders/HDRLoader.js';
-import { AudioManager, JINGLE_VOL, setHapticsEnabled, HAPTIC_KEY } from './audio.js?v=1.9.5';
-import { CRT } from './crt.js?v=1.9.5';
-import { PoolGame } from './pool-scene.js?v=1.9.5';
-import { BowlingGame } from './bowling-scene.js?v=1.9.5';
-import { HubStage } from './hub.js?v=1.9.5';
-import { POOL_MODES } from './pool-rules.js?v=1.9.5';
-import * as Net from './net.js?v=1.9.5';
-import { store as accountStore } from './account.js?v=1.9.5';
-import { initAccountUI, refreshAccountUI } from './account-ui.js?v=1.9.5';
-import { initAdmin } from './admin.js?v=1.9.5';
-import { initProgressionUI, refreshProgressUI, maybeShowWhatsNew } from './progression-ui.js?v=1.9.5';
-import { Presence } from './presence.js?v=1.9.5';
-import { countBowlingMarks } from './account.js?v=1.9.5';
+import { AudioManager, JINGLE_VOL, setHapticsEnabled, HAPTIC_KEY } from './audio.js?v=1.9.6';
+import { CRT } from './crt.js?v=1.9.6';
+import { PoolGame } from './pool-scene.js?v=1.9.6';
+import { BowlingGame } from './bowling-scene.js?v=1.9.6';
+import { HubStage } from './hub.js?v=1.9.6';
+import { POOL_MODES } from './pool-rules.js?v=1.9.6';
+import * as Net from './net.js?v=1.9.6';
+import { store as accountStore } from './account.js?v=1.9.6';
+import { initAccountUI, refreshAccountUI } from './account-ui.js?v=1.9.6';
+import { initAdmin } from './admin.js?v=1.9.6';
+import { initProgressionUI, refreshProgressUI, maybeShowWhatsNew } from './progression-ui.js?v=1.9.6';
+import { Presence } from './presence.js?v=1.9.6';
+import { countBowlingMarks } from './account.js?v=1.9.6';
 
 const $ = (id) => document.getElementById(id);
 const show = (el) => el && el.classList.remove('hidden');

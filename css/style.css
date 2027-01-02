@@ -1415,9 +1415,23 @@ textarea.adm-in.adm-ta { width: 100%; height: auto; padding: 8px 10px; resize: v
   .tray-mb { width: 18px; height: 18px; }
 }
 
-/* --- bowling: fade HUD while the monitor zoom shows the result clip --- */
-#screen-bowling.mon-zoom .b14-top, #screen-bowling.mon-zoom .b14-sheet-wrap, #screen-bowling.mon-zoom .bowl-dock { opacity: 0.12; transition: opacity 0.25s ease; }
-#screen-bowling .b14-top, #screen-bowling .b14-sheet-wrap, #screen-bowling .bowl-dock { transition: opacity 0.3s ease; }
+/* --- bowling: v1.9.6 — the monitor shot (retro clip · score board zoom) owns the whole screen:
+       every HUD rail (top bar · mini score strip · sheet · dock · hint · message · turn banner · fx pops)
+       fades fully out so nothing ever sits on the animation's title art / characters --- */
+#screen-bowling.mon-zoom .b14-top,
+#screen-bowling.mon-zoom .b14-mini,
+#screen-bowling.mon-zoom .b14-sheet-wrap,
+#screen-bowling.mon-zoom .bowl-dock,
+#screen-bowling.mon-zoom .flick-hint,
+#screen-bowling.mon-zoom #bowl-msg,
+#screen-bowling.mon-zoom #bowl-turn-banner,
+#screen-bowling.mon-zoom #bowl-fx { opacity: 0 !important; pointer-events: none !important; }
+#screen-bowling.mon-zoom .b14-top,
+#screen-bowling.mon-zoom .b14-mini,
+#screen-bowling.mon-zoom .b14-sheet-wrap,
+#screen-bowling.mon-zoom .bowl-dock,
+#screen-bowling.mon-zoom #bowl-fx { transition: opacity 0.18s ease; }
+#screen-bowling .b14-top, #screen-bowling .b14-mini, #screen-bowling .b14-sheet-wrap, #screen-bowling .bowl-dock, #screen-bowling #bowl-fx { transition: opacity 0.3s ease; }
 
 /* --- responsive lobbies --- */
 @media (max-width: 980px) {

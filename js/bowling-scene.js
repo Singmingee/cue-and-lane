@@ -10,21 +10,21 @@
  *    same canvas (OpenGameArt M_*.png logos — no AI art). setShowMedia(kind, url) swaps in a downloaded
  *    GIF / image / video for any kind.
  *  - Camera v1.2: approach (FOV 30/34) → tracking dolly zoom (FOV 24) → impact crossfade (0.30 s, FOV 30→26)
- *    → 0.30× slow-mo (0.55 s + 0.15 s ramp) → 3D monitor zoom (0.70 s in / 0.65 s out).
+ *    → 0.30× slow-mo (0.55 s + 0.15 s ramp) → 3D monitor zoom (v1.9.6: 0.52 s in / 0.55 s out).
  */
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
-import { BowlingPhysics, LANE, BALL_R, pinLatheProfile, pinSpots, ballSpeed, BOWL_SPEED, OIL_PATTERNS, oilLane, hookArcX } from './bowling-physics.js?v=1.9.5';
-import { BowlingRules, SPARE_STAGES, pinX } from './bowling-rules.js?v=1.9.5';
-import { CRT_SOUNDS, JINGLE_VOL, panFromX, hapticPatternFor } from './audio.js?v=1.9.5';
-import { BALL_SKINS, findSkin } from './skins.js?v=1.9.5';
-import { RETRO_POOLS, pickRetroClip, FunnyPicker, RETRO_FADE_SEC } from './funny-anims.js?v=1.9.5';
-import { bowlingAIShot } from './bowling-ai.js?v=1.9.5';
+import { BowlingPhysics, LANE, BALL_R, pinLatheProfile, pinSpots, ballSpeed, BOWL_SPEED, OIL_PATTERNS, oilLane, hookArcX } from './bowling-physics.js?v=1.9.6';
+import { BowlingRules, SPARE_STAGES, pinX } from './bowling-rules.js?v=1.9.6';
+import { CRT_SOUNDS, JINGLE_VOL, panFromX, hapticPatternFor } from './audio.js?v=1.9.6';
+import { BALL_SKINS, findSkin } from './skins.js?v=1.9.6';
+import { RETRO_POOLS, pickRetroClip, FunnyPicker, RETRO_FADE_SEC } from './funny-anims.js?v=1.9.6';
+import { bowlingAIShot } from './bowling-ai.js?v=1.9.6';
 import { EffectComposer } from '../vendor/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from '../vendor/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from '../vendor/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from '../vendor/jsm/postprocessing/OutputPass.js';
-import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=1.9.5';
+import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=1.9.6';
 
 /* ---------------- Bowling Club model layout (assets/models/bowling_club_layout.json) ---------------- */
 const CLUB = {
@@ -62,8 +62,8 @@ const SHOW_DEF = {
 // v1.9 — every outcome plays ONE one-shot retro clip from the exact pool that matches it (js/funny-anims.js ·
 // 34 Brunswick Frameworx MP4s in assets/crt/retro/). loop = false → the clip ends on its held last frame and
 // the monitor fades to black (0.45 s) then back to the score board. setShowMedia(kind, url) still overrides.
-const FUNNY_VER = '?v=1.9.5';
-const RETRO_ZOOM_MAX = 6.2;   // monitor zoom hold cap (s) — the clip itself may run a bit longer; tap skips
+const FUNNY_VER = '?v=1.9.6';
+const RETRO_ZOOM_MAX = 8.7;   // v1.9.6: monitor zoom hold cap (s) — covers the longest 8.17 s clip + 0.45 s fade; tap skips
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -165,6 +165,7 @@ export class BowlingGame {
     this.multi = null;
     this.pendingResult = null;
     this._pendingGameOver = false; this._gameOverInfo = null; this._lastRollCtx = null;
+    this._pendingBowlFx = null; this._shotOcclusion = false;   // v1.9.6
     this.shotSeq = 0;
     this.onShot = null;
     this.onShotEnd = null;
@@ -364,6 +365,20 @@ export class BowlingGame {
     for (let i = 0; i < 4; i++) {
       const mesh = this.clubRoot.getObjectByName('MonitorScreen_L' + (i + 1));
       if (!mesh) { this.laneMats.push(null); continue; }
+      if (i === CLUB.playLane) {
+        // v1.9.6 — play-lane screen = UNLIT display: MeshBasicMaterial + toneMapped:false, colour 1:1.
+        // (The old emissive MeshPhysicalMaterial multiplied the clip by 1.75→1.45 and the EffectComposer's
+        //  OutputPass then ran ACES over the whole frame — that bleached the retro clips to pale beige.)
+        const basic = new THREE.MeshBasicMaterial({ map: this.monTex, toneMapped: false, side: THREE.FrontSide });
+        basic.color.setRGB(1, 1, 1);
+        mesh.material = basic;
+        this.laneMats.push(basic);
+        this.playMonMesh = mesh; this.playMonMat = basic;
+        this.monBox = new THREE.Box3().setFromObject(mesh);
+        const c = this.monBox.getCenter(new THREE.Vector3()), s = this.monBox.getSize(new THREE.Vector3());
+        this.monRect = { x: c.x, y: c.y, z: c.z, w: s.x, h: s.y };
+        continue;
+      }
       const mat = mesh.material.clone();
       // display-style: almost all brightness comes from the emissive map so the screen stays crisp
       mat.color.set(0x0a0a0a); mat.roughness = 0.42; mat.metalness = 0.0;
@@ -371,16 +386,8 @@ export class BowlingGame {
       mat.toneMapped = false; mat.side = THREE.FrontSide;
       mesh.material = mat;
       this.laneMats.push(mat);
-      if (i === CLUB.playLane) {
-        this.playMonMesh = mesh; this.playMonMat = mat;
-        mat.map = this.monTex; mat.emissiveMap = this.monTex; mat.needsUpdate = true;
-        this.monBox = new THREE.Box3().setFromObject(mesh);
-        const c = this.monBox.getCenter(new THREE.Vector3()), s = this.monBox.getSize(new THREE.Vector3());
-        this.monRect = { x: c.x, y: c.y, z: c.z, w: s.x, h: s.y };
-      } else {
-        const tex = this._idleMonitorTex(i);
-        mat.map = tex; mat.emissiveMap = tex; mat.needsUpdate = true;
-      }
+      const tex = this._idleMonitorTex(i);
+      mat.map = tex; mat.emissiveMap = tex; mat.needsUpdate = true;
       // black sign box above each monitor — clean "LANE 0X" plate
       if (!this.laneMats[i].userData) { /* noop */ }
     }
@@ -409,12 +416,10 @@ export class BowlingGame {
     this.scene.add(this.bannerPlane);
   }
 
-  /** Swap the texture shown on the play-lane monitor glass. */
+  /** Swap the texture shown on the play-lane monitor glass (v1.9.6: unlit 1:1 display material). */
   _swapMonTex(tex) {
     if (!this.playMonMat) return;
-    if (this.playMonMat.map !== tex) { this.playMonMat.map = tex; this.playMonMat.emissiveMap = tex; this.playMonMat.needsUpdate = true; }
-    // v1.6: punch up the glass while a result clip / scoreboard is on it
-    this.playMonMat.emissiveIntensity = tex === this.monTex ? 1.45 : 1.75;
+    if (this.playMonMat.map !== tex) { this.playMonMat.map = tex; this.playMonMat.needsUpdate = true; }
   }
 
   _signTex(i) {
@@ -1001,6 +1006,7 @@ export class BowlingGame {
     const dur = Math.max(1.0, clip.dur || def.dur);
     const t0 = performance.now();
     this.show = { kind, clipId: clip.id, clip, def, t0, t: 0, dur, usingVideo: false, phase: 'play', fadeT: 0, fadeDur: RETRO_FADE_SEC, inT: 0 };
+    if (this.bannerPlane) this.bannerPlane.visible = false;   // v1.9.6: no Korean chip over the clip art
     this._drawShowFrame(kind, 0);
     this._buildFunnyVideo();
     const v = this.funnyVideo, tex = this.funnyTex;
@@ -1029,8 +1035,9 @@ export class BowlingGame {
       else if (va > na) { const r = na / va; tex.repeat.set(r, 1); tex.offset.set((1 - r) / 2, 0); }
       else { tex.repeat.set(1, 1); tex.offset.set(0, 0); }
       this._swapMonTex(tex);
-      this.bannerPlane.visible = true;
-      this._drawBanner(kind, 0, def);
+      // v1.9.6 — the 34 retro clips carry their own title art; the floating Korean chip used to sit on the
+      // video's top-left corner. Keep the glass 100% clip while the video plays (result pop returns after).
+      if (this.bannerPlane) this.bannerPlane.visible = false;
     };
     v.onended = () => {
       const st = this.show;
@@ -1078,8 +1085,7 @@ export class BowlingGame {
       usingVideo = true;
       dur = Math.min(2.4, Math.max(1.8, (isFinite(v.duration) && v.duration > 0 ? v.duration : 2.2)));
       this._swapMonTex(e.tex);
-      this.bannerPlane.visible = true;
-      this._drawBanner(kind, 0);
+      if (this.bannerPlane) this.bannerPlane.visible = false;   // v1.9.6: never draw over a playing video
     }
     this.show = { kind, t0: performance.now(), t: 0, dur, usingVideo };
     if (!usingVideo) this._drawShowFrame(kind, 0);
@@ -1224,6 +1230,7 @@ export class BowlingGame {
   /** v1.2 home: the whole 4-lane club, racked pins, ball on the approach, breathing camera. */
   enterHome() {
     this.multi = null; this.pendingResult = null; this._pendingGameOver = false; this._gameOverInfo = null;
+    this._pendingBowlFx = null;
     this.rules = null; this.state = 'home'; this.homeT = 0;
     this.aiAim = null; this.aimSmoothX = 0;
     this.pinsetter = null; this.ballReturn = null;
@@ -1276,6 +1283,7 @@ export class BowlingGame {
     this.rules = new BowlingRules(mode, opts);
     this.multi = opts.multi ? { slot: opts.slot | 0, names: (opts.names || []).slice() } : null;
     this.pendingResult = null; this._pendingGameOver = false; this._gameOverInfo = null; this._lastRollCtx = null;
+    this._pendingBowlFx = null; this._shotOcclusion = false;
     this._shotSpeeds = [];
     this.shotSeq = 0;
     // v1.8: reset damped aim / AI aim adjustment
@@ -1315,6 +1323,7 @@ export class BowlingGame {
     this.aiAim = null;
     if (this.physics) this.physics.clearBall();
     this._stopShow();
+    this._pendingBowlFx = null;
     this.state = 'idle';
     this.zoom = null;
   }
@@ -1518,6 +1527,11 @@ export class BowlingGame {
       try { if (this.funnyVideo) { this.funnyVideo.onended = null; this.funnyVideo.onplaying = null; this.funnyVideo.pause(); } } catch (_) {}
       this._swapMonTex(this.monTex);
       if (this.bannerPlane) this.bannerPlane.visible = false;
+      // v1.9.6 — skipped clip: don't keep the camera parked on the score board for the full clip length
+      if (this.zoom) {
+        if (this.zoom.phase === 'in') this.zoom.hold = Math.min(this.zoom.hold, 0.95);
+        else if (this.zoom.phase === 'hold') this.zoom.hold = Math.min(this.zoom.hold, this.zoom.t + 0.95);
+      }
     } else { this._stopShow(); this._paintMonitor(); this._firePendingGameOver(); }
     return true;
   }
@@ -1537,6 +1551,7 @@ export class BowlingGame {
     this.rollShot = shot;
     // foul-line check: releasing on / past the foul line (z <= 0) is a foul delivery (USBC)
     this._foulThisRoll = (shot.z !== undefined ? shot.z : 0.06) <= 0;
+    if (this.zoom) this._firePendingBowlFx();
     this.zoom = null; this.impactBlend = null; this.impactT = 0; this.shake = 0;
     if (this.guideGroup) this.guideGroup.visible = false;
     this.app.audio.play('pool_cue', { volume: 0.30, rate: 1.15 });
@@ -2050,14 +2065,16 @@ export class BowlingGame {
     this.hudMessage = out.message || '';
     this._drawMonitor();
     let showDur = 0;
-    // v1.4: pin-deck gold light flash + coin floating badge on strike / spare
-    if (kind === 'strike' || kind === 'double' || kind === 'turkey' || kind === 'spare' || kind === 'clean' || kind === 'beer') {
+    // v1.9.6 — DOM result pop + coin badge are DEFERRED until the monitor shot ends (they used to fire in the
+    // screen centre right on top of the retro clip title art / characters).
+    const fxKind = (kind === 'strike' || kind === 'double' || kind === 'turkey' || kind === 'spare' || kind === 'clean' || kind === 'beer') ? kind : null;
+    // v1.4: pin-deck gold light flash on strike / spare
+    if (fxKind) {
       this.deckFlashArmed = true;
       this.triggerDeckFlash(kind === 'spare' ? 0.8 : 1.25);
       // v1.7: gentle one-shot environment light pulse (ceiling pools · key · deck spot) + warm sparks
       this._pulseEnv(kind === 'spare' ? 0.18 : 0.28);
       this._spawnStrikeSparks(kind);
-      this.app.onBowlFx && this.app.onBowlFx(kind);
     }
     if (kind) {
       // v1.9: exact retro clip for this roll — streak count, remaining pins (7-10 split → ACES), or special event
@@ -2114,7 +2131,22 @@ export class BowlingGame {
     // camera flies to the 3D monitor for the score + CGI show, then eases back
     // v1.9: hold the monitor shot for the clip's real length (capped) so the whole one-shot clip plays on the glass
     this._startMonitorZoom(kind ? Math.min(RETRO_ZOOM_MAX, Math.max(1.55, showDur + RETRO_FADE_SEC + 0.3)) : 1.20);
+    // v1.9.6: queue the DOM pop → shown the moment the camera glides back from the monitor
+    if (fxKind) {
+      if (this.show || this.zoom) this._pendingBowlFx = fxKind;
+      else this._fireBowlFx(fxKind);
+    }
     this._updateHud();
+  }
+
+  /** v1.9.6 — DOM strike pop / coin badge (main.js onBowlFx), fired once the retro clip + zoom are done. */
+  _fireBowlFx(kind) {
+    if (!kind) return;
+    try { this.app.onBowlFx && this.app.onBowlFx(kind); } catch (_) {}
+  }
+  _firePendingBowlFx() {
+    const k = this._pendingBowlFx; this._pendingBowlFx = null;
+    if (k) this._fireBowlFx(k);
   }
 
   _startMonitorZoom(hold) {
@@ -2360,16 +2392,17 @@ export class BowlingGame {
       pos.copy(b.fromPos).lerp(this.camView.pos, e); tgt.copy(b.fromTgt).lerp(this.camView.tgt, e); fov = lerp(b.fromFov, fov, e);
       if (b.t >= b.dur) this.impactBlend = null;
     }
-    // ---- 3D monitor zoom: 0.70 s in (easeInOutCubic) → hold → 0.65 s out (easeOutCubic) ----
+    // ---- 3D monitor zoom: 0.52 s in (easeInOutCubic) → hold → 0.55 s out (easeOutCubic) (v1.9.6) ----
     const z = this.zoom;
     // v1.6: fade the HUD rails while the monitor zoom is on screen so nothing covers the result clip
+    // v1.9.6: keep them hidden through the zoom-out too, and re-show only once the camera is back
     try {
       const scr = typeof document !== 'undefined' && document.getElementById && document.getElementById('screen-bowling');
-      if (scr) scr.classList.toggle('mon-zoom', !!z && (z.phase === 'hold' || (z.phase === 'in' && z.t > 0.45)));
+      if (scr) scr.classList.toggle('mon-zoom', !!z && (z.phase === 'hold' || z.phase === 'out' || (z.phase === 'in' && z.t > 0.08)));
     } catch (_) {}
     if (z) {
       z.t += dt;
-      const inDur = 0.70, outDur = 0.65;
+      const inDur = 0.52, outDur = 0.55;   // v1.9.6: snappier arrival so the clip is big & clear ~0.5 s in
       const m = this._monitorCamPose();
       if (z.phase === 'in') {
         const e = easeInOutCubic(clamp(z.t / inDur, 0, 1));
@@ -2381,7 +2414,7 @@ export class BowlingGame {
       } else {
         const e = easeOutCubic(clamp(z.t / outDur, 0, 1));
         pos.copy(m.pos).lerp(this.camView.pos, e); tgt.copy(m.tgt).lerp(this.camView.tgt, e); fov = lerp(m.fov, this.camFov, e);
-        if (z.t >= outDur) this.zoom = null;
+        if (z.t >= outDur) { this.zoom = null; this._firePendingBowlFx(); }
       }
     }
     // impact camera shake (v1.7: impact-speed proportional · quick decay · strictly zero while aiming)
@@ -2738,11 +2771,16 @@ export class BowlingGame {
     }
   }
 
-  /** Render the bowling stage through the bloom + cinematic composer (falls back to a plain render on any error). */
+  /** v1.9.6 — render the bowling stage.
+   *  · Normal play: bloom + cinematic composer (v1.5 '그래픽 낮음' turns it off).
+   *  · Monitor shot (zoom in/hold/out · retro clip · typography show): the composer is BYPASSED. EffectComposer's
+   *    OutputPass runs ACES tone mapping over the final frame no matter what a material's toneMapped flag says,
+   *    which bleached the saturated 512×320 retro clips into pale beige. A plain render honours the screen's
+   *    toneMapped:false → the clip's own sRGB colours land on the glass 1:1, punchy and sharp. */
   render(renderer) {
-    // v1.5: '그래픽 낮음' turns the bloom + cinematic passes OFF instantly — the plain renderer keeps ACESFilmic tone
-    // mapping and the same exposure / colour balance, so only the glow / vignette / grain are dropped (no colour shift).
-    if (this.composer && this.gfxHigh !== false && !this.bloomBroken) {
+    const shot = !!(this.zoom || this.show);
+    this._setShotOcclusion(shot);
+    if (!shot && this.composer && this.gfxHigh !== false && !this.bloomBroken) {
       try {
         if (this.cinemaPass) this.cinemaPass.uniforms.uTime.value = (typeof performance !== 'undefined' ? performance.now() : 0) * 0.001;
         this.composer.render(); return;
@@ -2750,6 +2788,15 @@ export class BowlingGame {
       catch (e) { console.warn('[bowling] composer render failed — fallback', e); this.bloomBroken = true; }
     }
     renderer.render(this.scene, this.camera);
+  }
+
+  /** v1.9.6 — hide the volumetric light shaft + drifting dust motes while the monitor shot is on screen
+   *  (they float between the zoomed camera and the glass and veiled the clip with a pale haze). */
+  _setShotOcclusion(on) {
+    this._shotOcclusion = on;
+    const hi = this.gfxHigh !== false;
+    try { for (const c of this.lightCones || []) c.visible = hi && !on; } catch (_) {}
+    try { if (this.dustMotes) this.dustMotes.setEnabled(hi && !on); } catch (_) {}
   }
 
   /* =====================================================================================

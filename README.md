@@ -1,3 +1,24 @@
+## v1.9.6 — 무엇이 바뀌었나 (볼링 레트로 전광판 애니메이션 시인성 대폭 강화)
+
+### 1. 왜 안 보였나 — 루트 원인
+- **ACES 톤매핑이 영상까지 씻어냄**: 볼링장은 `EffectComposer(RenderPass → UnrealBloomPass → OutputPass → 시네마틱 패스)`로 그리는데, `OutputPass`는 머티리얼의 `toneMapped:false`와 무관하게 최종 프레임 전체에 ACES를 적용합니다. 여기에 모니터 재질이 `emissiveIntensity 1.75`로 영상을 1.75배 증폭 → 채도 높은 원본(파란 배경·빨간 핀)이 창백한 베이지·회보라로 날아갔습니다.
+- **쌓인 오버레이**: 재생 중에도 3D 모니터 앞에 한글 결과 칩(`bannerPlane`)이 떠 있었고, 화면 중앙에 DOM `fx-pop`(‘스트라이크!’)과 `fx-coin`(‘+5 코인’)이 뜨고, 상단 미니 점수 스트립은 그대로(100%), 상단 바·도크는 12%로 남아 영상을 가렸습니다.
+- **빛기둥·더스트 안개**: 카메라가 모니터 앞으로 줌인하면 체적 조명 원뿔(`lightCones`)과 더스트 모트 사이에 카메라가 들어가, 모니터 상단에 흰 안개가 덮였습니다.
+- **짧은 홀드·느린 도착**: 줌 홀드 캡 `6.2 s`가 8.17 s짜리 클립을 중간에 끊었고, 줌인 0.70 s로 영상이 화면에 크게 오기까지 늦었습니다. 세로 390×844에서는 모니터가 폭에만 맞아 222px 높이로 작게 보였습니다.
+
+### 2. 수정 (`js/bowling-scene.js`)
+- **플레이 레인 모니터 = 무광 자체 발광 디스플레이**: `MeshBasicMaterial({ map, toneMapped:false })`, 색 1:1(기존 `MeshPhysicalMaterial + emissiveIntensity 1.45/1.75` 제거). `_swapMonTex()`는 맵만 교체합니다.
+- **모니터 샷에서 컴포저 우회**: `render()`가 `zoom || show` 동안 `composer.render()` 대신 `renderer.render()` 플레인 렌더 → `toneMapped:false`가 실제로 동작해 **영상 원본 sRGB 색이 1:1**로 유리에 맺힙니다(블룸·비네팅·그레인도 모니터를 덮지 않음).
+- **줌 중 안개 제거**: `_setShotOcclusion(true)`가 `lightCones`와 `dustMotes`를 숨깁니다.
+- **영상 위 한글 칩 제거**: `_startFunnyClip()`·`_startOverrideShow()`에서 `bannerPlane`을 표시하지 않습니다(클립 자체 타이틀 아트 보존).
+- **결과 팝·코인 배지 지연**: `_pendingBowlFx`에 담아 두고 줌아웃이 끝나는 순간 `_firePendingBowlFx()`로 표시 → 영상 위를 절대 덮지 않습니다.
+- **타이밍**: 줌인 `0.70 s → 0.52 s`, 줌아웃 `0.65 s → 0.55 s`, 홀드 캡 `6.2 s → 8.7 s`(최장 8.17 s 클립 끝까지). 클립은 시작 즉시 밝은 첫 프레임으로 표시되고, 끝나면 마지막 프레임 정지(0.45 s) → 검정 페이드(0.45 s) → 점수판 페이드인(0.24 s) → 줌아웃. 탭 스킵은 그대로이며, 스킵 시 홀드를 0.95 s로 줄여 즉시 점수판으로 돌아옵니다.
+- **HUD 수납 (`css/style.css`)**: `#screen-bowling.mon-zoom` 동안 `.b14-top` · `.b14-mini` · `.b14-sheet-wrap` · `.bowl-dock` · `.flick-hint` · `#bowl-msg` · `#bowl-turn-banner` · `#bowl-fx`를 `opacity:0 !important; pointer-events:none`로 완전히 숨기고, 줌아웃이 끝나면 함께 복귀합니다.
+
+### 3. 버전
+- `What's New v1.9.6`(공개 항목 5개 · 관리자 언급 0), `APP_VERSION = '1.9.6'`, 모든 모듈 `?v=1.9.6` 캐시버스트.
+- 단위 테스트 11종 PASS(합계 863), Playwright QA(`1024×768`·`390×844`) STRIKE·SPARE·GUTTER·TURKEY 실제 재생 전/후 비교 캡처: `/workspace/cue-and-lane-v196-qa/`.
+
 ## v1.9.5 — 무엇이 바뀌었나 (1단계: 택타일 황동 명판 · 슬림 티켓 로비 UI 대공사 + IMG_1207 6대 결함 수정)
 
 ### 1. 광택 그라데이션 버튼 전면 제거 → 숙성 브러시드 황동 명판

@@ -12,7 +12,7 @@
  *   hard       175–215   (strong, but not always a strike)
  *   master / grandmaster — boss-only stages (climbing toward perfect)
  */
-import { pinX } from './bowling-rules.js?v=1.9.5';
+import { pinX } from './bowling-rules.js?v=1.9.6';
 
 /** Box–Muller normal noise (mean 0, sd 1), injectable rng for deterministic tests. */
 export function gauss(rng = Math.random) {
