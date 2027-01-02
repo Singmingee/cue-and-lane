@@ -4,16 +4,16 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
-import { PoolPhysics, makePocketTable, makeCaromTable, powerToSpeed, speedToPower } from './pool-physics.js?v=2.0.5';
-import { PoolRules, chooseAIShot, POOL_MODES, POCKET_LABELS as POCKET_NAMES, isSolid, isStripe } from './pool-rules.js?v=2.0.5';
-import { CUE_SKINS, findSkin } from './skins.js?v=2.0.5';
+import { PoolPhysics, makePocketTable, makeCaromTable, powerToSpeed, speedToPower } from './pool-physics.js?v=2.1.0';
+import { PoolRules, chooseAIShot, POOL_MODES, POCKET_LABELS as POCKET_NAMES, isSolid, isStripe } from './pool-rules.js?v=2.1.0';
+import { CUE_SKINS, findSkin } from './skins.js?v=2.1.0';
 import { EffectComposer } from '../vendor/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from '../vendor/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from '../vendor/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from '../vendor/jsm/postprocessing/OutputPass.js';
-import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=2.0.5';
-import { tiled } from './pbr-env.js?v=2.0.5';
-import { spatialFromCamera, hapticPatternFor } from './audio.js?v=2.0.5';
+import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=2.1.0';
+import { tiled } from './pbr-env.js?v=2.1.0';
+import { spatialFromCamera, hapticPatternFor } from './audio.js?v=2.1.0';
 
 export const FELT_Y = 0.7614; // measured felt surface height of pool_table.glb (metres)
 // v1.2 cue power curve lives in pool-physics.js (powerToSpeed / speedToPower) so Node tests can import it
@@ -236,6 +236,11 @@ export class PoolGame {
     this.lampBaseScale = this.lamp.scale.clone();
     this.lamp.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = false; } });
     this.scene.add(this.lamp);
+    // v2.1 (#49900): lowest point of the pendant light fixture (bulb/diffuser ring). Any camera at or above
+    // lampBottomY - 0.15 (top view, or an orbit lifted over the table) hides the fixture + glowing bulbs
+    // so they can never block the table — the actual SpotLights stay untouched.
+    this._lampBottomY = FELT_Y + 1.02;
+    this._lampHideY = this._lampBottomY - 0.15;
     // ---- lights (v1.4 UE5: warm hero spots over the table + cool back rim for contrast)
     const warm = 0xffe2b4;
     this.spotLights = [];
@@ -1577,12 +1582,20 @@ export class PoolGame {
   setSpin(side, vert) { if (this.multi && !this.myTurn()) return; this.spin.side = clamp(side, -0.5, 0.5); this.spin.vert = clamp(vert, -0.5, 0.5); this.aimDirty = true; this._syncHud(); }
   toggleCamera() { this.cameraMode = this.cameraMode === 'low' ? 'high' : this.cameraMode === 'high' ? 'top' : 'low'; this.aimDirty = true; this._updateLampVisibility(); this._syncHud(); }
   _updateLampVisibility() {
-    if (this.lamp) this.lamp.visible = this.kind === 'pocket' && this.cameraMode !== 'top' && !this.shotCam;
+    // v2.1 (#49900): hide the pendant fixture AND its emissive bulbs (v2.0 props) whenever the view is from
+    // straight above ('top') or the camera has risen to/above the lamp's lowest point (lampBottomY - 0.15).
+    // Lights (spotLights / rim / fill / env) are never touched, so the table keeps its full lighting & shadows.
+    const camY = this.camera ? this.camera.position.y : -Infinity;
+    const hideY = this._lampHideY !== undefined ? this._lampHideY : (FELT_Y + 0.87);
+    const aboveLamp = camY >= hideY;
+    const showPendant = this.kind === 'pocket' && this.cameraMode !== 'top' && !this.shotCam && !aboveLamp;
+    if (this.lamp) this.lamp.visible = showPendant;
+    for (const b of this.lampBulbs || []) { if (b) b.visible = showPendant; }
     // v1.7: the volumetric light cones follow the pendant; the dust motes show in 3D views on HIGH graphics only
     const hi = this.gfxHigh !== false;
-    const showCone = hi && this.kind === 'pocket' && this.cameraMode !== 'top' && !this.shotCam;
+    const showCone = hi && showPendant;
     for (const c of this.lightCones || []) c.visible = showCone;
-    if (this.dustMotes) this.dustMotes.setEnabled(hi && this.kind === 'pocket' && this.cameraMode !== 'top');
+    if (this.dustMotes) this.dustMotes.setEnabled(hi && this.kind === 'pocket' && this.cameraMode !== 'top' && !aboveLamp);
   }
   beginCharge() { if (this.state !== 'aim' || this.rules.isAI() || this.ballInHand || !this.myTurn()) return; this.powerHeld = true; this.powerHoldT = 0; this.powerAtDown = this.power; }
   endCharge() {
@@ -2416,6 +2429,7 @@ export class PoolGame {
       cam.lookAt(0, FELT_Y, 0);
       cam.updateMatrixWorld();
       cam.up.set(0, 1, 0);
+      this._updateLampVisibility();   // v2.1: top view → pendant + bulbs hidden (no white discs over the table)
       return;
     }
     if (this._topBgActive) { this.scene.background = this._bgBeforeTop || this._envBg; this._topBgActive = false; }
@@ -2523,6 +2537,7 @@ export class PoolGame {
       if (Math.abs(cam.fov - sc.fov) > 0.02) { cam.fov = sc.fov; cam.updateProjectionMatrix(); }
       cam.position.copy(sc.pos);
       cam.lookAt(sc.tgt);
+      this._updateLampVisibility();   // v2.1: shot camera may rise above the lamp → hide fixture + bulbs
       return;
     }
 
@@ -2553,6 +2568,7 @@ export class PoolGame {
     this.camView.tgt.lerp(goalTgt, k);
     cam.position.copy(this.camView.pos);
     cam.lookAt(this.camView.tgt);
+    this._updateLampVisibility();   // v2.1: camera-height check every frame (orbit / 3/4 above lamp → hidden)
   }
 
   /** v1.5 graphics quality (높음/낮음) — applied instantly without reload. v1.7: cinematic pass / dust / cones toggle too. */

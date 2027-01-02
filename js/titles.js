@@ -145,7 +145,7 @@ export function titleBadgeHtml(id, opts = {}) {
   const r = TITLE_RARITY[t.rarity] || TITLE_RARITY.common;
   const cls = ['title-banner', r.cls, opts.size ? 'tb-' + opts.size : 'tb-md', opts.cls || ''].filter(Boolean).join(' ');
   return `<span class="${cls}" data-title="${t.id}" title="${escapeAttr(t.name)} · ${escapeAttr(titleCondition(t))}">` +
-    `<img src="${titleImg(t.id)}?v=2.0.5" alt="" aria-hidden="true" draggable="false" loading="lazy" decoding="async"/>` +
+    `<img src="${titleImg(t.id)}?v=2.1.0" alt="" aria-hidden="true" draggable="false" loading="lazy" decoding="async"/>` +
     `<span class="tb-scrim"></span><b>${escapeHtml(t.name)}</b></span>`;
 }
 

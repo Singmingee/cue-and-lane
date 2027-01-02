@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
   <meta name="theme-color" content="#0c0e11" />
   <title>CUE &amp; LANE — 3D 당구 · 볼링</title>
-  <link rel="stylesheet" href="css/style.css?v=2.0.5" />
+  <link rel="stylesheet" href="css/style.css?v=2.1.0" />
   <script type="importmap">
   { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/jsm/" } }
   </script>
@@ -45,6 +45,8 @@
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M9 12l2.2 2.2L15.5 10"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><path d="M7.5 5.2l11.4 6.8-11.4 6.8z" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-resume" viewBox="0 0 24 24"><path d="M4.5 12a7.8 7.8 0 107.8-7.8"/><path d="M4.2 4.2v4.6h4.6"/><path d="M10.4 9.1l5.2 2.9-5.2 2.9z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-swipe" viewBox="0 0 24 24"><path d="M12 20V5"/><path d="M6.5 10.5L12 5l5.5 5.5"/><path d="M5 21h14"/></symbol>
+    <symbol id="i-plunger" viewBox="0 0 24 24"><path d="M12 3v10"/><path d="M7.5 8.5h9"/><path d="M9 13h6v6H9z"/></symbol>
   </svg>
 
   <canvas id="stage-canvas"></canvas>
@@ -95,7 +97,6 @@
       <button class="h14-foot-btn hidden" id="btn-mail"><svg class="ic"><use href="#i-mail"/></svg><span>우편함</span><b class="mail-badge hidden" id="mail-count">0</b></button>
       <button class="h14-foot-btn h15-admin hidden" id="btn-admin"><svg class="ic"><use href="#i-shield"/></svg><span>관리자</span></button>
       <button class="h14-foot-btn" id="btn-account"><svg class="ic"><use href="#i-user"/></svg><span id="btn-account-label">로그인</span></button>
-      <button class="h14-foot-btn" id="btn-shop"><svg class="ic"><use href="#i-bag"/></svg><span>스킨 상점</span></button>
       <button class="h14-foot-btn" id="btn-join"><svg class="ic"><use href="#i-link"/></svg><span>방 참가</span><small>코드 입력</small></button>
     </footer>
   </section>
@@ -479,11 +480,15 @@
     <!-- left vertical power bar (drag-linked) -->
     <div class="p14-power" id="pool-power-ui">
       <div class="p14-power-cap">파워</div>
-      <div class="p14-power-track" id="pool-power-track" role="slider" aria-label="파워" aria-valuemin="5" aria-valuemax="100" aria-valuenow="55">
-        <div class="p14-power-zone"></div>
-        <div class="p14-power-fill" id="pool-power-fill"></div>
-        <div class="p14-power-break"></div>
-        <div class="p14-power-thumb" id="pool-power-thumb"></div>
+      <div class="p14-power-vrow">
+        <div class="p14-power-track" id="pool-power-track" role="slider" aria-label="파워" aria-valuemin="5" aria-valuemax="100" aria-valuenow="55">
+          <div class="p14-power-zone"></div>
+          <div class="p14-power-fill" id="pool-power-fill"></div>
+          <div class="p14-power-break"></div>
+          <div class="p14-power-ticks" aria-hidden="true"><i style="--t:25"></i><i style="--t:50"></i><i style="--t:75"></i><i style="--t:100"></i></div>
+          <div class="p14-power-thumb" id="pool-power-thumb"></div>
+        </div>
+        <div class="p14-power-ruler" aria-hidden="true"><span style="--t:100">100</span><span style="--t:75">75</span><span style="--t:50">50</span><span style="--t:25">25</span></div>
       </div>
       <div class="p14-power-val"><b id="pool-power-val">55</b><small>%</small></div>
       <div class="p14-power-tag" id="pool-power-tag">보통</div>
@@ -498,8 +503,8 @@
 
     <!-- fine aim buttons -->
     <div class="p14-fine">
-      <button id="pool-aim-left" aria-label="미세 왼쪽 조준">◀</button>
-      <button id="pool-aim-right" aria-label="미세 오른쪽 조준">▶</button>
+      <button id="pool-aim-left" aria-label="미세 왼쪽 조준" title="미세 왼쪽 조준"><svg class="ic" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-arrow-left"/></svg></button>
+      <button id="pool-aim-right" aria-label="미세 오른쪽 조준" title="미세 오른쪽 조준"><svg class="ic" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-arrow-right"/></svg></button>
     </div>
 
     <button class="shot-btn p14-shoot" id="pool-shoot"><span id="pool-shoot-label">타격</span><small>길게 · 뒤로 드래그</small></button>
@@ -535,7 +540,7 @@
       <div class="b14-mini-strip" id="bowl-mini-strip"></div>
       <span class="b14-mini-total"><small>총점</small><b id="bowl-mini-total">0</b></span>
       <b class="split-badge hidden" id="bowl-split-badge">SPLIT</b>
-      <span class="b14-mini-caret" aria-hidden="true">▾</span>
+      <svg class="ic b14-mini-caret" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-chevron"/></svg>
     </div>
     <div class="b14-sheet-wrap" id="bowl-sheet-wrap">
       <div class="b14-sheet" id="bowl-sheet" aria-label="10프레임 점수표"></div>
@@ -573,9 +578,10 @@
         <div class="pm-bar" id="bowl-pm-bar">
           <div class="pm-fill" id="bowl-pm-fill"></div>
           <div class="pm-zone" id="bowl-pm-zone"><span>최적</span></div>
+          <div class="pm-ticks" aria-hidden="true"><i style="--t:25"></i><i style="--t:50"></i><i style="--t:75"></i><i style="--t:100"></i></div>
           <div class="pm-thumb" id="bowl-pm-thumb"></div>
         </div>
-        <div class="pm-scale"><span>약</span><span>보통</span><span class="pm-best">최적 구속</span><span>강</span></div>
+        <div class="pm-scale" aria-hidden="true"><span style="--t:0">0</span><span style="--t:25">25</span><span style="--t:50">50</span><span style="--t:75">75</span><span style="--t:100">100</span></div>
         <div class="pm-hint" id="bowl-pm-hint">게이지를 좌우로 드래그해 파워를 맞추고 · 스핀 다이얼을 돌려 휘어짐을 조절</div>
       </div>
       <button class="shot-btn roll-btn b14-throw" id="bowl-throw"><span id="bowl-throw-label">투구</span><small>탭 = 투구</small></button>
@@ -834,17 +840,17 @@
     </div>
   </div>
 
-  <!-- ============ v2.0.5 What's New (버전당 1회) ============ -->
-  <div id="whatsnew-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="v2.0.5 업데이트 안내">
+  <!-- ============ v2.1.0 What's New (버전당 1회) ============ -->
+  <div id="whatsnew-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="v2.1.0 업데이트 안내">
     <div class="overlay-card prog-card whatsnew-card">
-      <div class="prog-head"><div><p class="kicker">UPDATE v2.0.5</p><h2>새로운 업데이트</h2></div><button class="icon-btn" id="whatsnew-close" aria-label="닫기"><svg class="ic"><use href="#i-close"/></svg></button></div>
+      <div class="prog-head"><div><p class="kicker">UPDATE v2.1.0</p><h2>새로운 업데이트</h2></div><button class="icon-btn" id="whatsnew-close" aria-label="닫기"><svg class="ic" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button></div>
       <div class="hairline center"></div>
       <ul class="wn-list">
-        <li><b>칭호 36종</b> — 당구·볼링 전용 칭호 배너가 추가되었습니다. 상점 <b>칭호 탭</b>에서 전적 달성·배틀패스 보상·코인 구매 칭호를 확인하고 장착하세요. 장착한 칭호는 상단 프로필 칩, 내 계정, 현재 접속자 목록과 온라인 대전 방에도 배너로 표시됩니다.</li>
-        <li><b>오늘의 할인</b> — 매일 자정(KST)마다 실사 3D 스킨과 칭호 2~3종이 <b>20%~40% 할인</b>됩니다. 첫 접속 시 팝업으로 알려 주고, 상점의 <b>오늘의 할인</b> 버튼으로 언제든 다시 볼 수 있으며, 구매하면 할인가 그대로 코인이 차감됩니다.</li>
-        <li><b>상점은 실사 3D 스킨만</b> — 2D/절차적 큐대·볼링공 스킨을 모두 정리했습니다. 상점의 모든 카드는 실사 3D(.glb) 모델과 3D 렌더링 썸네일입니다. (이미 2D 스킨을 쓰던 계정은 기본 실사 3D 스킨으로 자동 전환)</li>
-        <li><b>볼링 유도선 축소</b> — 레인 끝까지 이어지던 훅 가이드를 파울라인에서 약 4.5 m(화살표 부근)까지만 짧게 보여 주고 부드럽게 사라지게 했습니다. 초반 방향만 참고하고 백엔드 훅은 감으로 읽어 보세요.</li>
-        <li><b>당구 조작감 업그레이드</b> — 미세 조준이 더 착 붙도록 각도 반응과 관성을 다듬었고, 뒤로 당겨 치기에서 맨 앞(0%)까지 되돌리면 안전하게 취소됩니다. 풀파워 진입 시 짧은 진동과 큐 텐션 강조, 두 손가락 카메라 회전과 한 손가락 조준의 충돌도 막았습니다.</li>
+        <li><b>인게임 HUD 택타일 월넛 · 황동 리뉴얼</b> — 당구·볼링 경기 화면 전체를 월넛/황동 명판 톤 하나로 통일하고 유리 질감·알약 버튼·네온 광택을 걷어냈습니다. 턴 안내는 화면을 가리지 않고 짧게 나타나 1초 페이드아웃되고, 남은 공·넣은 공은 입체 미니 공 중심으로 정리했습니다.</li>
+        <li><b>황동 자 눈금 파워 게이지 · 컴팩트 플런저</b> — 숫자 % 대신 25 / 50 / 75 / 100 눈금과 한계 구간 앰버→버밀리온 텐션으로 파워를 읽고, 타격·투구 버튼은 슬림한 황동 플런저로 다듬었습니다. 미세 조준 화살표도 또렷한 스퀘어 라인 아이콘으로 교체했습니다.</li>
+        <li><b>로비 소형 할인 티켓</b> — 접속 시 화면을 가리던 큰 오늘의 할인 팝업 대신, 당구 로비와 볼링 로비 가장자리에 작은 월넛·황동 할인 티켓이 표시됩니다. 당구는 큐대·당구 칭호, 볼링은 볼링공·볼링 칭호가 매일 따로 할인되며 탭하면 해당 상점으로 이동합니다.</li>
+        <li><b>메인 화면 정리 · 모드 선택 여백</b> — 메인 화면 하단 독에서 스킨 상점 버튼을 정리하고(상점은 당구·볼링 로비에서), 모드 선택 패널의 행 간격과 경기 시작 버튼 주변 여백을 넓혀 터치가 편해졌습니다.</li>
+        <li><b>볼링 카메라 · 탑뷰 펜던트 수정</b> — 볼링 투구 준비 화면에서 핀이 더 크고 선명하게 보이도록 카메라 구도를 조정했고, 당구 탑뷰에서 천장 펜던트 조명이 당구대를 가리던 문제를 고쳤습니다(조명 밝기는 그대로 유지).</li>
       </ul>
       <div class="overlay-actions"><button class="cta gold-cta" id="whatsnew-close2"><span>확인</span><svg class="ic"><use href="#i-check"/></svg></button></div>
     </div>
@@ -891,6 +897,6 @@
     </div>
   </div>
 
-  <script type="module" src="js/main.js?v=2.0.5"></script>
+  <script type="module" src="js/main.js?v=2.1.0"></script>
 </body>
 </html>

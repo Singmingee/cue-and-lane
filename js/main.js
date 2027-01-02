@@ -3,21 +3,21 @@
  * redesign UI wiring, in-game HUD, online rooms over Firebase RTDB, toasts.
  */
 import * as THREE from 'three';
-import { loadPbrAssets } from './pbr-env.js?v=2.0.5';
-import { AudioManager, JINGLE_VOL, setHapticsEnabled, HAPTIC_KEY } from './audio.js?v=2.0.5';
-import { CRT } from './crt.js?v=2.0.5';
-import { PoolGame } from './pool-scene.js?v=2.0.5';
-import { BowlingGame } from './bowling-scene.js?v=2.0.5';
-import { HubStage } from './hub.js?v=2.0.5';
-import { POOL_MODES } from './pool-rules.js?v=2.0.5';
-import * as Net from './net.js?v=2.0.5';
-import { store as accountStore } from './account.js?v=2.0.5';
-import { initAccountUI, refreshAccountUI, maybeShowDeals, applyTitleBanners } from './account-ui.js?v=2.0.5';
-import { initAdmin } from './admin.js?v=2.0.5';
-import { initProgressionUI, refreshProgressUI, maybeShowWhatsNew } from './progression-ui.js?v=2.0.5';
-import { Presence } from './presence.js?v=2.0.5';
-import { titleBadgeHtml } from './titles.js?v=2.0.5';
-import { countBowlingMarks } from './account.js?v=2.0.5';
+import { loadPbrAssets } from './pbr-env.js?v=2.1.0';
+import { AudioManager, JINGLE_VOL, setHapticsEnabled, HAPTIC_KEY } from './audio.js?v=2.1.0';
+import { CRT } from './crt.js?v=2.1.0';
+import { PoolGame } from './pool-scene.js?v=2.1.0';
+import { BowlingGame } from './bowling-scene.js?v=2.1.0';
+import { HubStage } from './hub.js?v=2.1.0';
+import { POOL_MODES } from './pool-rules.js?v=2.1.0';
+import * as Net from './net.js?v=2.1.0';
+import { store as accountStore } from './account.js?v=2.1.0';
+import { initAccountUI, refreshAccountUI, applyTitleBanners } from './account-ui.js?v=2.1.0';
+import { initAdmin } from './admin.js?v=2.1.0';
+import { initProgressionUI, refreshProgressUI, maybeShowWhatsNew } from './progression-ui.js?v=2.1.0';
+import { Presence } from './presence.js?v=2.1.0';
+import { titleBadgeHtml } from './titles.js?v=2.1.0';
+import { countBowlingMarks } from './account.js?v=2.1.0';
 
 const $ = (id) => document.getElementById(id);
 const show = (el) => el && el.classList.remove('hidden');
@@ -551,8 +551,8 @@ function initProgression() {
     audio: app.audio, toast,
     startBoss: startBossGame,
     refresh: () => { refreshAccountUI(); updatePoolHomeUI(); updateBowlHomeUI(); },
-    // v2.0.5: What's New 가 닫힌 뒤 오늘의 할인 팝업을 순서대로 띄운다 (겹침 방지)
-    onWhatsNewClose: () => { try { maybeShowDeals(); } catch (_) {} },
+    // v2.1.0 (#49887): 큰 오늘의 할인 중앙 팝업 자동 노출 중단 — 로비의 소형 종목별 할인 티켓으로 대체
+    onWhatsNewClose: () => {},
   });
   progressionReady = true;
   refreshProgressUI();
@@ -563,7 +563,7 @@ function initProgression() {
     presence.start(presencePageFor(screen), Net.getNick(), equippedTitleId());
     window.addEventListener('pagehide', () => { try { presence && presence.stop(); } catch (_) {} });
   } catch (e) { console.warn('[presence] init failed', e); }
-  try { if (!maybeShowWhatsNew()) maybeShowDeals(); } catch (_) {}
+  try { maybeShowWhatsNew(); } catch (_) {}   // v2.1.0: no auto 오늘의 할인 popup (lobby tickets instead)
 }
 /** v2.0.5 — currently equipped title id (or '') for presence · online rooms. */
 function equippedTitleId() {
@@ -1087,7 +1087,8 @@ function updateNickUI() {
 }
 
 /* ------------------------------ banners ------------------------------ */
-/** v1.8 — elegant elastic turn-transition banner ("플레이어 차례" / "AI 차례"). Fast tempo: 1.5 s on screen. */
+/** v2.1.0 — turn-transition banner is a fade-only strip (never pinned at screen centre): quick fade-in,
+ *  short hold, then a 1-second fade-out (CSS .turn-banner opacity transition 1s). */
 function showTurnBanner(which, text, kicker, isAI) {
   const el = $(which === 'pool' ? 'pool-turn-banner' : 'bowl-turn-banner'); if (!el) return;
   const nameEl = el.querySelector('.tb-name'); const kickEl = el.querySelector('.tb-kicker');
@@ -1095,10 +1096,10 @@ function showTurnBanner(which, text, kicker, isAI) {
   if (kickEl) kickEl.textContent = kicker || (isAI ? 'AI TURN' : 'YOUR TURN');
   el.classList.toggle('ai', !!isAI);
   el.classList.remove('show');
-  void el.offsetWidth;                     // restart the elastic CSS keyframes
+  void el.offsetWidth;                     // restart the CSS fade-in
   el.classList.add('show');
   clearTimeout(turnBannerTimers[which]);
-  turnBannerTimers[which] = setTimeout(() => el.classList.remove('show'), 1500);
+  turnBannerTimers[which] = setTimeout(() => el.classList.remove('show'), 750);   // then fades out over 1s
 }
 function banner(which, msg, dur = 2) {
   const el = $(which === 'pool' ? 'pool-msg' : 'bowl-msg');
@@ -1352,9 +1353,13 @@ function bowlHud(h) {
   // v1.9: ONE hint line (the old swipe card + throw button fought each other) — hidden after the first throw
   const hintEl = $('bowl-hint');
   if (hintEl) {
+    // v2.1.0: before the first throw only — a translucent swipe icon + one short guide; auto-hides after the first throw
     const txt = s.myTurn === false ? '상대 차례를 기다리는 중' : (s.isAI ? 'AI가 투구합니다'
-      : (s.state === 'aim' && !bowlHudState.__thrown ? '위로 스와이프 · Space · 투구 버튼 — 좌우 드래그로 위치 이동' : ''));
-    hintEl.textContent = txt;
+      : (s.state === 'aim' && !bowlHudState.__thrown ? '위로 스와이프 · 투구' : ''));
+    if (hintEl.dataset.hint !== txt) {
+      hintEl.dataset.hint = txt;
+      hintEl.innerHTML = txt ? `<svg class="ic fh-ic" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-swipe"/></svg><span>${txt}</span>` : '';
+    }
     hintEl.classList.toggle('gone', !txt);
   }
   setRulerMarker(s.x || 0);

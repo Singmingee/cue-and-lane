@@ -1,5 +1,5 @@
 /*
- * CUE & LANE v2.0.5 — account (ID/PW login · sign-up · my account) + 3D skin & title shop UI + 오늘의 할인 popup.
+ * CUE & LANE v2.1.0 — account (ID/PW login · sign-up · my account) + 3D skin & title shop UI + 오늘의 할인 popup.
  * Pure DOM: reads/writes the account store (account.js) and asks main to refresh the 3D skins.
  *
  *   v2.0.5 (#49680): every shop skin card is a real 3D .glb skin with its real 3D WebP thumbnail.
@@ -7,11 +7,11 @@
  *   v2.0.5 (#49651): 칭호 tab (36 CC0 banner titles) + 오늘의 할인 popup (KST date seed, 20~40% OFF,
  *                   today's-deal price is the exact price the store deducts).
  */
-import { store, profileAverages, freshProfile } from './account.js?v=2.0.5';
-import { skinList, findSkin, is3DShopSkin } from './skins.js?v=2.0.5';
-import { TITLE_LIST, TITLE_RARITY, findTitle, titleBadgeHtml, titleCondition, titleImg } from './titles.js?v=2.0.5';
-import { dailyDeals, dealFor } from './deals.js?v=2.0.5';
-import { kstDateKey } from './progression.js?v=2.0.5';
+import { store, profileAverages, freshProfile } from './account.js?v=2.1.0';
+import { skinList, findSkin, is3DShopSkin } from './skins.js?v=2.1.0';
+import { TITLE_LIST, TITLE_RARITY, findTitle, titleBadgeHtml, titleCondition, titleImg } from './titles.js?v=2.1.0';
+import { getDailyDeals, allDailyDeals, dealFor, isTicketHidden, setTicketHidden } from './deals.js?v=2.1.0';
+import { kstDateKey } from './progression.js?v=2.1.0';
 
 const $ = (id) => document.getElementById(id);
 const show = (el) => el && el.classList.remove('hidden');
@@ -49,6 +49,7 @@ function render(snap) {
   if (!$('shop-modal').classList.contains('hidden')) renderShop();
   if (!$('account-modal').classList.contains('hidden')) renderAccount();
   if (!$('deal-modal').classList.contains('hidden')) renderDealModal();
+  refreshDealTickets();
 }
 
 /** v2.0.5 — equipped title banner on the top profile chips (hub header + pool/bowling lobbies). */
@@ -179,7 +180,7 @@ function skinCardHtml(skin, p, kind) {
   const owned = p.owned[kind].includes(skin.id);
   const eq = p.equipped[kind] === skin.id;
   const { pct } = priceToday(kind, skin.id, skin.price);
-  const media = `<img class="skin-thumb" src="${skin.thumb}?v=2.0.5" alt="${esc(skin.name)}" loading="lazy" decoding="async" draggable="false"${skin.author ? ` title="${esc(skin.name)} — ${esc(skin.author)} (${esc(skin.license || 'CC BY 4.0')})"` : ''}/>`;
+  const media = `<img class="skin-thumb" src="${skin.thumb}?v=2.1.0" alt="${esc(skin.name)}" loading="lazy" decoding="async" draggable="false"${skin.author ? ` title="${esc(skin.name)} — ${esc(skin.author)} (${esc(skin.license || 'CC BY 4.0')})"` : ''}/>`;
   return `<div class="skin-card real3d${eq ? ' equipped' : ''}${owned ? ' owned' : ''}" data-id="${skin.id}" data-kind="${kind}">
     <div class="skin-stage">${media}${pct ? `<span class="deal-tag">오늘의 할인 -${pct}%</span>` : ''}</div>
     <div class="skin-top"><b class="skin-name">${esc(skin.name)}</b><span class="skin-tier">${esc(skin.tier)}</span></div>
@@ -230,7 +231,7 @@ function renderShop() {
     note.textContent += ' 상점의 모든 스킨은 실사 3D(.glb) 모델 + 3D 렌더링 썸네일입니다 (Sketchfab CC BY 4.0 · assets/CREDITS.md). 칭호 배너 배경은 CC0 텍스처 36종입니다.';
   }
   const dealBtn = $('shop-deal-btn');
-  if (dealBtn) dealBtn.classList.toggle('hot', dailyDeals(todayKey()).length > 0);
+  if (dealBtn) { const both = allDailyDeals(todayKey()); dealBtn.classList.toggle('hot', both.pool.length + both.bowling.length > 0); }
 }
 
 function onGridClick(e) {
@@ -274,7 +275,7 @@ function dealCardHtml(d, p) {
   const equipped = d.kind === 'title' ? p.equippedTitle === d.id : p.equipped[d.kind] === d.id;
   const art = d.artType === 'banner'
     ? `<div class="deal-banner ${d.rarity ? TITLE_RARITY[d.rarity].cls : ''}">${titleBadgeHtml(d.id, { size: 'lg' })}</div>`
-    : `<img class="deal-thumb" src="${d.art}?v=2.0.5" alt="${esc(d.name)}" loading="lazy" decoding="async" draggable="false"/>`;
+    : `<img class="deal-thumb" src="${d.art}?v=2.1.0" alt="${esc(d.name)}" loading="lazy" decoding="async" draggable="false"/>`;
   const poor = p.coins < d.price;
   let btn;
   if (equipped) btn = `<button class="skin-btn equipped" disabled><svg class="ic"><use href="#i-check"/></svg><span>장착 중</span></button>`;
@@ -295,13 +296,24 @@ function dealCardHtml(d, p) {
   </div>`;
 }
 
+function dealSectionHtml(sport, deals, p) {
+  const label = sport === 'pool' ? '당구' : '볼링';
+  const sub = sport === 'pool' ? '큐대 스킨 · 당구 칭호' : '볼링공 스킨 · 볼링 칭호';
+  return `<section class="deal-section" data-sport="${sport}">` +
+    `<header class="deal-sec-head"><b class="deal-sec-title">${label} 오늘의 할인</b><span>${sub}</span></header>` +
+    `<div class="deal-grid">${deals.map((d) => dealCardHtml(d, p)).join('')}</div></section>`;
+}
+
 function renderDealModal() {
   const p = store.profile() || freshProfile('플레이어');
   const list = $('deal-list'); if (!list) return;
-  const deals = dailyDeals(todayKey());
+  const both = allDailyDeals(todayKey());
   const coinsEl = $('deal-coins'); if (coinsEl) coinsEl.textContent = fmt(p.coins);
   const dateEl = $('deal-date'); if (dateEl) dateEl.textContent = todayKey().replace(/-/g, '.');
-  list.innerHTML = deals.map((d) => dealCardHtml(d, p)).join('');
+  list.innerHTML = dealSectionHtml('pool', both.pool, p) + dealSectionHtml('bowling', both.bowling, p);
+  // v2.1.0: highlight the section that matches the shop tab the user came from
+  const activeSport = shopKind === 'ball' ? 'bowling' : 'pool';
+  list.querySelectorAll('.deal-section').forEach((sec) => sec.classList.toggle('focus', sec.dataset.sport === activeSport));
   const cb = $('deal-hide');
   if (cb) { let hid = ''; try { hid = localStorage.getItem(DEAL_HIDE_KEY) || ''; } catch (_) {} cb.checked = hid === todayKey(); }
 }
@@ -336,27 +348,97 @@ export function openDeals() {
 function closeDeals() { hide($('deal-modal')); }
 
 /**
- * Show today's deal popup on first visit (unless "오늘 하루 보지 않기" was checked today,
- * or another overlay like What's New is open — the main flow calls this right after What's New closes).
+ * v2.1.0 (#49887): the big 중앙 오늘의 할인 popup is NO LONGER auto-opened on visit.
+ * Today's deals live on the small tactile tickets inside the 당구 / 볼링 lobbies (and the shop's
+ * 오늘의 할인 button). Kept as a safe no-op so older call sites never break.
  */
-export function maybeShowDeals() {
-  if (dealsShownThisLoad) return false;
-  const m = $('deal-modal'); if (!m) return false;
-  let hid = ''; try { hid = localStorage.getItem(DEAL_HIDE_KEY) || ''; } catch (_) {}
-  if (hid === todayKey()) return false;
-  // never stack on top of another modal (What's New etc.)
-  const anyOpen = Array.from(document.querySelectorAll('.overlay')).some((o) => o !== m && !o.classList.contains('hidden'));
-  if (anyOpen) return false;
-  dealsShownThisLoad = true;
-  show(m);
-  renderDealModal();
-  return true;
-}
+export function maybeShowDeals() { return false; }
 
 function onDealHideChange(e) {
   const on = !!e.target.checked;
   try { if (on) localStorage.setItem(DEAL_HIDE_KEY, todayKey()); else localStorage.removeItem(DEAL_HIDE_KEY); } catch (_) {}
   hooks.toast(on ? '오늘은 이 할인 팝업을 다시 띄우지 않아요' : '다음 접속 때 다시 보여드릴게요', 1800);
+}
+
+/* ------------------------------ v2.1.0 종목별 소형 할인 티켓 (로비 가장자리) ------------------------------ */
+
+const TICKET_HIDE_KEY = 'cl_deal_ticket_hide_v1';   // v2.1.0 — { date, pool:bool, bowling:bool } (bool = 오늘 하루 숨김)
+
+function ticketHideRaw() { try { return localStorage.getItem(TICKET_HIDE_KEY) || ''; } catch (_) { return ''; } }
+function ticketHiddenToday(sport) { return isTicketHidden(ticketHideRaw(), todayKey(), sport); }
+function hideTicketToday(sport) {
+  const next = setTicketHidden(ticketHideRaw(), todayKey(), sport, true);
+  try { localStorage.setItem(TICKET_HIDE_KEY, JSON.stringify(next)); } catch (_) {}
+}
+export function refreshDealTicketsVisibility() { refreshDealTickets(); }
+
+function dealTicketHtml(sport, d, p) {
+  const pre = sport === 'pool' ? 'pool' : 'bowl';
+  const owned = d.kind === 'title' ? (p.titles || []).includes(d.id) : (p.owned[d.kind] || []).includes(d.id);
+  const equipped = d.kind === 'title' ? p.equippedTitle === d.id : (p.equipped[d.kind] === d.id);
+  const art = d.artType === 'banner'
+    ? `<span class="ldt-banner ${d.rarity ? TITLE_RARITY[d.rarity].cls : ''}">${titleBadgeHtml(d.id, { size: 'sm' })}</span>`
+    : `<img class="ldt-thumb" src="${d.art}?v=2.1.0" alt="" loading="lazy" decoding="async" draggable="false"/>`;
+  const more = getDailyDeals(todayKey(), sport).length - 1;
+  const state = equipped ? '<em class="ldt-owned">장착 중</em>' : owned ? '<em class="ldt-owned">보유 중</em>' : '';
+  return `<aside class="lobby-deal-ticket ${sport}" id="${pre}-deal-ticket" data-sport="${sport}" data-kind="${d.kind}" data-id="${d.id}" aria-label="오늘의 할인 ${esc(d.name)}">` +
+    `<button class="ldt-main" type="button" data-act="ticket-open" data-kind="${d.kind}" data-id="${d.id}" aria-label="오늘의 할인 ${esc(d.name)} 상점에서 보기">` +
+      `<span class="ldt-art">${art}</span>` +
+      `<span class="ldt-body">` +
+        `<span class="ldt-kicker">오늘의 할인 <b class="ldt-off">-${d.pct}%</b>${more > 0 ? `<em class="ldt-more">+${more}</em>` : ''}${state}</span>` +
+        `<b class="ldt-name">${esc(d.name)}</b>` +
+        `<span class="ldt-prices"><s class="ldt-orig">${fmt(d.original)}</s><b class="ldt-now"><svg class="ic" width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-coin"/></svg>${fmt(d.price)}</b></span>` +
+        `<span class="ldt-hint" aria-hidden="true">× 오늘 하루 숨기기</span>` +
+      `</span>` +
+    `</button>` +
+    `<button class="ldt-hide" type="button" data-act="ticket-hide" aria-label="오늘 하루 숨기기" title="오늘 하루 숨기기"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button>` +
+  `</aside>`;
+}
+
+/** Re-renders the small pool / bowling lobby deal tickets (hidden when dismissed for today). */
+function refreshDealTickets() {
+  const p = store.profile() || freshProfile('플레이어');
+  const both = allDailyDeals(todayKey());
+  for (const sport of ['pool', 'bowling']) {
+    const layer = sport === 'pool' ? $('pool-lobby-layer') : $('bowl-lobby-layer');
+    const host = (layer && layer.querySelector && layer.querySelector('.lobby-main')) || layer;
+    const pre = sport === 'pool' ? 'pool' : 'bowl';
+    const old = $(pre + '-deal-ticket');
+    const deals = both[sport] || [];
+    if (!host || !deals.length || ticketHiddenToday(sport)) { if (old) old.remove(); continue; }
+    const html = dealTicketHtml(sport, deals[0], p);
+    if (old) old.outerHTML = html;
+    else host.insertAdjacentHTML('beforeend', html);
+  }
+}
+
+function flashShopCard(id) {
+  const card = document.querySelector(`#skin-grid .skin-card[data-id="${id}"]`);
+  if (!card) return;
+  card.classList.add('deal-flash');
+  try { card.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (_) {}
+  setTimeout(() => { try { card.classList.remove('deal-flash'); } catch (_) {} }, 2200);
+}
+
+function onTicketClick(e) {
+  const hideBtn = e.target.closest('.lobby-deal-ticket .ldt-hide');
+  if (hideBtn) {
+    e.preventDefault(); e.stopPropagation();
+    const t = hideBtn.closest('.lobby-deal-ticket'); const sport = t && t.dataset.sport;
+    if (sport) hideTicketToday(sport === 'bowling' ? 'bowling' : 'pool');
+    if (hooks.audio) hooks.audio.play('ui_back');
+    hooks.toast('오늘 하루 이 할인 티켓을 숨겼어요', 1800);
+    refreshDealTickets();
+    return;
+  }
+  const main = e.target.closest('.lobby-deal-ticket .ldt-main');
+  if (main) {
+    e.preventDefault(); e.stopPropagation();
+    const kind = main.dataset.kind; const id = main.dataset.id;
+    if (hooks.audio) hooks.audio.play('ui_click');
+    openShop(kind === 'ball' ? 'ball' : kind === 'cue' ? 'cue' : 'title');
+    flashShopCard(id);
+  }
 }
 
 /* ------------------------------ wiring ------------------------------ */
@@ -365,6 +447,10 @@ export function initAccountUI(options = {}) {
   hooks = Object.assign(hooks, options || {});
   if (wired) return;
   wired = true;
+
+  // v2.1.0: lobby deal ticket taps (open the matching shop tab / hide for today)
+  document.addEventListener('click', onTicketClick);
+  refreshDealTickets();
 
   // hub / home entry buttons
   const acc = $('btn-account'); if (acc) acc.addEventListener('click', () => { if (hooks.audio) hooks.audio.play('ui_click'); if (store.isSignedIn()) openAccount(); else openAuth('login'); });
@@ -433,6 +519,7 @@ export function refreshAccountUI() {
   const snap = store.snapshot();
   render(snap);
   applyProfileChange(snap);
+  refreshDealTickets();
 }
 
-export { openAuth, openAccount, openShop, closeDeals };
+export { openAuth, openAccount, openShop, closeDeals, refreshDealTickets };

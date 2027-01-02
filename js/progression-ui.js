@@ -2,12 +2,12 @@
  * CUE & LANE v1.6 — DOM UI for solo progression: daily reward · battle pass · boss battles ·
  * What's New popup. Pure DOM (no three.js); talks to the account store for persistence.
  */
-import { store } from './account.js?v=2.0.5';
+import { store } from './account.js?v=2.1.0';
 import {
   DAILY_REWARDS, PASS_MAX_LEVEL, PASS_REWARDS, BOSSES, BOSS_SPORTS, BOSS_MAX_STAGE, TITLES,
   dailyState, passInfo, missionState, bossList, bossNext, titleName,
-} from './progression.js?v=2.0.5';
-import { titleBadgeHtml } from './titles.js?v=2.0.5';
+} from './progression.js?v=2.1.0';
+import { titleBadgeHtml } from './titles.js?v=2.1.0';
 
 const $ = (id) => document.getElementById(id);
 const show = (el) => el && el.classList.remove('hidden');
@@ -151,7 +151,7 @@ function openModal(id) { show($(id)); hooks.audio && hooks.audio.play('ui_click'
 
 /* ------------------------------ What's New (once per version) ------------------------------ */
 export const SEEN_VER_KEY = 'cl_seen_ver';
-export const APP_VERSION = '2.0.5';
+export const APP_VERSION = '2.1.0';
 export function maybeShowWhatsNew() {
   const m = $('whatsnew-modal'); if (!m) return false;
   let seen = ''; try { seen = localStorage.getItem(SEEN_VER_KEY) || ''; } catch (_) {}

@@ -14,19 +14,19 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
-import { BowlingPhysics, LANE, BALL_R, pinLatheProfile, pinSpots, ballSpeed, BOWL_SPEED, OIL_PATTERNS, oilLane, hookArcX } from './bowling-physics.js?v=2.0.5';
-import { BowlingRules, SPARE_STAGES, pinX } from './bowling-rules.js?v=2.0.5';
-import { CRT_SOUNDS, JINGLE_VOL, panFromX, hapticPatternFor } from './audio.js?v=2.0.5';
-import { BALL_SKINS, findSkin } from './skins.js?v=2.0.5';
-import { RETRO_POOLS, pickRetroClip, FunnyPicker, RETRO_FADE_SEC } from './funny-anims.js?v=2.0.5';
-import { bowlingAIShot } from './bowling-ai.js?v=2.0.5';
+import { BowlingPhysics, LANE, BALL_R, pinLatheProfile, pinSpots, ballSpeed, BOWL_SPEED, OIL_PATTERNS, oilLane, hookArcX } from './bowling-physics.js?v=2.1.0';
+import { BowlingRules, SPARE_STAGES, pinX } from './bowling-rules.js?v=2.1.0';
+import { CRT_SOUNDS, JINGLE_VOL, panFromX, hapticPatternFor } from './audio.js?v=2.1.0';
+import { BALL_SKINS, findSkin } from './skins.js?v=2.1.0';
+import { RETRO_POOLS, pickRetroClip, FunnyPicker, RETRO_FADE_SEC } from './funny-anims.js?v=2.1.0';
+import { bowlingAIShot } from './bowling-ai.js?v=2.1.0';
 import { EffectComposer } from '../vendor/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from '../vendor/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from '../vendor/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from '../vendor/jsm/postprocessing/OutputPass.js';
-import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=2.0.5';
-import { PlanarReflection } from './planar-reflect.js?v=2.0.5';
-import { tiled } from './pbr-env.js?v=2.0.5';
+import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=2.1.0';
+import { PlanarReflection } from './planar-reflect.js?v=2.1.0';
+import { tiled } from './pbr-env.js?v=2.1.0';
 
 /* ---------------- Bowling Club model layout (assets/models/bowling_club_layout.json) ---------------- */
 const CLUB = {
@@ -64,7 +64,7 @@ const SHOW_DEF = {
 // v1.9 — every outcome plays ONE one-shot retro clip from the exact pool that matches it (js/funny-anims.js ·
 // 34 Brunswick Frameworx MP4s in assets/crt/retro/). loop = false → the clip ends on its held last frame and
 // the monitor fades to black (0.45 s) then back to the score board. setShowMedia(kind, url) still overrides.
-const FUNNY_VER = '?v=2.0.5';
+const FUNNY_VER = '?v=2.1.0';
 const RETRO_ZOOM_MAX = 8.7;   // v1.9.6: monitor zoom hold cap (s) — covers the longest 8.17 s clip + 0.45 s fade; tap skips
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -1318,7 +1318,7 @@ export class BowlingGame {
     try { if (this.sparkPool) this.sparkPool.clear(); if (this.dustPool) this.dustPool.clear(); this._updateEnvPulse(99); } catch (_) {}
     this.pinsetter = null; this.ballReturn = null; this.swing = null;
     this.camState = 'aim'; this.camFov = this._aimFov();
-    this.camView.pos.set(this.aim.x * 0.60, 1.62, 4.40); this.camView.tgt.set(this.aim.x * 1.0, 0.10, -8.0);
+    this.camView.pos.set(this.aim.x * 0.60, 1.60, 4.42); this.camView.tgt.set(this.aim.x * 1.0, -0.92, -8.0);   // v2.1.0 aim pose
     this.zoom = null; this.impactBlend = null; this.impactT = 0; this.shake = 0;
     this.state = 'aim';
     this.aiPending = false;
@@ -1350,7 +1350,8 @@ export class BowlingGame {
     if (Math.abs(d) < 1e-5) this.aimSmoothX = target; else this.aimSmoothX += d * k;
   }
 
-  _aimFov() { const w = this.app.width || innerWidth, h = this.app.height || innerHeight; return h > w ? 34 : 30; }
+  // v2.1.0 (#49919): aim FOV narrowed (34→30.4 portrait · 30→26.8 landscape) so the pins read ~12% larger & sharper.
+  _aimFov() { const w = this.app.width || innerWidth, h = this.app.height || innerHeight; return h > w ? 30.4 : 26.8; }
 
   _standingNow() { return this.rules.standingPins(); }
 
@@ -2350,7 +2351,7 @@ export class BowlingGame {
   _updateCamera(dt) {
     const cam = this.camera;
     const portrait = (this.app.height || innerHeight) > (this.app.width || innerWidth);
-    const aimFov = portrait ? 34 : 30;
+    const aimFov = portrait ? 30.4 : 26.8;   // v2.1.0 (#49919): pins ~12% larger in the aim view
     const bs = this.physics ? this.physics.ballState : { x: 0, z: 0 };
     let goalPos = _bA, goalTgt = _bB, goalFov, k, kf;
     if (this.camState === 'follow') {
@@ -2388,7 +2389,9 @@ export class BowlingGame {
       // (z=0.06) stays in frame at the bottom edge while the 18 m lane compresses behind it
       // v1.4: pitched a touch lower so the ball on the approach stays visible above the slim bottom bar
       goalPos.set(this.aimSmoothX * 0.60, 1.60, 4.42);
-      goalTgt.set(this.aimSmoothX * 1.0, -0.72, -8.0);
+      // v2.1.0 (#49919): pitch a touch lower (-0.72 → -0.92) so the narrower FOV keeps the ball on the
+      // approach and the 4.5 m guide fully visible above the bottom dock while the pins grow ~12%.
+      goalTgt.set(this.aimSmoothX * 1.0, -0.92, -8.0);
       goalFov = aimFov;
       this._dynFov = 0;
       k = 1 - Math.exp(-dt * 5.0); kf = 1 - Math.exp(-dt * 6.0);
