@@ -14,19 +14,20 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
-import { BowlingPhysics, LANE, BALL_R, pinLatheProfile, pinSpots, ballSpeed, BOWL_SPEED, OIL_PATTERNS, oilLane, hookArcX } from './bowling-physics.js?v=2.1.0';
-import { BowlingRules, SPARE_STAGES, pinX } from './bowling-rules.js?v=2.1.0';
-import { CRT_SOUNDS, JINGLE_VOL, panFromX, hapticPatternFor } from './audio.js?v=2.1.0';
-import { BALL_SKINS, findSkin } from './skins.js?v=2.1.0';
-import { RETRO_POOLS, pickRetroClip, FunnyPicker, RETRO_FADE_SEC } from './funny-anims.js?v=2.1.0';
-import { bowlingAIShot } from './bowling-ai.js?v=2.1.0';
+import { BowlingPhysics, LANE, BALL_R, DECK_FIT, pinLatheProfile, pinSpots, ballSpeed, BOWL_SPEED, OIL_PATTERNS, oilLane, hookArcX } from './bowling-physics.js?v=2.1.5';
+import { BowlingRules, SPARE_STAGES, pinX } from './bowling-rules.js?v=2.1.5';
+import { CRT_SOUNDS, JINGLE_VOL, panFromX, hapticPatternFor } from './audio.js?v=2.1.5';
+import { BALL_SKINS, findSkin } from './skins.js?v=2.1.5';
+import { RETRO_POOLS, pickRetroClip, FunnyPicker, RETRO_FADE_SEC } from './funny-anims.js?v=2.1.5';
+import { bowlingAIShot } from './bowling-ai.js?v=2.1.5';
 import { EffectComposer } from '../vendor/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from '../vendor/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from '../vendor/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from '../vendor/jsm/postprocessing/OutputPass.js';
-import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=2.1.0';
-import { PlanarReflection } from './planar-reflect.js?v=2.1.0';
-import { tiled } from './pbr-env.js?v=2.1.0';
+import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=2.1.5';
+import { PlanarReflection } from './planar-reflect.js?v=2.1.5';
+import { tiled } from './pbr-env.js?v=2.1.5';
+import { pickShowKind, showOptionsFor, isBeerFrame, isCleanGame } from './bowl-outcome.js?v=2.1.5';
 
 /* ---------------- Bowling Club model layout (assets/models/bowling_club_layout.json) ---------------- */
 const CLUB = {
@@ -64,7 +65,7 @@ const SHOW_DEF = {
 // v1.9 — every outcome plays ONE one-shot retro clip from the exact pool that matches it (js/funny-anims.js ·
 // 34 Brunswick Frameworx MP4s in assets/crt/retro/). loop = false → the clip ends on its held last frame and
 // the monitor fades to black (0.45 s) then back to the score board. setShowMedia(kind, url) still overrides.
-const FUNNY_VER = '?v=2.1.0';
+const FUNNY_VER = '?v=2.1.5';
 const RETRO_ZOOM_MAX = 8.7;   // v1.9.6: monitor zoom hold cap (s) — covers the longest 8.17 s clip + 0.45 s fade; tap skips
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -77,7 +78,8 @@ const _UP_Y = new THREE.Vector3(0, 1, 0);
 const _bA = new THREE.Vector3(), _bB = new THREE.Vector3(), _bPos = new THREE.Vector3(), _bTgt = new THREE.Vector3();
 const _bC = new THREE.Vector3(), _bD = new THREE.Vector3(), _bE = new THREE.Vector3();
 const PIN_ROLL_AXIS = new THREE.Vector3(1, 0, 0);   // v1.3: fallen pins roll/tumble around the lane's x axis
-const PIT_HIDE_Y = -0.33;                           // v1.3: a pin is hidden only after dropping below this line into the pit
+const PIT_HIDE_Y = DECK_FIT.pinHideY;               // v2.1.5 (#49954): deep pit (floor −0.98 m) → a pin is hidden once its base drops under −0.56 (completely below the deck line)
+const BALL_HIDE_Y = DECK_FIT.ballHideY;             // v2.1.5 (#49976): a ball is hidden only after it has rolled off the deck and fallen deep into the pit
 
 /* ---------------- v1.5 ball-return stands: smaller + slid outward off the play lane ----------------
  * The three house-ball return stands are baked into the merged club meshes in model space at
@@ -339,8 +341,10 @@ export class BowlingGame {
     const mat = new THREE.MeshStandardMaterial({ color: 0x06070a, roughness: 0.97, metalness: 0.0, side: THREE.BackSide, envMapIntensity: 0.02 });
     const g = new THREE.Group(); g.name = 'GutterPitMouthV18';
     for (const sx of [-1, 1]) {
-      const box = new THREE.Mesh(new THREE.BoxGeometry(0.33, 0.58, 0.92), mat);
-      box.position.set(sx * 0.665, -0.15, -19.32);
+      // v2.1.5 (#49954): chamber deepened to the new deep pit floor (−0.98 m → top 0.14) so the gutter drop reads as a dark hole
+      const topY = 0.14, botY = DECK_FIT.pitFloorY, h = topY - botY;
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.33, h, 0.92), mat);
+      box.position.set(sx * 0.665, (topY + botY) / 2, -19.32);
       g.add(box);
     }
     this.pitMouthGroup = g;
@@ -530,8 +534,12 @@ export class BowlingGame {
 
   /* ------------------------- procedural detailed lane (for the hub diorama) ------------------------- */
   _buildLane() {
-    const tex = this.app.textures;
+    const tex = this.app.textures || {};
     const g = this.laneGroup = new THREE.Group();
+    // v2.1.5 (#49938): this procedural lane strip is NOT part of the bowling scene (it was only cloned by the
+    // unused 3D hub diorama). With lazy per-sport loading the base felt/wood/floor textures are not fetched for
+    // bowling any more → skip building this unused group instead of downloading them.
+    if (!tex.floor || !tex.floorN || !tex.wood || !tex.woodN) return;
     const laneMap = tex.floor.clone(); laneMap.needsUpdate = true; laneMap.wrapS = laneMap.wrapT = THREE.RepeatWrapping;
     laneMap.center.set(0.5, 0.5); laneMap.rotation = Math.PI / 2; laneMap.repeat.set(1.6, 9);
     const laneN = tex.floorN.clone(); laneN.needsUpdate = true; laneN.wrapS = laneN.wrapT = THREE.RepeatWrapping;
@@ -1016,53 +1024,97 @@ export class BowlingGame {
   _startFunnyClip(kind, clip, def) {
     const dur = Math.max(1.0, clip.dur || def.dur);
     const t0 = performance.now();
-    this.show = { kind, clipId: clip.id, clip, def, t0, t: 0, dur, usingVideo: false, phase: 'play', fadeT: 0, fadeDur: RETRO_FADE_SEC, inT: 0 };
+    this._showSeq = (this._showSeq || 0) + 1;
+    this.show = { kind, clipId: clip.id, clip, def, t0, t: 0, dur, usingVideo: false, phase: 'play', fadeT: 0, fadeDur: RETRO_FADE_SEC, inT: 0, token: this._showSeq, timers: [], playFailed: false, attempts: 0 };
     if (this.bannerPlane) this.bannerPlane.visible = false;   // v1.9.6: no Korean chip over the clip art
     this._drawShowFrame(kind, 0);
     this._buildFunnyVideo();
+    this._armFunnyClip(clip, clip.file + FUNNY_VER, 0);
+  }
+
+  /** v2.1.5 (#49949) — clear pending playback timers of a show (skip / stop / fade / superseded clip). */
+  _clearShowTimers(st) {
+    if (!st) return;
+    try { for (const t of (st.timers || [])) clearTimeout(t); } catch (_) {}
+    st.timers = [];
+  }
+
+  /** v2.1.5 (#49949) — robust one-shot MP4 start on desktop + iOS/iPad Safari:
+   *   wait for loadeddata/canplay (timeout) → play() → on reject retry once → safe typography fallback (never stuck).
+   *   Every callback is bound to the show token so a skipped / superseded clip can never leak into the next roll. */
+  _armFunnyClip(clip, url, attempt = 0) {
+    const st = this.show;
     const v = this.funnyVideo, tex = this.funnyTex;
-    if (!v || !tex) return;
-    const url = clip.file + FUNNY_VER;
-    try { v.onplaying = null; v.onended = null; v.onerror = null; v.pause(); } catch (_) {}
+    if (!st || !v || !tex || st.clipId !== clip.id || st.token !== this._showSeq) return;
+    const token = st.token;
+    const alive = () => this.show === st && st.token === token && st.phase === 'play' && !st.usingVideo;
+    st.attempts = attempt;
+    const later = (fn, ms) => { const id = setTimeout(() => { try { if (alive()) fn(); } catch (_) {} }, ms); st.timers.push(id); return id; };
+    try { v.onplaying = null; v.onended = null; v.onerror = null; } catch (_) {}
+    let fresh = false;
     try {
       if (v.getAttribute('data-clip') !== url) {
-        v.setAttribute('data-clip', url);
-        v.src = url;
-        try { v.load(); } catch (_) {}
+        v.setAttribute('data-clip', url); v.src = url; fresh = true; try { v.load(); } catch (_) {}
       } else {
         try { v.currentTime = 0; } catch (_) {}
+        if (v.ended || v.readyState < 2) { try { v.load(); } catch (_) {} fresh = true; }
       }
     } catch (_) {}
-    v.onplaying = () => {
-      const st = this.show;
-      if (!st || st.clipId !== clip.id || st.usingVideo || st.phase !== 'play') return;
-      if (performance.now() - t0 > 3500) return;   // started too late → let the typography card finish instead
-      st.usingVideo = true;
-      st.t0 = performance.now(); st.t = 0;
+    const va0 = (v.videoWidth && v.videoHeight) ? v.videoWidth / v.videoHeight : (clip.w / clip.h);
+    const na0 = this.monRect ? (this.monRect.w / this.monRect.h) : 1.568;
+    const fit = () => {
       // fit the retro clip (512×320 = 1.6:1) to the monitor glass (≈1.568:1) without stretching
-      const va = (v.videoWidth && v.videoHeight) ? v.videoWidth / v.videoHeight : (clip.w / clip.h);
-      const na = this.monRect ? (this.monRect.w / this.monRect.h) : 1.568;
-      if (va < na) { const r = va / na; tex.repeat.set(1, r); tex.offset.set(0, (1 - r) / 2); }
-      else if (va > na) { const r = na / va; tex.repeat.set(r, 1); tex.offset.set((1 - r) / 2, 0); }
+      const va = (v.videoWidth && v.videoHeight) ? v.videoWidth / v.videoHeight : va0;
+      if (va < na0) { const r = va / na0; tex.repeat.set(1, r); tex.offset.set(0, (1 - r) / 2); }
+      else if (va > na0) { const r = na0 / va; tex.repeat.set(r, 1); tex.offset.set((1 - r) / 2, 0); }
       else { tex.repeat.set(1, 1); tex.offset.set(0, 0); }
+    };
+    v.onplaying = () => {
+      if (!alive()) return;
+      if (performance.now() - st.t0 > 8000) return;   // far too late → keep the typography card instead
+      st.usingVideo = true; st.playFailed = false;
+      st.t0 = performance.now(); st.t = 0;
+      fit();
       this._swapMonTex(tex);
-      // v1.9.6 — the 34 retro clips carry their own title art; the floating Korean chip used to sit on the
-      // video's top-left corner. Keep the glass 100% clip while the video plays (result pop returns after).
-      if (this.bannerPlane) this.bannerPlane.visible = false;
+      if (this.bannerPlane) this.bannerPlane.visible = false;   // v1.9.6: clip art stays 100% unobstructed
     };
     v.onended = () => {
-      const st = this.show;
-      if (!st || st.clipId !== clip.id) return;
-      this._beginRetroFade(RETRO_FADE_SEC);
+      if (this.show !== st || st.token !== token || st.clipId !== clip.id) return;
+      if (st.phase === 'play') this._beginRetroFade(RETRO_FADE_SEC);
     };
-    try { const p = v.play(); if (p && p.catch) p.catch(() => {}); } catch (_) {}
+    const fail = (why) => {
+      if (!alive()) return;
+      if (attempt < 1) { later(() => this._armFunnyClip(clip, url, attempt + 1), 90); }
+      else {
+        st.playFailed = true;
+        try { console.warn('[bowling] retro clip could not start → typography fallback', clip.id, why && (why.name || why)); } catch (_) {}
+      }
+    };
+    v.onerror = () => fail('error');
+    const tryPlay = () => {
+      if (!alive()) return;
+      let p = null;
+      try { p = v.play(); } catch (e) { fail(e); return; }
+      if (p && typeof p.catch === 'function') p.catch((e) => fail(e));
+      later(() => { if (alive() && v.readyState < 2) fail('stalled'); }, 2400);
+    };
+    if (v.readyState >= 2) { tryPlay(); return; }
+    let done = false;
+    const once = () => {
+      if (done || !alive()) return; done = true;
+      try { v.removeEventListener('loadeddata', once); v.removeEventListener('canplay', once); } catch (_) {}
+      tryPlay();
+    };
+    try { v.addEventListener('loadeddata', once); v.addEventListener('canplay', once); } catch (_) {}
+    later(once, attempt === 0 ? 2600 : 3000);   // timeout → try play anyway (retry + safe fallback guard it)
   }
 
   /** v1.9 — freeze the clip's last frame on the monitor canvas and fade it to black over `dur` s. */
   _beginRetroFade(dur = RETRO_FADE_SEC) {
     const st = this.show; if (!st || st.phase === 'fade' || st.phase === 'in') return;
     st.phase = 'fade'; st.fadeT = 0; st.fadeDur = Math.max(0.08, Number(dur) || RETRO_FADE_SEC); st.inT = 0;
-    try { if (this.funnyVideo) { this.funnyVideo.onended = null; this.funnyVideo.onplaying = null; this.funnyVideo.pause(); } } catch (_) {}
+    this._clearShowTimers(st);
+    try { if (this.funnyVideo) { this.funnyVideo.onended = null; this.funnyVideo.onplaying = null; this.funnyVideo.onerror = null; this.funnyVideo.pause(); } } catch (_) {}
     this._swapMonTex(this.monTex);   // canvas takes over: frozen video frame → black
   }
 
@@ -1111,9 +1163,11 @@ export class BowlingGame {
 
   _stopShow() {
     if (!this.show) return;
-    const med = this.showMedia[this.show.kind];
+    const st = this.show;
+    this._clearShowTimers(st);
+    const med = this.showMedia[st.kind];
     if (med && med.type === 'video') { try { med.el.pause(); } catch (_) {} }
-    if (this.funnyVideo && this.show.clipId) { try { this.funnyVideo.onplaying = null; this.funnyVideo.onended = null; this.funnyVideo.pause(); } catch (_) {} }
+    if (this.funnyVideo && st.clipId) { try { this.funnyVideo.onplaying = null; this.funnyVideo.onended = null; this.funnyVideo.onerror = null; this.funnyVideo.pause(); } catch (_) {} }
     this.show = null;
     if (this.bannerPlane) this.bannerPlane.visible = false;
     this._swapMonTex(this.monTex);
@@ -1536,7 +1590,8 @@ export class BowlingGame {
     if (st.phase === 'play' || st.phase === 'fade') {
       // v1.9: tap = short fade (0.22 s) from the current frame straight back to the score board
       st.phase = 'in'; st.inT = 0.10;
-      try { if (this.funnyVideo) { this.funnyVideo.onended = null; this.funnyVideo.onplaying = null; this.funnyVideo.pause(); } } catch (_) {}
+      this._clearShowTimers(st);
+      try { if (this.funnyVideo) { this.funnyVideo.onended = null; this.funnyVideo.onplaying = null; this.funnyVideo.onerror = null; this.funnyVideo.pause(); } } catch (_) {}
       this._swapMonTex(this.monTex);
       if (this.bannerPlane) this.bannerPlane.visible = false;
       // v1.9.6 — skipped clip: don't keep the camera parked on the score board for the full clip length
@@ -1678,6 +1733,9 @@ export class BowlingGame {
     if (!res) return;
     try {
       this.rules.applyState(res.rules);
+      // v2.1.5 (#49987) — the remote clip's streak must be read for the player who actually rolled (not a stale
+      // local ctx): the thrower sends its player + frame with the result.
+      if (res.player !== undefined) this._lastRollCtx = { p: res.player | 0, f: res.frame !== undefined ? (res.frame | 0) : this.rules.frame };
       this.physics.removePins(res.fallen || []);
       const out = {
         ...res.out, pins: res.pins | 0, frameOver: !!res.out.frameOver, gameOver: !!res.out.gameOver, gameEnd: !!res.out.gameEnd,
@@ -1719,7 +1777,7 @@ export class BowlingGame {
         this._paintMonitor();
         const c = this.monCtx; c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = `rgba(0,0,0,${(1 - k).toFixed(3)})`;
         c.fillRect(0, 0, this.monCanvas.width, this.monCanvas.height); this.monTex.needsUpdate = true;
-        if (k >= 1) { this.show = null; if (this.bannerPlane) this.bannerPlane.visible = false; this._paintMonitor(); this._firePendingGameOver(); }
+        if (k >= 1) { this._clearShowTimers(st); this.show = null; if (this.bannerPlane) this.bannerPlane.visible = false; this._paintMonitor(); this._firePendingGameOver(); }
       } else if (st.phase === 'text') {
         st.t = (performance.now() - st.t0) / 1000;
         if (st.t >= st.dur) { this._stopShow(); this._paintMonitor(); this._firePendingGameOver(); }
@@ -1729,9 +1787,11 @@ export class BowlingGame {
         if (st.usingVideo) {
           this._drawBanner(st.kind, st.t, st.def);
           if (st.t >= st.dur + 0.25) this._beginRetroFade(RETRO_FADE_SEC);   // safety net if 'ended' never fired
-        } else if (st.t >= st.dur + 0.6) {
-          // the clip never started playing (network / codec) → drop the placeholder and let the score board return
-          this._stopShow(); this._paintMonitor(); this._firePendingGameOver();
+        } else if (st.playFailed || st.t >= 7.0) {
+          // v2.1.5: retries exhausted (network / codec) → safe typography fallback, never a frozen frame
+          if (st.playFailed && st.t >= st.dur + 0.6 || st.t >= 8.5) {
+            this._stopShow(); this._paintMonitor(); this._firePendingGameOver();
+          } else this._drawShowFrame(st.kind, st.t);
         } else this._drawShowFrame(st.kind, st.t);
       }
     }
@@ -1954,17 +2014,28 @@ export class BowlingGame {
     if (!this.ballGroup.visible) return;
     if (!b) return;
     const t = b.body.translation(), r = b.body.rotation();
-    const inPit = this.physics.ballState.inPit || t.z < LANE.pitStart - 0.05;
-    if (inPit) { this.ballGroup.visible = false; if (this.ballShadow) this.ballShadow.visible = false; return; }
+    // v2.1.5 (#49976) — the ball is NOT hidden when it passes the pin deck. It keeps rolling on inertia off the
+    // deck end and only disappears once it has really dropped deep into the pit (centre y < −0.63, ~0.5 m below
+    // the deck line). A gutter ball falls through the open chute into the same deep pit and hides the same way.
+    if (t.y < BALL_HIDE_Y) {
+      this.ballGroup.visible = false;
+      if (this.ballShadow) this.ballShadow.visible = false;
+      this._ballPitDropT = 0;
+      return;
+    }
+    this._ballPitDropT = (this.physics.ballState.inPit || t.y < BALL_R - 0.02) ? ((this._ballPitDropT || 0) + (dt || 0)) : 0;
     this.ballGroup.visible = true;
     this.ballMesh.position.set(t.x, t.y, t.z);
     this.ballMesh.quaternion.set(r.x, r.y, r.z, r.w);
     if (this.ballShadow) {
-      this.ballShadow.visible = true;
-      this.ballShadow.position.set(t.x, 0.0075, t.z);
-      const h = clamp(1 - (t.y - BALL_R) * 3.0, 0.55, 1);
-      this.ballShadow.scale.setScalar(h);
-      this.ballShadow.material.opacity = 0.9 * h;
+      const onFloor = t.y >= BALL_R - 0.03 && !this.physics.ballState.inGutter && t.z > LANE.pitStart;
+      this.ballShadow.visible = onFloor;
+      if (onFloor) {
+        this.ballShadow.position.set(t.x, 0.0075, t.z);
+        const h = clamp(1 - (t.y - BALL_R) * 3.0, 0.55, 1);
+        this.ballShadow.scale.setScalar(h);
+        this.ballShadow.material.opacity = 0.9 * h;
+      }
     }
   }
 
@@ -1990,7 +2061,7 @@ export class BowlingGame {
           this._lastRollCtx = { p: cTurn, f: cFrame };
           const kind = this._pickShowKind(out, pinsDown, standingAfter);
           const res = {
-            seq: this.shotSeq, pins: pinsDown, foul, fallen, standing: standingAfter, kind,
+            seq: this.shotSeq, pins: pinsDown, foul, fallen, standing: standingAfter, kind, player: cTurn, frame: cFrame,
             out: { strike: !!out.strike, spare: !!out.spare, gutter: !!out.gutter, foul: !!out.foul, frameOver: !!out.frameOver, gameOver: !!out.gameOver, gameEnd: !!out.gameEnd, message: out.message || '' },
             rules: this.rules.serialize(),
           };
@@ -2015,60 +2086,20 @@ export class BowlingGame {
   }
 
   _pickShowKind(out, pinsDown, standingAfter) {
-    let kind = null;
     const ctx = this._lastRollCtx;
-    if (out.foul) return 'foul';               // v1.9: the referee FOUL clip (0 pins, re-spot)
-    if (out.strike) {
-      const streak = this.rules.strikeStreak(ctx ? ctx.p : this.rules.turn);
-      kind = streak >= 3 ? 'turkey' : streak === 2 ? 'double' : 'strike';
-      if (this._isBeerFrame()) kind = 'beer';  // team league: last team bowler strikes after the others missed
-      if (this._isCleanGame(ctx ? ctx.p : this.rules.turn, out)) kind = 'clean';   // 10 frames, zero open frames
-    } else if (out.spare) {
-      kind = 'spare';
-      if (this._isCleanGame(ctx ? ctx.p : this.rules.turn, out)) kind = 'clean';
-    } else if (out.gutter) kind = 'gutter';
-    else if (out.split || (this.rules.mode === 'classic' && pinsDown > 0 && standingAfter.length > 0 && BowlingRules.isSplit(standingAfter))) kind = 'split';
-    else kind = 'open';                        // v1.6: every ordinary 1–9 pin roll gets an OPEN clip too
-    return kind;
+    const p = ctx ? ctx.p : this.rules.turn;
+    return pickShowKind(out, pinsDown, standingAfter, this.rules, p, {
+      isBeerFrame: () => this._isBeerFrame(),
+      isCleanGame: (pp, o) => this._isCleanGame(pp, o),
+    });
   }
 
   /** v1.9 — beer frame (team league): this team's other members have all bowled this frame without a strike
-   *  and the current bowler just struck. */
-  _isBeerFrame() {
-    try {
-      const r = this.rules, ctx = this._lastRollCtx;
-      if (!r || !r.isTeam || !ctx || !r.teamOf) return false;
-      const team = r.teamOf[ctx.p]; if (team === undefined || team < 0) return false;
-      const mem = r.teamMembers(team);
-      if (mem.length < 2) return false;
-      let others = 0;
-      for (const m of mem) {
-        if (m === ctx.p) continue;
-        const fr = (r.rolls[m] && r.rolls[m][ctx.f]) || [];
-        if (!fr.length) return false;           // a team-mate still has to bowl this frame → not the beer frame
-        if (fr[0] === 10) return false;         // a team-mate already struck
-        others++;
-      }
-      return others === mem.length - 1;
-    } catch (_) { return false; }
-  }
+   *  and the current bowler just struck. v2.1.5: logic lives in bowl-outcome.js (isBeerFrame) — unit-tested. */
+  _isBeerFrame() { return isBeerFrame(this.rules, this._lastRollCtx); }
 
-  /** v1.9 — clean game: the just-finished 10-frame game of player `p` had no open frame. */
-  _isCleanGame(p, out) {
-    try {
-      const r = this.rules;
-      if (!r || r.mode !== 'classic' || !out || !out.gameEnd) return false;
-      const archived = (r.gameRolls && r.gameRolls.length) ? r.gameRolls[r.gameRolls.length - 1].rolls : null;
-      const src = archived || r.rolls;
-      const row = (src && src[p]) || r.rolls[p]; if (!row) return false;
-      for (let f = 0; f < 10; f++) {
-        const fr = row[f] || []; if (!fr.length) return false;
-        const closed = fr[0] === 10 || (fr.length >= 2 && fr[0] + fr[1] === 10);
-        if (!closed) return false;
-      }
-      return true;
-    } catch (_) { return false; }
-  }
+  /** v1.9 — clean game: the just-finished 10-frame game of player `p` had no open frame. v2.1.5: bowl-outcome.js. */
+  _isCleanGame(p, out) { return isCleanGame(this.rules, p, out); }
 
   _presentOutcome(out, fallen, standingAfter, kind) {
     const a = this.app.audio;
@@ -2090,11 +2121,8 @@ export class BowlingGame {
     }
     if (kind) {
       // v1.9: exact retro clip for this roll — streak count, remaining pins (7-10 split → ACES), or special event
-      const showOpts = {};
-      if (kind === 'turkey') showOpts.streak = this.rules.strikeStreak(this._lastRollCtx ? this._lastRollCtx.p : this.rules.turn);
-      if (kind === 'split' || (kind === 'open' || kind === 'spare')) showOpts.standing = (standingAfter || []).slice();
-      if (kind === 'clean') showOpts.special = 'clean';
-      if (kind === 'beer') showOpts.special = 'beer';
+      // v2.1.5: showOptionsFor() lives in bowl-outcome.js (unit-tested 1:1 with the clip picker)
+      const showOpts = showOptionsFor(kind, this.rules, this._lastRollCtx ? this._lastRollCtx.p : this.rules.turn, standingAfter);
       this._startShow(kind, showOpts);
       showDur = this.show ? this.show.dur : SHOW_DEF[kind].dur;
       const list = CRT_SOUNDS[kind] || (kind === 'clean' ? ['jingle_turkey'] : kind === 'beer' ? ['jingle_strike'] : []);
@@ -2892,17 +2920,45 @@ export class BowlingGame {
    *    OutputPass runs ACES tone mapping over the final frame no matter what a material's toneMapped flag says,
    *    which bleached the saturated 512×320 retro clips into pale beige. A plain render honours the screen's
    *    toneMapped:false → the clip's own sRGB colours land on the glass 1:1, punchy and sharp. */
+  /** v2.1.5 (#49938) — shadow-map budget: shadow maps only re-render when something that casts a shadow moved
+   *  (ball on the approach, a rolling/raked pin, camera-independent lights). During the aim hold and the monitor
+   *  clip zoom the scene is static → the two shadow passes (key dir + deck spot) are skipped completely. */
+  _shadowBudget(renderer) {
+    try {
+      const sm = renderer.shadowMap;
+      if (sm.autoUpdate) sm.autoUpdate = false;          // we drive shadow updates explicitly from here on
+      const dyn = (this.state === 'rolling' || this.state === 'impact' || this.state === 'pinsetter' || this.pinsetter || this.ballReturn || this.state === 'swing');
+      let sig = (this.gfxHigh ? 1 : 0) * 1000003 + (dyn ? ++this._shadowSig : 0);
+      if (!dyn) {
+        const b = this.ballMesh;
+        if (b) sig += Math.round(b.position.x * 4000) * 7 + Math.round(b.position.y * 4000) * 13 + Math.round(b.position.z * 4000) * 17;
+        sig += (this._gfxShadowStamp = this._gfxShadowStamp || 0);
+      }
+      if (sig !== this._shadowLast || (this._shadowWarm = (this._shadowWarm || 0) + 1) < 4) { sm.needsUpdate = true; this._shadowLast = sig; }
+    } catch (_) {}
+  }
+
   render(renderer) {
     const shot = !!(this.zoom || this.show);
     this._setShotOcclusion(shot);
     const composerOn = !shot && !!this.composer && this.gfxHigh !== false && !this.bloomBroken;
     // v2.0: 반사 패스 전에 메인 컴포저 렌더로 머티리얼 프로그램을 먼저 정상 컴파일해 둔다.
     // (첫 프레임부터 거울 카메라로 씬을 먼저 그리면 일부 렌더러에서 머티리얼 program이 깨진 상태로 캐시된다)
-    const planarOn = composerOn && this._composerWarm && this.planarRefl && this.planarRefl.enabled;
+    // v2.1.5 (#49938): the half-res planar reflection re-renders the whole scene — while the alley is calm
+    // (aim hold / monitor clip) it refreshes every 2nd frame (30 Hz); during the roll / impact it stays 60 Hz.
+    const busy = (this.state === 'rolling' || this.state === 'impact');
+    this._reflFrame = (this._reflFrame || 0) + 1;
+    const reflDue = busy || (this._reflFrame % 2 === 0);
+    const planarOn = composerOn && this._composerWarm && this.planarRefl && this.planarRefl.enabled && reflDue;
     if (planarOn) {
       try { this.planarRefl.update(renderer, this.scene, this.camera); }
       catch (e) { console.warn('[bowling] planar reflection failed — off', e); try { this.planarRefl.enabled = false; this.planarRefl.mesh.visible = false; } catch (_) {} }
-    } else if (this.planarRefl) this.planarRefl.mesh.visible = false;
+    } else if (this.planarRefl) {
+      if (!composerOn || !this.planarRefl.enabled) this.planarRefl.mesh.visible = false;
+      // calm skipped frame: keep the previous reflection overlay visible (its RT still holds the last mirror image)
+      else if (this.planarRefl.mesh.visible !== true) this.planarRefl.mesh.visible = true;
+    }
+    this._shadowBudget(renderer);
     if (composerOn) {
       try {
         if (this.cinemaPass) this.cinemaPass.uniforms.uTime.value = (typeof performance !== 'undefined' ? performance.now() : 0) * 0.001;
@@ -3211,6 +3267,7 @@ export class BowlingGame {
   /** v1.5 graphics quality (높음/낮음) — instant, no reload. v1.7: bloom + cinematic pass + dust/cone toggle too. */
   setGfxQuality(high) {
     this.gfxHigh = !!high;
+    this._gfxShadowStamp = (this._gfxShadowStamp || 0) + 1000000;   // v2.1.5: next frame refreshes the shadow maps
     if (this.bloomPass) this.bloomPass.enabled = this.gfxHigh;
     this._applyGfxV17();
     // v2.0: 그래픽 낮음 → 실시간 평면 반사 자동 OFF

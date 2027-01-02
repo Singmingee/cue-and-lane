@@ -16,16 +16,23 @@ export const ENV_FILES = {
 };
 
 export const PBR_FILES = {
-  feltColor: 'felt_color.jpg', feltNormal: 'felt_normal.jpg', feltRough: 'felt_rough.jpg',
-  walnutColor: 'walnut_color.jpg', walnutNormal: 'walnut_normal.jpg', walnutRough: 'walnut_rough.jpg',
-  leatherColor: 'leather_color.jpg', leatherNormal: 'leather_normal.jpg', leatherRough: 'leather_rough.jpg',
-  brickColor: 'brick_color.jpg', brickNormal: 'brick_normal.jpg', brickRough: 'brick_rough.jpg',
-  floorColor: 'floor_color.jpg', floorNormal: 'floor_normal.jpg', floorRough: 'floor_rough.jpg',
-  mapleColor: 'maple_color.jpg', mapleNormal: 'maple_normal.jpg', mapleRough: 'maple_rough.jpg',
+  // v2.1.5 (#49938): the textures each scene really uses are WebP q90 (visually lossless at 1024², 65–80 % smaller)
+  feltColor: 'felt_color.webp', feltNormal: 'felt_normal.webp', feltRough: 'felt_rough.jpg',
+  walnutColor: 'walnut_color.webp', walnutNormal: 'walnut_normal.webp', walnutRough: 'walnut_rough.webp',
+  leatherColor: 'leather_color.webp', leatherNormal: 'leather_normal.webp', leatherRough: 'leather_rough.jpg',
+  brickColor: 'brick_color.webp', brickNormal: 'brick_normal.webp', brickRough: 'brick_rough.jpg',
+  floorColor: 'floor_color.webp', floorNormal: 'floor_normal.jpg', floorRough: 'floor_rough.jpg',
+  mapleColor: 'maple_color.webp', mapleNormal: 'maple_normal.jpg', mapleRough: 'maple_rough.jpg',
   oilMask: 'oil_pattern_mask.png',
-  ballScratch: 'ball_scratch_roughness.png',
-  pinWear: 'pin_wear_roughness.png',
+  ballScratch: 'ball_scratch_roughness.webp',
+  pinWear: 'pin_wear_roughness.webp',
 };
+/** v2.1.5 (#49938) — only the textures a sport's scene actually binds are fetched (lazy, per sport). */
+export const SPORT_TEXTURES = {
+  pool: ['feltColor', 'feltNormal', 'walnutColor', 'walnutNormal', 'walnutRough', 'leatherColor', 'leatherNormal', 'brickColor', 'brickNormal', 'floorColor', 'ballScratch'],
+  bowl: ['mapleColor', 'pinWear', 'ballScratch'],
+};
+export const SPORT_KEYS = { pool: ['pool'], bowl: ['bowl'] };
 const COLOR_KEYS = new Set(['feltColor', 'walnutColor', 'leatherColor', 'brickColor', 'floorColor', 'mapleColor']);
 const CLAMP_KEYS = new Set(['oilMask']);
 const TEX_DIR = './assets/textures/';
@@ -101,20 +108,21 @@ async function loadEnv(renderer, kind, file) {
  * v2.0 부트스트랩: HDRI 2종 + CC0 PBR 텍스처 세트 로드.
  * @returns {Promise<{env:{pool:object,bowl:object}, textures:Object<string,THREE.Texture|null>, meta:object}>}
  */
-export async function loadPbrAssets(renderer, { onProgress = null } = {}) {
+export async function loadPbrAssets(renderer, { onProgress = null, sport = 'all' } = {}) {
   const report = (frac, label) => { try { if (onProgress) onProgress(Math.max(0, Math.min(1, frac)), label || ''); } catch (_) {} };
   const maxAniso = Math.min(8, (renderer && renderer.capabilities && renderer.capabilities.getMaxAnisotropy()) || 4);
+  const envKinds = sport === 'pool' ? ['pool'] : sport === 'bowl' ? ['bowl'] : ['pool', 'bowl'];
+  const texKeys = sport === 'pool' ? SPORT_TEXTURES.pool.slice() : sport === 'bowl' ? SPORT_TEXTURES.bowl.slice() : Object.keys(PBR_FILES);
   report(0, '환경광 불러오는 중');
-  const envPoolP = loadEnv(renderer, 'pool', ENV_FILES.pool);
-  const envBowlP = loadEnv(renderer, 'bowl', ENV_FILES.bowl);
-  report(0.25, '환경광 불러오는 중');
+  const envJobs = {};
+  for (const k of envKinds) envJobs[k] = loadEnv(renderer, k, ENV_FILES[k]);
+  report(0.2, '환경광 불러오는 중');
 
   const tl = new THREE.TextureLoader();
-  const keys = Object.keys(PBR_FILES);
   let done = 0;
   const textures = {};
   const status = {};
-  const jobs = keys.map(async (key) => {
+  const jobs = texKeys.map(async (key) => {
     const file = TEX_DIR + PBR_FILES[key];
     try {
       const t = await withTimeout(tl.loadAsync(file), 20000, file);
@@ -128,19 +136,21 @@ export async function loadPbrAssets(renderer, { onProgress = null } = {}) {
       console.warn('[pbr] texture missing → procedural fallback:', key, file);
     }
     done++;
-    report(0.25 + 0.75 * (done / keys.length), '텍스처 준비');
+    report(0.2 + 0.65 * (done / Math.max(1, texKeys.length)), '텍스처 준비');
   });
   await Promise.all(jobs);
-  const [pool, bowl] = await Promise.all([envPoolP, envBowlP]);
+  const env = {};
+  for (const k of envKinds) env[k] = await envJobs[k];
   report(1, '환경광 준비 완료');
   return {
-    env: { pool, bowl },
+    env,
     textures,
     meta: {
-      env: { pool: pool.source, bowl: bowl.source, files: ENV_FILES },
+      env: Object.fromEntries(envKinds.map((k) => [k, env[k].source])), files: ENV_FILES,
       textures: status,
-      loaded: keys.filter((k) => status[k] === 'ok').length,
-      total: keys.length,
+      loaded: texKeys.filter((k) => status[k] === 'ok').length,
+      total: texKeys.length,
+      sport,
     },
   };
 }

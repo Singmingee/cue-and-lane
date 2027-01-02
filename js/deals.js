@@ -11,9 +11,9 @@
  *     할인율은 (날짜 + 품목)의 결정적 함수 → 공통 칭호가 어느 종목에서 뽑혀도 같은 날 같은 가격.
  *   · 실제 구매 차감(account.js buySkin / buyTitle)도 같은 함수(dealFor → dealPrice)로 계산해 UI·저장이 100% 일치.
  */
-import { kstDateKey } from './progression.js?v=2.1.0';
-import { CUE_SKINS, BALL_SKINS, isModelSkin } from './skins.js?v=2.1.0';
-import { TITLE_LIST, TITLE_RARITY } from './titles.js?v=2.1.0';
+import { kstDateKey } from './progression.js?v=2.1.5';
+import { CUE_SKINS, BALL_SKINS, isModelSkin } from './skins.js?v=2.1.5';
+import { TITLE_LIST, TITLE_RARITY } from './titles.js?v=2.1.5';
 
 export const DEAL_PCTS = [20, 25, 30, 35, 40];
 export const DEAL_MIN = 2;

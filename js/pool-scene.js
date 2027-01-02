@@ -4,16 +4,16 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
-import { PoolPhysics, makePocketTable, makeCaromTable, powerToSpeed, speedToPower } from './pool-physics.js?v=2.1.0';
-import { PoolRules, chooseAIShot, POOL_MODES, POCKET_LABELS as POCKET_NAMES, isSolid, isStripe } from './pool-rules.js?v=2.1.0';
-import { CUE_SKINS, findSkin } from './skins.js?v=2.1.0';
+import { PoolPhysics, makePocketTable, makeCaromTable, powerToSpeed, speedToPower } from './pool-physics.js?v=2.1.5';
+import { PoolRules, chooseAIShot, POOL_MODES, POCKET_LABELS as POCKET_NAMES, isSolid, isStripe } from './pool-rules.js?v=2.1.5';
+import { CUE_SKINS, findSkin } from './skins.js?v=2.1.5';
 import { EffectComposer } from '../vendor/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from '../vendor/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from '../vendor/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from '../vendor/jsm/postprocessing/OutputPass.js';
-import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=2.1.0';
-import { tiled } from './pbr-env.js?v=2.1.0';
-import { spatialFromCamera, hapticPatternFor } from './audio.js?v=2.1.0';
+import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=2.1.5';
+import { tiled } from './pbr-env.js?v=2.1.5';
+import { spatialFromCamera, hapticPatternFor } from './audio.js?v=2.1.5';
 
 export const FELT_Y = 0.7614; // measured felt surface height of pool_table.glb (metres)
 // v1.2 cue power curve lives in pool-physics.js (powerToSpeed / speedToPower) so Node tests can import it
@@ -1154,8 +1154,28 @@ export class PoolGame {
     } catch (_) {}
   }
 
+  /** v2.1.5 (#49938) — shadow-map budget: the hero spot's 2K shadow map only re-renders while balls / the cue
+   *  are moving (strike / roll / sinking). Sitting in aim the table is static → the shadow pass is skipped. */
+  _shadowBudget(renderer) {
+    try {
+      const sm = renderer.shadowMap;
+      if (sm.autoUpdate) sm.autoUpdate = false;
+      const dyn = (this.state === 'rolling' || this.state === 'striking' || this.state === 'strike' || (this.sinking && this.sinking.length) || this.cueAnim);
+      let sig = (this.gfxHigh ? 1 : 0) * 1000003 + (dyn ? ++this._shadowSig : 0);
+      if (!dyn) {
+        for (let i = 0; i < this.balls.length; i++) {
+          const m = this.balls[i] && this.balls[i].mesh; if (!m) continue;
+          sig += Math.round(m.position.x * 3000) * 7 + Math.round(m.position.z * 3000) * 11 + Math.round(m.position.y * 3000) * 3;
+        }
+        sig += (this._gfxShadowStamp = this._gfxShadowStamp || 0);
+      }
+      if (sig !== this._shadowLast || (this._shadowWarm = (this._shadowWarm || 0) + 1) < 4) { sm.needsUpdate = true; this._shadowLast = sig; }
+    } catch (_) {}
+  }
+
   /** Render through the cinematic composer when graphics are HIGH; plain renderer otherwise (or on any failure). */
   render(renderer) {
+    this._shadowBudget(renderer);
     if (this.composer && this.gfxHigh !== false && !this.cinemaBroken) {
       try {
         if (this.cinemaPass) this.cinemaPass.uniforms.uTime.value = (typeof performance !== 'undefined' ? performance.now() : 0) * 0.001;
@@ -2574,6 +2594,7 @@ export class PoolGame {
   /** v1.5 graphics quality (높음/낮음) — applied instantly without reload. v1.7: cinematic pass / dust / cones toggle too. */
   setGfxQuality(high) {
     this.gfxHigh = !!high;
+    this._gfxShadowStamp = (this._gfxShadowStamp || 0) + 1000000;   // v2.1.5: next frame refreshes the shadow map
     // v1.7: low graphics turns the vignette+grain pass and the volumetric layer OFF (plain render, zero cost)
     try { if (this.cinemaPass) this.cinemaPass.enabled = this.gfxHigh; } catch (_) {}
     try { if (this.bloomPass) this.bloomPass.enabled = this.gfxHigh; } catch (_) {}

@@ -7,11 +7,11 @@
  *   v2.0.5 (#49651): 칭호 tab (36 CC0 banner titles) + 오늘의 할인 popup (KST date seed, 20~40% OFF,
  *                   today's-deal price is the exact price the store deducts).
  */
-import { store, profileAverages, freshProfile } from './account.js?v=2.1.0';
-import { skinList, findSkin, is3DShopSkin } from './skins.js?v=2.1.0';
-import { TITLE_LIST, TITLE_RARITY, findTitle, titleBadgeHtml, titleCondition, titleImg } from './titles.js?v=2.1.0';
-import { getDailyDeals, allDailyDeals, dealFor, isTicketHidden, setTicketHidden } from './deals.js?v=2.1.0';
-import { kstDateKey } from './progression.js?v=2.1.0';
+import { store, profileAverages, freshProfile } from './account.js?v=2.1.5';
+import { skinList, findSkin, is3DShopSkin } from './skins.js?v=2.1.5';
+import { TITLE_LIST, TITLE_RARITY, findTitle, titleBadgeHtml, titleCondition, titleImg } from './titles.js?v=2.1.5';
+import { getDailyDeals, allDailyDeals, dealFor, isTicketHidden, setTicketHidden } from './deals.js?v=2.1.5';
+import { kstDateKey } from './progression.js?v=2.1.5';
 
 const $ = (id) => document.getElementById(id);
 const show = (el) => el && el.classList.remove('hidden');
@@ -180,7 +180,7 @@ function skinCardHtml(skin, p, kind) {
   const owned = p.owned[kind].includes(skin.id);
   const eq = p.equipped[kind] === skin.id;
   const { pct } = priceToday(kind, skin.id, skin.price);
-  const media = `<img class="skin-thumb" src="${skin.thumb}?v=2.1.0" alt="${esc(skin.name)}" loading="lazy" decoding="async" draggable="false"${skin.author ? ` title="${esc(skin.name)} — ${esc(skin.author)} (${esc(skin.license || 'CC BY 4.0')})"` : ''}/>`;
+  const media = `<img class="skin-thumb" src="${skin.thumb}?v=2.1.5" alt="${esc(skin.name)}" loading="lazy" decoding="async" draggable="false"${skin.author ? ` title="${esc(skin.name)} — ${esc(skin.author)} (${esc(skin.license || 'CC BY 4.0')})"` : ''}/>`;
   return `<div class="skin-card real3d${eq ? ' equipped' : ''}${owned ? ' owned' : ''}" data-id="${skin.id}" data-kind="${kind}">
     <div class="skin-stage">${media}${pct ? `<span class="deal-tag">오늘의 할인 -${pct}%</span>` : ''}</div>
     <div class="skin-top"><b class="skin-name">${esc(skin.name)}</b><span class="skin-tier">${esc(skin.tier)}</span></div>
@@ -275,7 +275,7 @@ function dealCardHtml(d, p) {
   const equipped = d.kind === 'title' ? p.equippedTitle === d.id : p.equipped[d.kind] === d.id;
   const art = d.artType === 'banner'
     ? `<div class="deal-banner ${d.rarity ? TITLE_RARITY[d.rarity].cls : ''}">${titleBadgeHtml(d.id, { size: 'lg' })}</div>`
-    : `<img class="deal-thumb" src="${d.art}?v=2.1.0" alt="${esc(d.name)}" loading="lazy" decoding="async" draggable="false"/>`;
+    : `<img class="deal-thumb" src="${d.art}?v=2.1.5" alt="${esc(d.name)}" loading="lazy" decoding="async" draggable="false"/>`;
   const poor = p.coins < d.price;
   let btn;
   if (equipped) btn = `<button class="skin-btn equipped" disabled><svg class="ic"><use href="#i-check"/></svg><span>장착 중</span></button>`;
@@ -378,7 +378,7 @@ function dealTicketHtml(sport, d, p) {
   const equipped = d.kind === 'title' ? p.equippedTitle === d.id : (p.equipped[d.kind] === d.id);
   const art = d.artType === 'banner'
     ? `<span class="ldt-banner ${d.rarity ? TITLE_RARITY[d.rarity].cls : ''}">${titleBadgeHtml(d.id, { size: 'sm' })}</span>`
-    : `<img class="ldt-thumb" src="${d.art}?v=2.1.0" alt="" loading="lazy" decoding="async" draggable="false"/>`;
+    : `<img class="ldt-thumb" src="${d.art}?v=2.1.5" alt="" loading="lazy" decoding="async" draggable="false"/>`;
   const more = getDailyDeals(todayKey(), sport).length - 1;
   const state = equipped ? '<em class="ldt-owned">장착 중</em>' : owned ? '<em class="ldt-owned">보유 중</em>' : '';
   return `<aside class="lobby-deal-ticket ${sport}" id="${pre}-deal-ticket" data-sport="${sport}" data-kind="${d.kind}" data-id="${d.id}" aria-label="오늘의 할인 ${esc(d.name)}">` +

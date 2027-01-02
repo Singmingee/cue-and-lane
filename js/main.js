@@ -3,21 +3,21 @@
  * redesign UI wiring, in-game HUD, online rooms over Firebase RTDB, toasts.
  */
 import * as THREE from 'three';
-import { loadPbrAssets } from './pbr-env.js?v=2.1.0';
-import { AudioManager, JINGLE_VOL, setHapticsEnabled, HAPTIC_KEY } from './audio.js?v=2.1.0';
-import { CRT } from './crt.js?v=2.1.0';
-import { PoolGame } from './pool-scene.js?v=2.1.0';
-import { BowlingGame } from './bowling-scene.js?v=2.1.0';
-import { HubStage } from './hub.js?v=2.1.0';
-import { POOL_MODES } from './pool-rules.js?v=2.1.0';
-import * as Net from './net.js?v=2.1.0';
-import { store as accountStore } from './account.js?v=2.1.0';
-import { initAccountUI, refreshAccountUI, applyTitleBanners } from './account-ui.js?v=2.1.0';
-import { initAdmin } from './admin.js?v=2.1.0';
-import { initProgressionUI, refreshProgressUI, maybeShowWhatsNew } from './progression-ui.js?v=2.1.0';
-import { Presence } from './presence.js?v=2.1.0';
-import { titleBadgeHtml } from './titles.js?v=2.1.0';
-import { countBowlingMarks } from './account.js?v=2.1.0';
+import { loadPbrAssets } from './pbr-env.js?v=2.1.5';
+import { AudioManager, JINGLE_VOL, setHapticsEnabled, HAPTIC_KEY } from './audio.js?v=2.1.5';
+import { CRT } from './crt.js?v=2.1.5';
+import { PoolGame } from './pool-scene.js?v=2.1.5';
+import { BowlingGame } from './bowling-scene.js?v=2.1.5';
+import { HubStage } from './hub.js?v=2.1.5';
+import { POOL_MODES } from './pool-rules.js?v=2.1.5';
+import * as Net from './net.js?v=2.1.5';
+import { store as accountStore } from './account.js?v=2.1.5';
+import { initAccountUI, refreshAccountUI, applyTitleBanners } from './account-ui.js?v=2.1.5';
+import { initAdmin } from './admin.js?v=2.1.5';
+import { initProgressionUI, refreshProgressUI, maybeShowWhatsNew } from './progression-ui.js?v=2.1.5';
+import { Presence } from './presence.js?v=2.1.5';
+import { titleBadgeHtml } from './titles.js?v=2.1.5';
+import { countBowlingMarks } from './account.js?v=2.1.5';
 
 const $ = (id) => document.getElementById(id);
 const show = (el) => el && el.classList.remove('hidden');
@@ -333,6 +333,88 @@ const loadingCtl = {
 window.__loading = { pct: 0, target: 0, visible: true, stage: '' };
 window.__loadingCtl = loadingCtl;
 
+/* ============================== v2.1.5 — lazy per-sport asset loading (#49938) ============================== */
+const assetState = { pbr: { pool: null, bowl: null }, poolP: null, bowlP: null };
+// v2.1.5: base textures (felt / wood / floor) — WebP, loaded lazily with the pool scene
+const LEGACY_TEX = [
+  ['felt', 'assets/tex/felt_color.webp', true], ['feltN', 'assets/tex/felt_normal.webp', false],
+  ['wood', 'assets/tex/wood_color.webp', true], ['woodN', 'assets/tex/wood_normal.webp', false],
+  ['floor', 'assets/tex/floor_color.webp', true], ['floorN', 'assets/tex/floor_normal.webp', false],
+];
+async function loadLegacyTextures(onProgress) {
+  const tl = new THREE.TextureLoader();
+  let done = 0;
+  await Promise.all(LEGACY_TEX.map(async ([name, url, srgb]) => {
+    if (app.textures[name]) { done++; return; }
+    try {
+      const t = await tl.loadAsync(url);
+      t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.anisotropy = Math.min(8, renderer_maxAniso());
+      app.textures[name] = t;
+    } catch (e) { console.warn('[tex] legacy fallback texture missing:', name, url); }
+    done++; try { onProgress && onProgress(done / LEGACY_TEX.length); } catch (_) {}
+  }));
+}
+function renderer_maxAniso() { try { return app.maxAniso || (app.renderer && app.renderer.capabilities.getMaxAnisotropy()) || 4; } catch (_) { return 4; } }
+async function ensurePbrFor(sport, onProgress) {
+  if (assetState.pbr[sport]) return assetState.pbr[sport];
+  const res = await loadPbrAssets(app.renderer, { sport, onProgress });
+  assetState.pbr[sport] = res;
+  app.envMaps = app.envMaps || {};
+  app.envMaps[sport] = res.env[sport];
+  app.pbr = app.pbr || {};
+  Object.assign(app.pbr, res.textures);
+  app.envMap = app.envMap || (app.envMaps[sport] && app.envMaps[sport].texture) || null;
+  window.__pbr = Object.assign(window.__pbr || {}, res.meta);
+  return res;
+}
+/** First entry to 당구: pool HDRI + its PBR/base textures + 3 GLBs (progress on the shared gold gauge). */
+function ensurePool() {
+  if (pool && pool.ready) return Promise.resolve(pool);
+  if (assetState.poolP) return assetState.poolP;
+  assetState.poolP = (async () => {
+    loadingCtl.show('당구대 불러오는 중'); loadingCtl.set(4, '환경광 불러오는 중');
+    await ensurePbrFor('pool', (f, label) => loadingCtl.span(4, 34, f, label || '환경광 불러오는 중'));
+    loadingCtl.set(36, '텍스처 준비');
+    await loadLegacyTextures((f) => loadingCtl.span(36, 44, f, '텍스처 준비'));
+    loadingCtl.set(46, '당구대 불러오는 중');
+    const p = new PoolGame(app);
+    await p.init((f) => loadingCtl.span(46, 96, f, '당구대 불러오는 중'));
+    p.enterHome();
+    try { p.setGfxQuality(!gfxLow); } catch (_) {}
+    pool = p; app.pool = p;
+    loadingCtl.set(100, '당구장 준비 완료'); loadingCtl.finish();
+    return p;
+  })().catch((e) => { assetState.poolP = null; try { loadingCtl.finish(); } catch (_) {} throw e; });
+  return assetState.poolP;
+}
+/** First entry to 볼링: Rapier + bowling HDRI + 3 textures + 2 GLBs. */
+function ensureBowling() {
+  if (bowling && bowling.ready) return Promise.resolve(bowling);
+  if (assetState.bowlP) return assetState.bowlP;
+  assetState.bowlP = (async () => {
+    loadingCtl.show('볼링 레인 불러오는 중'); loadingCtl.set(4, '물리 엔진 준비');
+    if (!rapierMod) {
+      rapierMod = (await import('../vendor/rapier.mjs')).default;
+      loadingCtl.set(22, '물리 엔진 초기화');
+      await rapierMod.init();
+    }
+    loadingCtl.set(34, '환경광 불러오는 중');
+    await ensurePbrFor('bowl', (f, label) => loadingCtl.span(34, 58, f, label || '환경광 불러오는 중'));
+    loadingCtl.set(60, '볼링 레인 불러오는 중');
+    const b = new BowlingGame(app);
+    b.setRapier(rapierMod);
+    await b.init(rapierMod, (f) => loadingCtl.span(60, 96, f, '볼링 레인 불러오는 중'));
+    b.enterHome();
+    try { b.setGfxQuality(!gfxLow); } catch (_) {}
+    bowling = b; app.bowling = b;
+    loadingCtl.set(100, '볼링장 준비 완료'); loadingCtl.finish();
+    return b;
+  })().catch((e) => { assetState.bowlP = null; try { loadingCtl.finish(); } catch (_) {} throw e; });
+  return assetState.bowlP;
+}
+
 /* ------------------------------ boot ------------------------------ */
 async function boot() {
   canvas = $('stage-canvas');
@@ -361,46 +443,16 @@ async function boot() {
     }, false);
   } catch (_) {}
 
-  // v1.8: real % loading gauge — every boot stage reports its own progress
+  // v2.1.5 (#49938) — LAZY BOOT: the hub becomes interactive WITHOUT fetching any 3D asset.
+  //   · pool   = pool HDRI + its 11 PBR textures + 6 base textures + 3 GLBs  → loaded on first entry to 당구
+  //   · bowling = Rapier + bowling HDRI + 3 textures + 2 GLBs                  → loaded on first entry to 볼링
+  //   (v2.1.0 boot fetched BOTH sports' HDRI/PBR/GLB up front: 34.2 MB / 132 requests before the hub was usable.)
   loadingCtl.show('시스템 준비');
-  loadingCtl.set(4, '환경광 불러오는 중');
-  // v2.0 — HDRI IBL (pub_billiard.hdr · bowling_alley.hdr) + CC0 PBR 텍스처 세트 (실패 시 절차적/폴백으로 계속)
-  const pbr = await loadPbrAssets(renderer, { onProgress: (f, label) => loadingCtl.span(4, 42, f, label || '환경광 불러오는 중') });
-  app.envMaps = pbr.env; app.pbr = pbr.textures; app.pbrMeta = pbr.meta;
-  app.envMap = (pbr.env.pool && pbr.env.pool.texture) || null;
-  window.__pbr = pbr.meta;
-  loadingCtl.set(44, '텍스처 준비');
-
-  const tl = new THREE.TextureLoader();
-  const texJobs = [
-    ['felt', 'assets/tex/felt_color.jpg', true], ['feltN', 'assets/tex/felt_normal.jpg', false],
-    ['wood', 'assets/tex/wood_color.jpg', true], ['woodN', 'assets/tex/wood_normal.jpg', false],
-    ['floor', 'assets/tex/floor_color.jpg', true], ['floorN', 'assets/tex/floor_normal.jpg', false],
-  ];
-  let texDone = 0;
-  const loadTex = async (name, url, srgb) => {
-    try {
-      const t = await tl.loadAsync(url); t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy()); app.textures[name] = t;
-    } catch (e) { console.warn('[tex] legacy fallback texture missing:', name, url); }
-    texDone++; loadingCtl.span(44, 48, texDone / texJobs.length, '텍스처 준비');
-    return app.textures[name] || null;
-  };
-  await Promise.all(texJobs.map(([n, u, s]) => loadTex(n, u, s)));
+  loadingCtl.set(10, '화면 준비');
   await app.crt.init();
-  loadingCtl.set(48, '당구대 불러오는 중');
-
-  pool = new PoolGame(app);
-  await pool.init((f) => loadingCtl.span(48, 77, f, '당구대 불러오는 중'));
-  app.pool = pool;
-  loadingCtl.set(78, '볼링 레인 불러오는 중');
-  bowling = new BowlingGame(app);
-  await bowling.init(null, (f) => loadingCtl.span(78, 94, f, '볼링 레인 불러오는 중')); app.bowling = bowling;   // Rapier loads on the first bowling game
-  loadingCtl.set(95, '계정 · 스킨 준비');
+  loadingCtl.set(30, '계정 · 스킨 준비');
   // v1.2: the menu screens are static key visuals (hero images + cards) — no 3D hub stage is built
   hub = { update() {}, resize() {}, scene: null, camera: null }; app.hub = hub;
-
-  pool.enterHome();
-  bowling.enterHome();
   wireUI();
   buildRuler();
   updateNickUI();
@@ -488,8 +540,8 @@ function tick(dt) {
   if (app.onFrame) { try { app.onFrame(dt); } catch (e) { console.warn(e); } }
   if (!app.renderer) return;
   if (stage === 'hub' || document.body.classList.contains('stage-hidden')) return;   // menu screens: the hero background covers the canvas
-  if (stage === 'pool') { pool.update(dt); pool.render ? pool.render(app.renderer) : app.renderer.render(pool.scene, pool.camera); }
-  else if (stage === 'bowl') { bowling.update(dt); bowling.render ? bowling.render(app.renderer) : app.renderer.render(bowling.scene, bowling.camera); }
+  if (stage === 'pool') { if (!pool || !pool.ready) return; pool.update(dt); pool.render ? pool.render(app.renderer) : app.renderer.render(pool.scene, pool.camera); }
+  else if (stage === 'bowl') { if (!bowling || !bowling.ready) return; bowling.update(dt); bowling.render ? bowling.render(app.renderer) : app.renderer.render(bowling.scene, bowling.camera); }
 }
 
 // QA helper: render the active stage immediately (used by the screenshot grabber)
@@ -499,8 +551,8 @@ window.__qaAdvance = (sec) => {
   for (let i = 0; i < n; i++) {
     if (app.crt) app.crt.update(1 / 60);
     if (app.onFrame) { try { app.onFrame(1 / 60); } catch (_) {} }
-    if (stage === 'pool') pool.update(1 / 60);
-    else if (stage === 'bowl') bowling.update(1 / 60);
+    if (stage === 'pool') { if (pool && pool.ready) pool.update(1 / 60); }
+    else if (stage === 'bowl') { if (bowling && bowling.ready) bowling.update(1 / 60); }
     else if (stage === 'hub') { /* menu: static */ }
   }
 };
@@ -508,8 +560,8 @@ window.__qaAdvance = (sec) => {
 window.__qaRender = () => {
   if (!app.renderer) return;
   if (stage === 'hub') return;
-  if (stage === 'pool') { pool.render ? pool.render(app.renderer) : app.renderer.render(pool.scene, pool.camera); }
-  else if (stage === 'bowl') { bowling.render ? bowling.render(app.renderer) : app.renderer.render(bowling.scene, bowling.camera); }
+  if (stage === 'pool') { if (pool && pool.ready) pool.render ? pool.render(app.renderer) : app.renderer.render(pool.scene, pool.camera); }
+  else if (stage === 'bowl') { if (bowling && bowling.ready) bowling.render ? bowling.render(app.renderer) : app.renderer.render(bowling.scene, bowling.camera); }
 };
 
 function onResize() {
@@ -628,8 +680,7 @@ function startBossGame(sport, stage, boss) {
   bossRun = { sport, stage };
   if (sport === 'pool') {
     const opts = { mode: boss.mode || '8ball', players: 1, ai: true, aiLevel: boss.skill };
-    startPoolLocal(opts.mode, opts);
-    if (lastGame) lastGame.boss = { sport, stage, name: boss.name };
+    startPoolLocal(opts.mode, opts).then(() => { if (lastGame) lastGame.boss = { sport, stage, name: boss.name }; });
   } else {
     const opts = { players: 2, ai: true, aiLevel: boss.skill, names: ['플레이어', 'AI'], games: 1 };
     startBowlingLocal('classic', opts).then(() => { if (lastGame) lastGame.boss = { sport, stage, name: boss.name }; });
@@ -656,19 +707,19 @@ function cleanGameFx() {
 
 function goHub() {
   fadeSwap(() => {
-    if (screen === 'poolGame') pool.stop();
-    if (screen === 'bowlGame') bowling.stop();
+    if (screen === 'poolGame' && pool) pool.stop();
+    if (screen === 'bowlGame' && bowling) bowling.stop();
     cleanGameFx();
-    pool.enterHome(); bowling.enterHome();
+    if (pool) pool.enterHome(); if (bowling) bowling.enterHome();
     showScreen('hub');
     try { refreshProgressUI(); } catch (_) {}
   });
 }
 function goPoolHome() {
   fadeSwap(() => {
-    if (screen === 'poolGame') pool.stop();
+    if (screen === 'poolGame' && pool) pool.stop();
     cleanGameFx();
-    pool.enterHome();
+    if (pool) pool.enterHome();
     showScreen('poolHome');
     setSubLayer('pool', 'lobby');
     refreshBestUI();
@@ -677,9 +728,9 @@ function goPoolHome() {
 }
 function goBowlHome() {
   fadeSwap(() => {
-    if (screen === 'bowlGame') bowling.stop();
+    if (screen === 'bowlGame' && bowling) bowling.stop();
     cleanGameFx();
-    bowling.enterHome();
+    if (bowling) bowling.enterHome();
     showScreen('bowlHome');
     setSubLayer('bowl', 'lobby');
     refreshBestUI();
@@ -761,13 +812,15 @@ function buildTeamInputs() {
   }));
 }
 
-function startPoolLocal(mode, opts) {
+async function startPoolLocal(mode, opts) {
   app.audio.unlock();
   try { rememberPool(); } catch (_) {}
+  lastGame = { kind: 'pool', mode, opts };
+  // v2.1.5: pool assets (HDRI + PBR + base textures + 3 GLBs) load on first entry only
+  try { await ensurePool(); } catch (e) { console.warn('[boot] pool load failed', e); toast('당구장을 불러오지 못했어요 — 다시 시도해 주세요'); return; }
   cleanGameFx();
   poolTurnKey = '';
   showScreen('poolGame');
-  lastGame = { kind: 'pool', mode, opts };
   app.onHud = poolHud; app.onBanner = (m, d) => banner('pool', m, d); app.onGameOver = onGameOver;
   onResize();
   pool.attachInput(canvas);
@@ -784,7 +837,7 @@ async function ensureRapier() {
     rapierMod = (await import('../vendor/rapier.mjs')).default;
     loadingCtl.set(55, '물리 엔진 초기화');
     await rapierMod.init();
-    bowling.setRapier(rapierMod);
+    if (bowling) bowling.setRapier(rapierMod);
     loadingCtl.set(100, '레인 준비 완료');
     loadingCtl.finish();
   }
@@ -793,7 +846,8 @@ async function ensureRapier() {
 async function startBowlingLocal(mode, opts) {
   app.audio.unlock();
   try { rememberBowl(); } catch (_) {}
-  await ensureRapier();
+  // v2.1.5: bowling assets (Rapier + HDRI + PBR + GLBs) load on first entry only
+  try { await ensureBowling(); } catch (e) { console.warn('[boot] bowling load failed', e); toast('볼링장을 불러오지 못했어요 — 다시 시도해 주세요'); return; }
   cleanGameFx();
   bowlTurnKey = '';
   showScreen('bowlGame');
@@ -861,10 +915,10 @@ function leaveRoomToHub(sendLeave = true) {
   clearInterval(net.hbTimer); net.hbTimer = 0;
   net.code = null; net.room = null; net.startSeq = 0; net.isHost = false; net.lastRoomKey = '';
   if (sendLeave && code) Net.leaveRoom(code, pid, isHost).catch(() => {});
-  if (screen === 'poolGame') pool.stop();
-  if (screen === 'bowlGame') bowling.stop();
+  if (screen === 'poolGame' && pool) pool.stop();
+  if (screen === 'bowlGame' && bowling) bowling.stop();
   cleanGameFx();
-  pool.enterHome(); bowling.enterHome();
+  if (pool) pool.enterHome(); if (bowling) bowling.enterHome();
   fadeSwap(() => { showScreen('hub'); });
 }
 
@@ -910,7 +964,7 @@ async function beginOnlineGame(room, st) {
   net.startAt = st.at || Date.now();
   hide($('overlay'));
   if (cfg.game === 'pool') {
-    startPoolOnline(cfg.mode, names, net.slot, st.init);
+    await startPoolOnline(cfg.mode, names, net.slot, st.init);
   } else {
     const tc = cfg.teams || (room.meta && room.meta.teams) || null;
     let teamOpts = {};
@@ -922,8 +976,9 @@ async function beginOnlineGame(room, st) {
   }
 }
 
-function startPoolOnline(mode, names, slot, init) {
+async function startPoolOnline(mode, names, slot, init) {
   app.audio.unlock();
+  try { await ensurePool(); } catch (e) { console.warn('[boot] pool load failed', e); toast('당구장을 불러오지 못했어요'); return; }
   cleanGameFx();
   poolTurnKey = '';
   showScreen('poolGame');
@@ -948,7 +1003,7 @@ function startPoolOnline(mode, names, slot, init) {
 
 async function startBowlingOnline(mode, names, slot, games, teamOpts = {}) {
   app.audio.unlock();
-  await ensureRapier();
+  try { await ensureBowling(); } catch (e) { console.warn('[boot] bowling load failed', e); toast('볼링장을 불러오지 못했어요'); return; }
   cleanGameFx();
   bowlTurnKey = '';
   showScreen('bowlGame');
@@ -985,7 +1040,8 @@ async function hostStartMatch() {
   net.startAt = Date.now();
   try {
     if (cfg.game === 'pool') {
-      startPoolOnline(cfg.mode, names, mySlot, null);
+      await startPoolOnline(cfg.mode, names, mySlot, null);
+      if (!pool) return;
       const init = pool.snapshotForStart();
       await Net.putStart(net.code, { seq, by: net.pid, cfg, init, at: net.startAt });
     } else {
@@ -1047,7 +1103,7 @@ function renderRoom(room) {
   $('room-ready').classList.toggle('selected', !!(meP && meP.ready));
   $('room-start').classList.toggle('disabled', players.length < 2);
   // the room lobby sits over the themed stage (pool table / bowling alley)
-  if (screen === 'room') { stage = net.roomStage || 'hub'; if (stage === 'pool') pool.update(0); else if (stage === 'bowl') bowling.update(0); }
+  if (screen === 'room') { stage = net.roomStage || 'hub'; if (stage === 'pool' && pool && pool.ready) pool.update(0); else if (stage === 'bowl' && bowling && bowling.ready) bowling.update(0); }
 }
 
 /* ------------------------------ join / nickname ------------------------------ */

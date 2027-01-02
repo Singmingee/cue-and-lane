@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
   <meta name="theme-color" content="#0c0e11" />
   <title>CUE &amp; LANE — 3D 당구 · 볼링</title>
-  <link rel="stylesheet" href="css/style.css?v=2.1.0" />
+  <link rel="stylesheet" href="css/style.css?v=2.1.5" />
   <script type="importmap">
   { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/jsm/" } }
   </script>
@@ -840,17 +840,17 @@
     </div>
   </div>
 
-  <!-- ============ v2.1.0 What's New (버전당 1회) ============ -->
-  <div id="whatsnew-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="v2.1.0 업데이트 안내">
+  <!-- ============ v2.1.5 What's New (버전당 1회) ============ -->
+  <div id="whatsnew-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="v2.1.5 업데이트 안내">
     <div class="overlay-card prog-card whatsnew-card">
-      <div class="prog-head"><div><p class="kicker">UPDATE v2.1.0</p><h2>새로운 업데이트</h2></div><button class="icon-btn" id="whatsnew-close" aria-label="닫기"><svg class="ic" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+      <div class="prog-head"><div><p class="kicker">UPDATE v2.1.5</p><h2>새로운 업데이트</h2></div><button class="icon-btn" id="whatsnew-close" aria-label="닫기"><svg class="ic" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-close"/></svg></button></div>
       <div class="hairline center"></div>
       <ul class="wn-list">
-        <li><b>인게임 HUD 택타일 월넛 · 황동 리뉴얼</b> — 당구·볼링 경기 화면 전체를 월넛/황동 명판 톤 하나로 통일하고 유리 질감·알약 버튼·네온 광택을 걷어냈습니다. 턴 안내는 화면을 가리지 않고 짧게 나타나 1초 페이드아웃되고, 남은 공·넣은 공은 입체 미니 공 중심으로 정리했습니다.</li>
-        <li><b>황동 자 눈금 파워 게이지 · 컴팩트 플런저</b> — 숫자 % 대신 25 / 50 / 75 / 100 눈금과 한계 구간 앰버→버밀리온 텐션으로 파워를 읽고, 타격·투구 버튼은 슬림한 황동 플런저로 다듬었습니다. 미세 조준 화살표도 또렷한 스퀘어 라인 아이콘으로 교체했습니다.</li>
-        <li><b>로비 소형 할인 티켓</b> — 접속 시 화면을 가리던 큰 오늘의 할인 팝업 대신, 당구 로비와 볼링 로비 가장자리에 작은 월넛·황동 할인 티켓이 표시됩니다. 당구는 큐대·당구 칭호, 볼링은 볼링공·볼링 칭호가 매일 따로 할인되며 탭하면 해당 상점으로 이동합니다.</li>
-        <li><b>메인 화면 정리 · 모드 선택 여백</b> — 메인 화면 하단 독에서 스킨 상점 버튼을 정리하고(상점은 당구·볼링 로비에서), 모드 선택 패널의 행 간격과 경기 시작 버튼 주변 여백을 넓혀 터치가 편해졌습니다.</li>
-        <li><b>볼링 카메라 · 탑뷰 펜던트 수정</b> — 볼링 투구 준비 화면에서 핀이 더 크고 선명하게 보이도록 카메라 구도를 조정했고, 당구 탑뷰에서 천장 펜던트 조명이 당구대를 가리던 문제를 고쳤습니다(조명 밝기는 그대로 유지).</li>
+        <li><b>로딩 · 랙 집중 최적화</b> — 이제 메인 화면은 3D 에셋을 기다리지 않고 바로 열립니다. 당구는 당구를 들어갈 때, 볼링은 볼링을 들어갈 때 해당 환경광·텍스처·모델만 불러오고(같은 화질을 유지한 경량 WebP), 실시간 반사는 한가할 때 30Hz로 갱신하며 그림자 맵은 물체가 움직일 때만 다시 그립니다.</li>
+        <li><b>볼링 애니메이션 전수 안정화</b> — 스트라이크 · 더블 · 터키(3~11연속) · 스페어 · 오픈 · 거터 · 스플릿 · 파울 · 클린 게임 · 비어 프레임 · AI 턴까지 모든 결과에서 정확히 맞는 전광판 클립이 빠짐없이 재생됩니다. 모바일 사파리에서도 로딩 대기·재시도·안전 폴백으로 멈추지 않고, 결과와 다른 클립이 나오지 않도록 잠갔습니다.</li>
+        <li><b>핀 피트 깊이 하향</b> — 핀데크 뒤 핀 떨어지는 곳(피트) 바닥을 훨씬 깊게 내렸습니다(보이는 바닥과 물리 바닥 1:1). 쓰러진 핀이 피트에 다시 서 보이지 않고 핀데크 아래로 쑥 떨어집니다.</li>
+        <li><b>볼링공 레인 일자 주행</b> — 레인을 하나로 이어진 매끄러운 바닥으로 통합해, 레인 중간에서 공이 튀어 오르던 현상을 없앴습니다. 이제 핀에 닿기 전까지 레인에 딱 붙어 일자로 굴러갑니다.</li>
+        <li><b>볼링공 핀 타격 후 자연 낙하</b> — 핀을 치자마자 사라지던 공이 관성을 유지해 핀데크 끝을 넘어 깊어진 피트 바닥으로 중력 낙하한 뒤에야 사라집니다. 거터로 빠진 공도 레인 끝까지 굴러가 피트로 떨어집니다.</li>
       </ul>
       <div class="overlay-actions"><button class="cta gold-cta" id="whatsnew-close2"><span>확인</span><svg class="ic"><use href="#i-check"/></svg></button></div>
     </div>
@@ -897,6 +897,6 @@
     </div>
   </div>
 
-  <script type="module" src="js/main.js?v=2.1.0"></script>
+  <script type="module" src="js/main.js?v=2.1.5"></script>
 </body>
 </html>

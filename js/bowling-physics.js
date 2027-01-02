@@ -57,7 +57,7 @@ export const LANE = {
   gutterDepth: 0.045,
   pitStart: -19.16,
   pitEnd: -19.72,
-  pitFloorY: -0.223,          // v1.8: matches the measured visual pit floor (was −0.42 → pins sank into the wall)
+  pitFloorY: -0.98,           // v2.1.5 (#49954): pit floor lowered from the shallow −0.223 (pins stood back up in the pit)
   pitBackZ: -19.738,          // v1.8: measured visual pit back wall inner face
   zs: 1,
   oilEndZ: -11.58,            // 38 ft
@@ -113,7 +113,7 @@ export const BOWL_BOUNDS = {
   pinMinZ: -19.62, pinMaxZ: -16.40,   // pit backstop … just in front of the foul-side pin escape line
   pinMinY: -0.24,           // v1.8: visual pit floor −0.223 → a pin resting in the pit sits above −0.24
   ballMaxX: 0.652,          // legacy ball clamp (v1.6)
-  ballMinY: -0.48, ballMaxZ: 3.7, ballMinZ: -19.60,
+  ballMinY: -1.30, ballMaxZ: 3.7, ballMinZ: -19.60,   // v2.1.5: deep pit floor −0.98 → ball rests at −0.87
   maxSpeed: 26,
 };
 
@@ -135,8 +135,11 @@ export const DECK_FIT = {
   deckEndZ: -19.158,        // measured pin-deck end = pit box front
   pitSideInnerX: 0.518,     // measured pit box inner wall face
   pitBackZ: -19.738,        // measured pit back wall inner face
-  pitFloorY: -0.223,        // measured pit floor
-  chuteFloorY: -0.36,       // gutter-exit chute floor (below the −0.2 hide line → the ball leaves view naturally)
+  pitFloorY: -0.98,         // v2.1.5 (#49954): pit box floor lowered 0.757 m (visual GLB pit floor moved to the same −0.98 · 1:1 sync)
+  chuteFloorY: -0.98,       // v2.1.5: gutter-exit chute drops to the same deep pit floor (a gutter ball falls out of sight naturally)
+  pitDepthY: -0.98,         // v2.1.5: visual + physics pit floor shared constant
+  ballHideY: -0.63,         // v2.1.5 (#49976): ball centre below this (deep in the pit) → hidden / ball return
+  pinHideY: -0.56,          // v2.1.5 (#49954): pin base below this → fully under the deck line → hidden
 };
 
 /** 10-pin starting spots (USBC 12" spacing), pin id 1..10. */
@@ -229,18 +232,18 @@ export class BowlingPhysics {
   _buildStatic() {
     const R = this.R, w = this.world, L = this.lane;
     const fixed = () => w.createRigidBody(R.RigidBodyDesc.fixed());
-    // Lane friction zones (top surface at y = 0)
-    for (const [z0, z1, fr] of L.zones) {
-      const len = Math.abs(z1 - z0), zc = (z0 + z1) / 2;
-      const b = fixed();
-      const c = w.createCollider(R.ColliderDesc.cuboid(L.halfWidth, 0.05, len / 2).setTranslation(0, -0.05, zc)
-        .setFriction(fr).setFrictionCombineRule(R.CoefficientCombineRule.Min).setRestitution(0.0).setRestitutionCombineRule(R.CoefficientCombineRule.Min), b);
-    }
-    // Approach floor (behind foul line z>0 down to player area) level with lane, slightly slick
+    // v2.1.5 (#49965) — ONE continuous approach→lane plane (top surface y = 0, 0.000 mm step · zero seams).
+    // The old build had 3 adjacent friction-zone cuboids + an overlapping approach cuboid; the ball clipped the
+    // box edges at z = −11.58 / −13.72 and jumped up to 15 cm. Zone friction is now applied per substep to the
+    // single collider (`_laneFrictionAt(ball.z)`), so the oil pattern physics stays identical without any seam.
     {
+      const zTop = 6.15, zBot = L.zones[L.zones.length - 1][1];   // approach start → pin-deck end (−19.16)
+      const zMid = (zTop + zBot) / 2, len = zTop - zBot;
       const b = fixed();
-      w.createCollider(R.ColliderDesc.cuboid(L.halfWidth, 0.05, 3.1).setTranslation(0, -0.05, 3.05)
-        .setFriction(0.05).setFrictionCombineRule(R.CoefficientCombineRule.Min).setRestitution(0), b);
+      this.laneCollider = w.createCollider(R.ColliderDesc.cuboid(L.halfWidth, 0.05, len / 2).setTranslation(0, -0.05, zMid)
+        .setFriction(this._laneFrictionAt(0, L)).setFrictionCombineRule(R.CoefficientCombineRule.Min)
+        .setRestitution(0.0).setRestitutionCombineRule(R.CoefficientCombineRule.Min), b);
+      this._curLaneFriction = this.laneCollider.friction();
     }
     // v1.8 — gutter + outer wall REBUILT from the measured club geometry (DECK_FIT):
     //   inner lip (lane edge 0.527 → rim 0.549, top flush y=0) · trough floor at the measured bottom −0.121 ·
@@ -253,9 +256,13 @@ export class BowlingPhysics {
       const zFront = 4.4, zExit = D.gutterExitZ;
       const gLen = zFront - zExit, gZc = (zFront + zExit) / 2;
       {
+        // v2.1.5 (#49965): gutter inner lip top sits 3 cm below the lane surface (was flush at y = 0 → a ball
+        // straddling the 2.2 cm lip rolled flat on it and then climbed the deck-arch step at z = −18.221 and jumped).
+        // Now the ball drops straight off the lane edge into the channel — no flat shelf, no hop.
         const b = fixed();
-        w.createCollider(R.ColliderDesc.cuboid((D.gutterInnerX - L.halfWidth) / 2, -D.gutterFloorY / 2, gLen / 2)
-          .setTranslation(sx * (L.halfWidth + D.gutterInnerX) / 2, D.gutterFloorY / 2, gZc)
+        const lipTop = D.gutterFloorY + 0.091;   // −0.030
+        w.createCollider(R.ColliderDesc.cuboid((D.gutterInnerX - L.halfWidth) / 2, (lipTop - D.gutterFloorY) / 2, gLen / 2)
+          .setTranslation(sx * (L.halfWidth + D.gutterInnerX) / 2, (lipTop + D.gutterFloorY) / 2, gZc)
           .setFriction(0.08).setRestitution(0.05).setRestitutionCombineRule(R.CoefficientCombineRule.Min), b);
       }
       {
@@ -299,12 +306,16 @@ export class BowlingPhysics {
           .setTranslation(sx * (D.deckWallInnerX + D.gutterInnerX) / 2, D.archBottomY / 2, zc)
           .setFriction(0.5).setRestitution(0.05).setRestitutionCombineRule(R.CoefficientCombineRule.Min), b2);
       }
-      // pit box side wall (z −19.158 … −19.738), inner face x = 0.518
+      // pit box side wall (z −19.158 … −19.738), inner face x = 0.518 · outer face = gutter channel inner wall 0.549
+      // v2.1.5 (#49976): the old 10 cm-thick wall reached x = 0.618 into the gutter channel and stopped a gutter
+      // ball dead at the pit entrance. It is now flush with the channel wall so the ball keeps rolling and drops
+      // through the open chute onto the deep pit floor.
       {
         const z0 = D.deckEndZ, z1 = D.pitBackZ; const len = z0 - z1, zc = (z0 + z1) / 2;
         const b = fixed();
-        w.createCollider(R.ColliderDesc.cuboid(0.05, (D.kickbackTopY - D.pitFloorY) / 2, len / 2)
-          .setTranslation(sx * (D.pitSideInnerX + 0.05), (D.kickbackTopY + D.pitFloorY) / 2, zc)
+        const wHalf = (D.gutterInnerX - D.pitSideInnerX) / 2, wMid = (D.pitSideInnerX + D.gutterInnerX) / 2;
+        w.createCollider(R.ColliderDesc.cuboid(wHalf, (D.kickbackTopY - D.pitFloorY) / 2, len / 2)
+          .setTranslation(sx * wMid, (D.kickbackTopY + D.pitFloorY) / 2, zc)
           .setFriction(0.5).setRestitution(0.05).setRestitutionCombineRule(R.CoefficientCombineRule.Min), b);
       }
     }
@@ -315,15 +326,24 @@ export class BowlingPhysics {
       w.createCollider(R.ColliderDesc.cuboid(D.pitSideInnerX, 0.05, plen / 2)
         .setTranslation(0, D.pitFloorY - 0.05, (p0 + p1) / 2)
         .setFriction(0.7).setRestitution(0.05).setRestitutionCombineRule(R.CoefficientCombineRule.Min), b);
-      // back wall (measuring inner face at −19.738), spanning the pit box + both gutter chutes
+      // back wall (measuring inner face at −19.738), spanning the pit box + both gutter chutes down to the deep floor
       const bw = fixed();
-      w.createCollider(R.ColliderDesc.cuboid(D.gutterOuterX + 0.1, 1.0, 0.05).setTranslation(0, 0.4, D.pitBackZ - 0.05)
+      w.createCollider(R.ColliderDesc.cuboid(D.gutterOuterX + 0.1, (1.4 - (D.pitFloorY - 0.04)) / 2, 0.05).setTranslation(0, (1.4 + (D.pitFloorY - 0.04)) / 2, D.pitBackZ - 0.05)
         .setRestitution(0.05).setRestitutionCombineRule(R.CoefficientCombineRule.Min).setFriction(0.3), bw);
-      // wide apron under the whole pin-deck / pit area (last-resort floor safety)
+      // wide apron under the whole pin-deck / pit area (last-resort floor safety — below the deep pit floor)
       const apr = fixed();
-      w.createCollider(R.ColliderDesc.cuboid(3.6, 0.05, 1.5).setTranslation(0, -0.51, -18.6)
+      w.createCollider(R.ColliderDesc.cuboid(3.6, 0.05, 1.5).setTranslation(0, D.pitFloorY - 0.11, -18.6)
         .setFriction(0.7).setRestitution(0.05).setRestitutionCombineRule(R.CoefficientCombineRule.Min), apr);
     }
+  }
+
+  /** v2.1.5 — friction of the single continuous lane collider at lane-space z (approach 0.05 · oil zones from L.zones). */
+  _laneFrictionAt(z, L = this.lane) {
+    const zones = (L && L.zones) || [];
+    if (!zones.length) return 0.05;
+    if (z > zones[0][0]) return 0.05;                       // approach (behind the foul line)
+    for (const [z0, z1, fr] of zones) if (z <= z0 && z >= z1) return fr;
+    return zones[zones.length - 1][2];
   }
 
   resetPinBodies(standingIds = null) {
@@ -399,7 +419,7 @@ export class BowlingPhysics {
     if (this.ball) { w.removeRigidBody(this.ball.body); this.ball = null; }
     const a = angleDeg * Math.PI / 180;
     const vx = Math.sin(a) * speed, vz = -Math.cos(a) * speed;
-    const rb = w.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(x, BALL_R + 0.001, 0.0)
+    const rb = w.createRigidBody(R.RigidBodyDesc.dynamic().setTranslation(x, BALL_R + 0.0005, 0.0)
       .setLinvel(vx, 0, vz).setLinearDamping(0.085).setAngularDamping(0.02).setCcdEnabled(true));
     const cd = R.ColliderDesc.ball(BALL_R).setMass(BALL_MASS).setFriction(0.5)
       .setFrictionCombineRule(R.CoefficientCombineRule.Min)
@@ -430,6 +450,12 @@ export class BowlingPhysics {
     let n = 0;
     this.contactEvents.length = 0;
     while (this.acc >= h && n < 12) {
+      // v2.1.5: apply the oil-zone friction to the one continuous lane collider for the ball's current z
+      if (this.laneCollider && this.ball) {
+        const bz = this.ball.body.translation().z;
+        const fr = this._laneFrictionAt(bz, this.lane);
+        if (fr !== this._curLaneFriction) { this.laneCollider.setFriction(fr); this._curLaneFriction = fr; }
+      }
       this.world.step(this.events);
       this.acc -= h; n++;
       if (this.events) {
@@ -465,7 +491,25 @@ export class BowlingPhysics {
       }
     }
     this._clampBodies();
+    this._laneGlue();
     this._updateBallState();
+  }
+
+  /** v2.1.5 (#49965) — while the ball rolls on the lane ahead of the pins it never hops: any upward velocity
+   *  picked up from a micro-contact is removed so the ball stays glued to the lane surface (max Δy < 2 mm). */
+  _laneGlue() {
+    if (!this.ball) return;
+    const b = this.ball.body, t = b.translation(), v = b.linvel();
+    const L = this.lane, D = DECK_FIT;
+    const onLane = t.z > LANE.headPinZ + BALL_R + 0.04 && t.z < 3.9 && Math.abs(t.x) <= L.halfWidth + 0.008;
+    if (!onLane) return;
+    if (t.y < BALL_R - 0.03) return;                       // already dropped (gutter/lip edge) — physics handles it
+    if (v.y > 0) { b.setLinvel({ x: v.x, y: 0, z: v.z }, true); }
+    if (t.y > BALL_R && t.y < BALL_R + 0.05 && v.y >= 0) {
+      // never hover above the lane: ease back onto the exact rolling height
+      b.setTranslation({ x: t.x, y: BALL_R, z: t.z }, true);
+      if (v.y > 0) b.setLinvel({ x: v.x, y: 0, z: v.z }, true);
+    }
   }
 
   /** v1.8 safety net — region-aware clamps aligned with the MEASURED visual walls/floors:
@@ -546,7 +590,7 @@ export class BowlingPhysics {
       s.x = t.x; s.y = t.y; s.z = t.z; s.speed = Math.hypot(v.x, v.y, v.z);
       s.rot = this.ball.body.rotation();
       if (t.y < BALL_R - 0.02) s.inGutter = true;
-      if (t.z < L.pitStart - 0.05 || t.y < -0.2) s.inPit = true;
+      if (t.z < L.pitStart - 0.05 || t.y < DECK_FIT.pitFloorY + 0.30) s.inPit = true;
     }
   }
 
@@ -588,7 +632,11 @@ export class BowlingPhysics {
       const s = this.ballState;
       const v = this.ball.body.linvel();
       const sp = Math.hypot(v.x, v.y, v.z);
-      if (s.inPit) { if (sp > 1.6) return false; }
+      if (s.inPit) {
+        // v2.1.5 (#49976): a ball over the deep pit is NOT settled until it has reached the deep floor
+        if (s.y > DECK_FIT.pitFloorY + BALL_R + 0.10) return false;
+        if (sp > 1.6) return false;
+      }
       else if (s.inGutter) { if (sp > 1.0) return false; }
       else if (s.z > this.lane.pitStart - 0.02 && sp > 0.25) return false;
       else if (sp > 0.3 && s.z < 1) return false;

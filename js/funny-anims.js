@@ -128,6 +128,10 @@ export function pickRetroClip(kind, opts = {}) {
   const rand = typeof o.rand === 'function' ? o.rand : Math.random;
   const lastId = o.lastId || null;
   if (kind === 'clean_game' || kind === 'beer_frame') return RETRO_BY_ID[kind] || null;
+  // v2.1.5 (#49949) — the bowling scene asks with its own SHOW_DEF kinds ('clean' / 'beer'); these used to fall
+  // through to retroPool('clean'/'beer') = [] → null → NO clip ever played for CLEAN GAME / BEER FRAME.
+  if (kind === 'clean') return RETRO_BY_ID.clean_game || null;
+  if (kind === 'beer') return RETRO_BY_ID.beer_frame || null;
   if (kind === 'special') {
     const sp = String(o.special || '');
     if (sp === 'clean' || sp === 'clean_game') return RETRO_BY_ID.clean_game;

@@ -12,7 +12,7 @@
  * through the existing serialize/normalize profile path, and works for the guest wallet too.
  */
 
-import { TITLE_LIST, findTitle, titleName as catalogTitleName } from './titles.js?v=2.1.0';
+import { TITLE_LIST, findTitle, titleName as catalogTitleName } from './titles.js?v=2.1.5';
 
 export const DAILY_REWARDS = [30, 45, 60, 80, 100, 120, 200];
 export const DAILY_CYCLE_LEN = 7;

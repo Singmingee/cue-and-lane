@@ -207,6 +207,7 @@ export class PlanarReflection {
     const prevTarget = renderer.getRenderTarget();
     const prevXr = renderer.xr.enabled;
     const prevShadowAuto = renderer.shadowMap.autoUpdate;
+    const prevShadowNeeds = renderer.shadowMap.needsUpdate;
     const wasVisible = scope.visible;
     scope.visible = false;
     const hiddenPrev = this._hidden.map((o) => (o ? o.visible : false));
@@ -215,6 +216,8 @@ export class PlanarReflection {
     // 첫 반사 패스만 shadow map을 정상 갱신한다(아직 섀도우 텍스처가 없는데 program이 먼저 컴파일되면
     // 섀도우 sampler가 빈 텍스처를 받아 그릴 호가 통째로 실패한다). 이후 프레임은 본 렌더에서만 갱신해 비용을 아낀다.
     renderer.shadowMap.autoUpdate = this._firstUpdate ? prevShadowAuto : false;
+    // v2.1.5: the mirror pass must not consume the shared shadow-map update flag (it is only for the main pass)
+    if (!this._firstUpdate) renderer.shadowMap.needsUpdate = false;
     try {
       renderer.setRenderTarget(this.renderTarget);
       renderer.state.buffers.depth.setMask(true);
@@ -228,6 +231,7 @@ export class PlanarReflection {
       renderer.setRenderTarget(prevTarget);
       renderer.xr.enabled = prevXr;
       renderer.shadowMap.autoUpdate = prevShadowAuto;
+      renderer.shadowMap.needsUpdate = prevShadowNeeds;
       scope.visible = wasVisible;
       for (let i = 0; i < this._hidden.length; i++) { const o = this._hidden[i]; if (o) o.visible = hiddenPrev[i]; }
     }
