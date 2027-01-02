@@ -1,3 +1,37 @@
+## v2.0 — 무엇이 바뀌었나 (실사풍 WebGL: HDRI IBL · CC0 PBR · 볼링 레인 실시간 평면 반사 · 실존 소품)
+
+### 1. CC0 HDRI · PBR 텍스처 로컬 다운로드 (`./assets/env/`, `./assets/textures/`)
+- **HDRI 2종 (Poly Haven, CC0, 1K `.hdr`)** — `assets/env/pub_billiard.hdr`(`billiard_hall`) · `assets/env/bowling_alley.hdr`(`cinema_lobby`, 네온 로비 HDRI를 볼링장 환경광으로 채택). 둘 다 로컬 파일이며 외부 핫링크/CORS 의존 0건.
+- **PBR 세트 6종 (1K JPG, 18파일, CC0)** — `felt_*`(ambientCG `Fabric086`) · `walnut_*`(Poly Haven `dark_wood`) · `leather_*`(`brown_leather`) · `brick_*`(`brick_wall_10`) · `floor_*`(`dark_wooden_planks`) · `maple_*`(`oak_wood_planks`).
+- **절차적 마스크 3종 (PNG)** — `oil_pattern_mask.png`(R=평면 반사 강도 · G=clearcoat roughness · B=base roughness) · `ball_scratch_roughness.png` · `pin_wear_roughness.png`.
+- 다운로드 직후 **바이너리 매직 헤더 검증**(`#?RADIANCE` / `FFD8FF` / `89504E47`) — 404 HTML 위장 차단. 전체 **17.12 MB**.
+- 출처는 `THIRD_PARTY_NOTICES.md`·`assets/CREDITS.md`, 교체 가이드는 `assets/TEXTURE_GUIDE.md`. 모든 경로는 GitHub Pages 서브패스 안전 상대 경로 `./assets/...`.
+- `js/pbr-env.js`: `HDRLoader`(r188에서 `RGBELoader`는 폐기 별칭) → `PMREMGenerator.fromEquirectangular()` 비동기 로드. 파일 없음/실패/20초 타임아웃 시 HDRI별 실내 조명 패널 폴백 PMREM, 텍스처 실패 시 기존 절차적 CanvasTexture 폴백(깨짐 0건). 결과는 `window.__pbr`로 확인.
+
+### 2. `MeshPhysicalMaterial` 극한 파라미터
+- **당구대 울 천(Wool Felt)** — `MeshPhysicalMaterial`, `roughness 1.0`(× roughnessMap 0.88–0.97 ≥ 0.85) + **`sheen 1.0`**(`sheenRoughness 0.85` · 짙은 펠트 그린 `sheenColor`) + CC0 felt `normalMap`(타일) · albedo에 CC0 섬유 결 overlay. 쿠션·캐롬 천도 동일.
+- **볼링 레인(Oiled Wood)** — `MeshPhysicalMaterial`, **`clearcoat 1.0`** + **오일 패턴 기반 `clearcoatRoughnessMap`**(G채널: 앞/중간 0.05 거울 광택 → 전이 → 백엔드 0.70 매트) + **`anisotropy 0.65`**. 이방성 반사가 레인을 하얗게 태우지 않도록 `specularColor 0xffa850`·`specularIntensity 0.55`·천장 포인트광 ×0.70로 웜 톤 유지. 레인 알베도에 CC0 메이플 `maple_color` overlay.
+- **당구공 / 수구 / 캐롬공 / 볼링공 (Resin)** — `metalness 0` · `roughness 0.05` · **`envMapIntensity 1.6`** + **미세 스크래치 `roughnessMap`**(`ball_scratch_roughness.png`) · `clearcoat 1.0`. 스킨 공(.glb 포함)도 동일 규칙.
+- **볼링 핀 에나멜** — `MeshPhysicalMaterial`, `clearcoat 1.0` · `envMapIntensity 1.5` · `pin_wear_roughness.png`.
+- **월넛 프레임** CC0 `dark_wood`(map/normal/rough) + clearcoat 0.55, **포켓 가죽** CC0 `brown_leather` 무광 + sheen.
+- **렌더러** `SRGBColorSpace` · `ACESFilmicToneMapping` · `PCFSoftShadowMap`. **절제된 Bloom**: 당구 `(0.045, radius 0.62, threshold 2.4)` · 볼링 `(0.05, radius 0.55, threshold 2.8)` — 흰 핀 날림 0.
+
+### 3. 볼링 레인 실시간 평면 반사 (`js/planar-reflect.js`)
+- 그래픽 높음: 절반 해상도 `WebGLRenderTarget`(1024×768→512×384 · 390×844→195×422)에 거울 카메라(three `Reflector` 방식 + 경사 근평면 클립)로 장면을 한 번 더 렌더 → 레인 위 반투명 오버레이로 합성. 핀·모니터 점수판·LED·조명이 실시간으로 비침.
+- **오일 마스크 혼합**: 마스크 R채널로 앞·중간은 선명·강한 거울 반사(프레넬 가중) → 드라이 백엔드는 낮은 강도 + 5탭 블러로 흐리고 매트하게.
+- 부트 시 먼저 메인 컴포저로 머티리얼을 컴파일(`_composerWarm`)한 뒤 반사 패스를 켜서 일부 렌더러에서 program이 깨진 채 캐시되는 문제를 차단.
+- **그래픽 낮음**: 평면 반사·블룸·시네마 패스 자동 OFF (60fps 방어). 높음 복귀 시 자동 재활성.
+
+### 4. 실존 환경 소품 · 메모리 안전
+- **당구장**: 레일 구석 파란 초크 큐브 + 초크 가루 자국, 펜던트 램프 갓 아래 발광부 3구, 뒷벽 빈티지 벽돌(`brick_*`) + 큐 랙 실루엣, 어두운 원목 바닥(`floor_*`), 먼지 입자/공 접촉 AO 유지.
+- **볼링장**: 볼 리턴 고무 범퍼 3 · 금속 트림·베벨 9 · 예비 공 3(레진), 스위프 바 금속 프레임(상하 레일 + 좌우 기둥).
+- `app.dispose()` / `pool.dispose()` / `bowling.dispose()` — 지오메트리·머티리얼·텍스처·렌더타겟·컴포저 정리(페이지 완전 이탈 시 자동 호출). WebGL `webglcontextlost`는 `preventDefault` + `app.contextLost`로 렌더 정지, `webglcontextrestored` 시 자동 새로고침 복구.
+
+### 5. 보존 · 버전 · 검증
+- **v1.9.6 볼링 전광판 시인성 강화 100% 보존**(MeshBasicMaterial·toneMapped:false·모니터 샷 컴포저 우회·HUD 완전 숨김·fx 지연) — v1.9.6 QA 90/90 PASS로 무회귀 확인. v1.9.5 로비 UI·v1.9 레트로 34종·물리/룰·멀티·계정·상점·관리자 숨김 무변경.
+- `What's New v2.0`(공개 항목 5개 · 관리자 언급 0), `APP_VERSION = '2.0'`, 모든 모듈 `?v=2.0`.
+- 단위 테스트 11종 **863/863 PASS**, v2.0 Playwright QA **61/61 + 컨텍스트 손실 5/5 PASS**, v1.9.6 무회귀 **90/90 PASS** (`1024×768`·`390×844`, 콘솔 에러 0, HTTP≥400 0): `/workspace/cue-and-lane-v20-qa/`.
+
 ## v1.9.6 — 무엇이 바뀌었나 (볼링 레트로 전광판 애니메이션 시인성 대폭 강화)
 
 ### 1. 왜 안 보였나 — 루트 원인

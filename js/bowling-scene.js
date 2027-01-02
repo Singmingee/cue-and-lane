@@ -14,17 +14,19 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
-import { BowlingPhysics, LANE, BALL_R, pinLatheProfile, pinSpots, ballSpeed, BOWL_SPEED, OIL_PATTERNS, oilLane, hookArcX } from './bowling-physics.js?v=1.9.6';
-import { BowlingRules, SPARE_STAGES, pinX } from './bowling-rules.js?v=1.9.6';
-import { CRT_SOUNDS, JINGLE_VOL, panFromX, hapticPatternFor } from './audio.js?v=1.9.6';
-import { BALL_SKINS, findSkin } from './skins.js?v=1.9.6';
-import { RETRO_POOLS, pickRetroClip, FunnyPicker, RETRO_FADE_SEC } from './funny-anims.js?v=1.9.6';
-import { bowlingAIShot } from './bowling-ai.js?v=1.9.6';
+import { BowlingPhysics, LANE, BALL_R, pinLatheProfile, pinSpots, ballSpeed, BOWL_SPEED, OIL_PATTERNS, oilLane, hookArcX } from './bowling-physics.js?v=2.0';
+import { BowlingRules, SPARE_STAGES, pinX } from './bowling-rules.js?v=2.0';
+import { CRT_SOUNDS, JINGLE_VOL, panFromX, hapticPatternFor } from './audio.js?v=2.0';
+import { BALL_SKINS, findSkin } from './skins.js?v=2.0';
+import { RETRO_POOLS, pickRetroClip, FunnyPicker, RETRO_FADE_SEC } from './funny-anims.js?v=2.0';
+import { bowlingAIShot } from './bowling-ai.js?v=2.0';
 import { EffectComposer } from '../vendor/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from '../vendor/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from '../vendor/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from '../vendor/jsm/postprocessing/OutputPass.js';
-import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=1.9.6';
+import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=2.0';
+import { PlanarReflection } from './planar-reflect.js?v=2.0';
+import { tiled } from './pbr-env.js?v=2.0';
 
 /* ---------------- Bowling Club model layout (assets/models/bowling_club_layout.json) ---------------- */
 const CLUB = {
@@ -62,7 +64,7 @@ const SHOW_DEF = {
 // v1.9 — every outcome plays ONE one-shot retro clip from the exact pool that matches it (js/funny-anims.js ·
 // 34 Brunswick Frameworx MP4s in assets/crt/retro/). loop = false → the clip ends on its held last frame and
 // the monitor fades to black (0.45 s) then back to the score board. setShowMedia(kind, url) still overrides.
-const FUNNY_VER = '?v=1.9.6';
+const FUNNY_VER = '?v=2.0';
 const RETRO_ZOOM_MAX = 8.7;   // v1.9.6: monitor zoom hold cap (s) — covers the longest 8.17 s clip + 0.45 s fade; tap skips
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -193,6 +195,7 @@ export class BowlingGame {
     this.ballHoles = null; this._dynFov = 0; this.gfxHigh = true; this.envLights = [];
     // ---- v1.8: damped aim-x (LERP) · AI fake aim adjustment · instanced side pins
     this.aimSmoothX = 0; this.aiAim = null; this.sidePinsMesh = null; this.sidePinCount = 0;
+    this._composerWarm = false;   // v2.0: 첫 컴포저 렌더 전에는 평면 반사를 건너뛴다
   }
 
   setRapier(RAPIER) { if (RAPIER) this.RAPIER = RAPIER; }
@@ -209,7 +212,9 @@ export class BowlingGame {
     report(0);
     const [club, ballGltf] = await Promise.all([load('assets/models/bowling_club_opt.glb'), load('assets/models/bowling_ball.glb')]);
     report(0);
-    this.scene.environment = this.app.envMap;
+    // v2.0: CC0 HDRI 환경맵 (bowling_alley.hdr → cinema_lobby PMREM) 우선, 없으면 _buildMoody의 절차적 폴백 사용
+    this.hdriEnv = (this.app.envMaps && this.app.envMaps.bowl && this.app.envMaps.bowl.texture) || null;
+    this.scene.environment = this.hdriEnv || this.app.envMap;
     this.scene.environmentIntensity = 0.55;
     this.scene.background = new THREE.Color(0x05070c);
 
@@ -228,6 +233,7 @@ export class BowlingGame {
     this._buildV17Polish();    // v1.7: volumetric pin-deck shaft + dust · cove light · rim lights · pooled particles
     this._buildPitMouth();     // v1.8: dark pit mouth behind the opened gutter ends (measured GLB layout)
     this._buildCoveCeiling(club.scene);   // v1.9: baked dotted-light ceiling → clean recessed cove-light ceiling
+    try { this._buildV20Props(); } catch (e) { console.warn('[bowling] v2.0 props skipped', e); }   // v2.0: 평면 반사 · 리턴 범퍼/트림 · 예비 공 · 스위프 프레임
     this._mobile = !!this.app.isMobile;
     this.ready = true;
   }
@@ -516,6 +522,8 @@ export class BowlingGame {
     this.deckFlashLight = new THREE.PointLight(0xffc15a, 0, 6.5, 1.7);
     this.deckFlashLight.position.set(0, 0.55, LANE.headPinZ - 0.15);
     this.scene.add(this.deckFlashLight);
+    // v2.0: 이방성(anisotropy) 반사가 레인을 하얗게 태우지 않도록 웜 톤 유지 — 천장 포인트 광을 0.70배로 낮춘다
+    for (const l of this.envLights) l.intensity *= 0.70;
     // v1.7: remember the base intensities so the one-shot environment pulse always restores them exactly
     this._envBase = { points: this.envLights.map((l) => l.intensity), key: this.keyDir.intensity, deck: this.deckSpot.intensity };
   }
@@ -671,7 +679,7 @@ export class BowlingGame {
       ao.addColorStop(0, 'rgba(0,0,0,0)'); ao.addColorStop(1, 'rgba(0,0,0,0.30)');
       ctx.fillStyle = ao; ctx.fillRect(0, H * 0.86, W, H * 0.14);
     });
-    const mat = new THREE.MeshPhysicalMaterial({ map: tex, roughness: 0.22, metalness: 0.0, clearcoat: 0.85, clearcoatRoughness: 0.12, envMapIntensity: 0.9 });
+    const mat = new THREE.MeshPhysicalMaterial({ map: tex, roughness: 0.22, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.08, envMapIntensity: 1.5, roughnessMap: (this.app.pbr && this.app.pbr.pinWear) || null });
     this.pinGeo = geo; this.pinMat = mat;
     for (let id = 1; id <= 10; id++) {
       const m = new THREE.Mesh(geo, mat); m.castShadow = true; m.receiveShadow = true;
@@ -759,9 +767,10 @@ export class BowlingGame {
     });
     marbleTex.wrapS = THREE.RepeatWrapping; marbleTex.anisotropy = 8;
     const mat = new THREE.MeshPhysicalMaterial({
-      map: marbleTex, color: 0xffffff, roughness: 0.05, metalness: 0.1,
-      clearcoat: 1.0, clearcoatRoughness: 0.04, envMapIntensity: 1.5,
+      map: marbleTex, color: 0xffffff, roughness: 0.05, metalness: 0.0,
+      clearcoat: 1.0, clearcoatRoughness: 0.03, envMapIntensity: 1.6,
       sheen: 0.25, sheenColor: new THREE.Color(0x6ea8ff),
+      roughnessMap: (this.app.pbr && this.app.pbr.ballScratch) || null,
     });
     this.ballGroup = new THREE.Group();
     const mesh = new THREE.Mesh(geo, mat); mesh.scale.setScalar(BALL_R / radius);
@@ -839,10 +848,11 @@ export class BowlingGame {
       this.ballTexCache[skin.id] = tex;
     }
     const mat = new THREE.MeshPhysicalMaterial({
-      map: tex, color: 0xffffff, roughness: Math.min(0.08, L.rough), metalness: L.metal,
-      clearcoat: 1.0, clearcoatRoughness: Math.min(0.05, L.clearcoatRough), envMapIntensity: Math.max(1.4, L.env),
+      map: tex, color: 0xffffff, roughness: Math.min(0.05, L.rough), metalness: 0.0,
+      clearcoat: 1.0, clearcoatRoughness: Math.min(0.05, L.clearcoatRough), envMapIntensity: Math.max(1.6, L.env),
+      roughnessMap: (this.app.pbr && this.app.pbr.ballScratch) || null,
     });
-    if (this.moodyEnv) mat.envMap = this.moodyEnv;
+    if (this.matEnv) mat.envMap = this.matEnv;
     const old = this.ballMesh.material;
     this.ballMesh.material = mat;
     if (old && old !== this.ballBaseMat && old.dispose) { try { old.dispose(); } catch (_) {} }
@@ -878,8 +888,9 @@ export class BowlingGame {
         const mats = Array.isArray(o.material) ? o.material : [o.material];
         for (const m of mats) {
           if (!m) continue;
-          m.envMapIntensity = 1.25;
-          if (this.moodyEnv && !m.envMap) m.envMap = this.moodyEnv;
+          m.envMapIntensity = 1.6;
+          try { if (m.metalness !== undefined) m.metalness = 0.0; if (m.roughness !== undefined) m.roughness = Math.min(m.roughness, 0.05); } catch (_) {}
+          if (this.matEnv && !m.envMap) m.envMap = this.matEnv;
           m.needsUpdate = true;
         }
       });
@@ -2430,12 +2441,98 @@ export class BowlingGame {
   }
 
   /* =====================================================================================
+     v2.0 — 실시간 평면 반사(Planar Reflection) · 실존 소품(볼 리턴 범퍼/트림 · 예비 공 · 스위프 바 금속 프레임)
+     ===================================================================================== */
+  _buildV20Props() {
+    const P = this.app.pbr || {};
+    const g = new THREE.Group(); g.name = 'BowlV20Props'; this.scene.add(g); this.propsV20 = g;
+    // 1) 플레이 레인 실시간 평면 반사 (절반 해상도 RT · 오일 마스크 혼합) — 그래픽 높음에서만
+    try {
+      const pr = new PlanarReflection({
+        width: LANE.width, length: 18.95, centerZ: -9.475, y: 0.012,
+        maskTexture: this.oilMaskTex || null, strength: 1.15, resolutionScale: 0.5,
+      });
+      this.scene.add(pr.mesh);
+      this.planarRefl = pr;
+      if (this.oilMap) pr.hideDuringPass(this.oilMap);
+      for (const m of this.amberLanes || []) pr.hideDuringPass(m);
+      for (const d of this.amberDecals || []) pr.hideDuringPass(d);
+      const w = this.app.width || innerWidth, h = this.app.height || innerHeight;
+      const pratio = Math.min(window.devicePixelRatio || 1, (w < 800 || h < 520) ? 1.25 : 1.6);
+      pr.setSize(w, h, pratio);
+      pr.enabled = this.gfxHigh !== false;
+      pr.mesh.visible = false;
+    } catch (e) { console.warn('[bowling] planar reflection unavailable', e); this.planarRefl = null; }
+    // 2) 볼 리턴 고무 범퍼 · 금속 트림 · 베벨 · 예비 공
+    try {
+      const rubberMat = new THREE.MeshPhysicalMaterial({ color: 0x0b0c0f, roughness: 0.86, metalness: 0.0, envMapIntensity: 0.35, sheen: 0.25, sheenRoughness: 0.8, sheenColor: new THREE.Color(0x33383f) });
+      const metalTrim = new THREE.MeshPhysicalMaterial({ color: 0x8c95a1, roughness: 0.24, metalness: 0.92, envMapIntensity: 1.25, clearcoat: 0.3, clearcoatRoughness: 0.15 });
+      const bevelMat = new THREE.MeshPhysicalMaterial({ color: 0x2a2f37, roughness: 0.34, metalness: 0.78, envMapIntensity: 1.05 });
+      this.brBumpers = []; this.brTrims = [];
+      for (const rx of BR_WORLD_X) {
+        const frontZ = BR_ZC + 0.56 * BR_SZ;
+        const bumper = new THREE.Mesh(new THREE.BoxGeometry(0.40, 0.07, 0.05), rubberMat);
+        bumper.position.set(rx, 0.045, frontZ + 0.026); bumper.castShadow = false; bumper.receiveShadow = true; g.add(bumper); this.brBumpers.push(bumper);
+        const trim = new THREE.Mesh(new THREE.BoxGeometry(0.41, 0.016, 0.022), metalTrim);
+        trim.position.set(rx, 0.418, frontZ + 0.002); trim.castShadow = false; g.add(trim); this.brTrims.push(trim);
+        for (const sx of [-1, 1]) {
+          const cap = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.058, 0.56 * BR_SZ), bevelMat);
+          cap.position.set(rx + sx * 0.179, 0.392, BR_ZC); g.add(cap); this.brTrims.push(cap);
+        }
+      }
+      const spareGeo = new THREE.SphereGeometry(BALL_R, 32, 24);
+      const spareCols = [0x1b2f7a, 0x7a1414, 0x111318];
+      const sparePos = [[-1.74, 0.34], [1.72, 0.28], [-2.55, 0.5]];
+      this.spareBalls = [];
+      sparePos.forEach(([x, z], i) => {
+        const m = new THREE.Mesh(spareGeo, new THREE.MeshPhysicalMaterial({ color: spareCols[i % 3], roughness: 0.05, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.03, envMapIntensity: 1.6, roughnessMap: P.ballScratch || null, envMap: this.matEnv || null }));
+        m.position.set(x, BALL_R + 0.003, z); m.castShadow = true; m.receiveShadow = true;
+        g.add(m); this.spareBalls.push(m);
+      });
+    } catch (e) { console.warn('[bowling] v2.0 return props skipped', e); }
+    // 3) 스위프 바 금속 프레임 (레이크 상하 레일 + 좌우 기둥)
+    try {
+      if (this.sweep) {
+        const frameMat = new THREE.MeshPhysicalMaterial({ color: 0x9aa3ae, roughness: 0.26, metalness: 0.9, envMapIntensity: 1.15, clearcoat: 0.25, clearcoatRoughness: 0.18 });
+        const addBar = (w, h, d, x, y, z) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), frameMat); m.position.set(x, y, z); m.castShadow = true; this.sweep.add(m); return m; };
+        addBar(1.06, 0.022, 0.03, 0, 0.058, 0.012);
+        addBar(1.06, 0.022, 0.03, 0, -0.222, 0.012);
+        addBar(0.022, 0.30, 0.03, -0.52, -0.082, 0.012);
+        addBar(0.022, 0.30, 0.03, 0.52, -0.082, 0.012);
+        this.sweepFrame = true;
+      }
+    } catch (_) {}
+  }
+
+  /** v2.0 — GPU 자원 해제 (지오메트리 · 머티리얼 · 텍스처 · 평면 반사 RT · 컴포저) */
+  dispose() {
+    try { if (this.planarRefl) this.planarRefl.dispose(); } catch (_) {}
+    try {
+      this.scene.traverse((o) => {
+        if (o.geometry && o.geometry.dispose) o.geometry.dispose();
+        const ms = Array.isArray(o.material) ? o.material : (o.material ? [o.material] : []);
+        for (const m of ms) {
+          if (!m) continue;
+          for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'bumpMap', 'emissiveMap', 'alphaMap', 'clearcoatRoughnessMap']) {
+            const t = m[k]; if (t && t.dispose) { try { t.dispose(); } catch (_) {} }
+          }
+          try { if (m.dispose) m.dispose(); } catch (_) {}
+        }
+      });
+    } catch (_) {}
+    try { if (this.composer && this.composer.dispose) this.composer.dispose(); } catch (_) {}
+    try { if (this.funnyVideo) { this.funnyVideo.pause(); this.funnyVideo.remove(); } if (this.funnyTex) this.funnyTex.dispose(); } catch (_) {}
+    this.composer = null; this.bloomPass = null; this.cinemaPass = null; this.planarRefl = null;
+  }
+
+  /* =====================================================================================
      v1.4 — UE5-style DARK MOODY BOWLING ALLEY (lighting · amber oiled lanes · metal gutters · AO · bloom)
      ===================================================================================== */
   _buildMoody() {
     const renderer = this.app.renderer;
-    // 1) small indoor PMREM environment: warm ceiling strip + cyan wall accents → long reflections on the oil
-    try {
+    // 1) v2.0: CC0 HDRI (bowling_alley.hdr = cinema_lobby) PMREM 우선 → 없을 때만 절차적 실내 패널 폴백
+    if (this.hdriEnv) { this.moodyEnv = this.hdriEnv; this.envSource = 'hdr'; this.scene.environment = this.moodyEnv; this.scene.environmentIntensity = 0.55; }
+    else try {
       if (renderer) {
         const pmrem = new THREE.PMREMGenerator(renderer);
         const es = new THREE.Scene(); es.background = new THREE.Color(0x03050a);
@@ -2450,11 +2547,14 @@ export class BowlingGame {
         panel(0x36d6ff, 0.9, 0.2, 16, [2.5, 1.2, -8], [0, -Math.PI / 2, 0]);
         panel(0xffa860, 0.7, 2.4, 0.5, [0, 2.7, 1.8], [Math.PI / 2, 0, 0]);
         const rt = pmrem.fromScene(es, 0.035);
-        this.moodyEnv = rt.texture;
+        this.moodyEnv = rt.texture; this.envSource = 'procedural';
         this.scene.environment = this.moodyEnv; this.scene.environmentIntensity = 0.55;
         try { pmrem.dispose(); } catch (_) {}
       }
     } catch (e) { console.warn('[bowling] moody env map skipped', e); }
+    // v2.0: HDRI 환경맵은 scene.environment로만 적용한다 — 머티리얼에 반복 지정하면 EffectComposer(HalfFloat RT) 경로에서
+    // 일부 GPU/소프트웨어 렌더러가 envMap 텍스처를 잘못 바인딩해 조명이 꺼진다. 절차적 폴백일 때만 명시 envMap을 쓴다.
+    this.matEnv = this.envSource === 'hdr' ? null : (this.moodyEnv || null);
 
     // 2) daylight stucco → deep night-lounge charcoal; emissive ceiling discs & LED lines bloom softly
     const mats = {};
@@ -2463,7 +2563,7 @@ export class BowlingGame {
     const dark = (name, col, rough, metal, env = 0.2) => {
       const m = mats[name]; if (!m) return;
       m.color.set(col); m.roughness = rough; m.metalness = metal; m.envMapIntensity = env;
-      if (this.moodyEnv) m.envMap = this.moodyEnv;
+      if (this.matEnv) m.envMap = this.matEnv;
       m.needsUpdate = true;
     };
     dark('Material_154', 0x1a1d23, 0.92, 0.0, 0.10);   // walls / ceiling stucco → deep charcoal
@@ -2584,6 +2684,11 @@ export class BowlingGame {
         gr.addColorStop(0, 'rgba(255,220,160,0)'); gr.addColorStop(0.5, 'rgba(255,220,160,0.028)'); gr.addColorStop(1, 'rgba(255,220,160,0)');
         ctx.fillStyle = gr; ctx.fillRect((ux - 0.045) * w, h * 0.36, 0.09 * w, h * 0.60);
       }
+      // v2.0: CC0 메이플 판자 (Poly Haven oak_wood_planks 1K)를 실제 나뭇결로 overlay 합성
+      try {
+        const mc = this.app.pbr && this.app.pbr.mapleColor && this.app.pbr.mapleColor.image;
+        if (mc && mc.width) { ctx.save(); ctx.globalCompositeOperation = 'overlay'; ctx.globalAlpha = 0.14; ctx.drawImage(mc, 0, 0, w, h); ctx.restore(); }
+      } catch (_) {}
     });
     woodTex.wrapS = woodTex.wrapT = THREE.RepeatWrapping; woodTex.repeat.set(1, 3); woodTex.anisotropy = 8;
     // normal map: board grooves + long grain ripples (subtle, reacts to the pin-deck spot and ceiling pools)
@@ -2646,10 +2751,15 @@ export class BowlingGame {
       x.putImageData(img, 0, 0);
       const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.NoColorSpace; t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; t.anisotropy = 4; return t;
     })();
+    // v2.0 — Oiled Wood 극한 파라미터: clearcoat 1.0 + 오일 패턴 기반 clearcoatRoughnessMap(G) · 앞/중간 ~0.05 거울 → 백엔드 매트 + anisotropy
+    const oilMaskTex = this._buildOilMaskTex();
     const laneMat = new THREE.MeshPhysicalMaterial({
       map: woodTex, normalMap: laneNormalTex, normalScale: new THREE.Vector2(0.11, 0.11), roughnessMap: roughTex, roughness: 1.0, metalness: 0.0,
-      clearcoat: 0.25, clearcoatRoughness: 0.42, envMap: this.moodyEnv || null, envMapIntensity: 0.22,
-      color: 0xffffff,
+      clearcoat: 1.0, clearcoatRoughness: 1.0, clearcoatRoughnessMap: oilMaskTex,
+      anisotropy: 0.65, anisotropyRotation: 0.0,
+      envMap: this.matEnv || null, envMapIntensity: 0.10,
+      specularColor: new THREE.Color(0xffa850), specularIntensity: 0.55,
+      color: 0xb07c48,
     });
     this.laneOverlayMat = laneMat;
     this.laneRoughTex = roughTex; this.laneNormalTex = laneNormalTex;
@@ -2682,20 +2792,21 @@ export class BowlingGame {
     });
     decalTex.anisotropy = 8;
     const decalMat = new THREE.MeshBasicMaterial({ map: decalTex, transparent: true, depthWrite: false, toneMapped: false });
+    this.amberDecals = [];
     for (const cx of centers) {
       const d = new THREE.Mesh(new THREE.PlaneGeometry(LANE.width, 6.2), decalMat);
-      d.rotation.x = -Math.PI / 2; d.position.set(cx, 0.0052, -3.1); d.renderOrder = 2; this.scene.add(d);
+      d.rotation.x = -Math.PI / 2; d.position.set(cx, 0.0052, -3.1); d.renderOrder = 2; this.scene.add(d); this.amberDecals.push(d);
     }
     // warm amber approach floor (foul line → ball return) so the bowler stands on oiled maple too
     try {
       const appMap = woodTex.clone(); appMap.needsUpdate = true; appMap.wrapS = appMap.wrapT = THREE.RepeatWrapping; appMap.repeat.set(14, 1.4);
-      const appMat = new THREE.MeshPhysicalMaterial({ map: appMap, color: 0xd8b98c, roughness: 0.52, metalness: 0.0, clearcoat: 0.2, clearcoatRoughness: 0.4, envMap: this.moodyEnv || null, envMapIntensity: 0.2 });
+      const appMat = new THREE.MeshPhysicalMaterial({ map: appMap, color: 0xd8b98c, roughness: 0.52, metalness: 0.0, clearcoat: 0.2, clearcoatRoughness: 0.4, envMap: this.matEnv || null, envMapIntensity: 0.2 });
       const ap = new THREE.Mesh(new THREE.PlaneGeometry(7.75, 1.88), appMat);
       ap.rotation.x = -Math.PI / 2; ap.position.set(0.94, 0.0032, 0.95); ap.receiveShadow = true; ap.renderOrder = 1;
       this.scene.add(ap);
     } catch (_) {}
     // glossy dark-metal gutter channels (half-pipe look: bottom + two side walls), metalness 0.7 · roughness 0.3
-    const gutMat = new THREE.MeshPhysicalMaterial({ color: 0x232830, metalness: 0.7, roughness: 0.3, clearcoat: 0.4, clearcoatRoughness: 0.18, envMap: this.moodyEnv || null, envMapIntensity: 0.9 });
+    const gutMat = new THREE.MeshPhysicalMaterial({ color: 0x232830, metalness: 0.7, roughness: 0.3, clearcoat: 0.4, clearcoatRoughness: 0.18, envMap: this.matEnv || null, envMapIntensity: 0.9 });
     this.gutterMat = gutMat;
     const GLEN = 19.5, GZC = -GLEN / 2;
     const gBot = new THREE.BoxGeometry(0.235, 0.012, GLEN);
@@ -2758,7 +2869,8 @@ export class BowlingGame {
       composer.addPass(new RenderPass(this.scene, this.camera));
       // v1.6: very restrained bloom — high threshold & much lower strength so white pins keep their red stripes
       // and wood grain instead of blowing out to white; only true highlights / neon tips glow faintly.
-      const bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.055, 0.16, 2.75);
+      // v2.0 절제된 Bloom: 높은 threshold · 넓은 radius · 낮은 strength — 흰 핀은 날리지 않고 네온/LED/램프에만 은은하게
+      const bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.05, 0.55, 2.8);
       composer.addPass(bloom);
       composer.addPass(new OutputPass());
       const cpass = makeCinematicPass({ vignette: 0.28, grain: 0.028 });
@@ -2780,13 +2892,22 @@ export class BowlingGame {
   render(renderer) {
     const shot = !!(this.zoom || this.show);
     this._setShotOcclusion(shot);
-    if (!shot && this.composer && this.gfxHigh !== false && !this.bloomBroken) {
+    const composerOn = !shot && !!this.composer && this.gfxHigh !== false && !this.bloomBroken;
+    // v2.0: 반사 패스 전에 메인 컴포저 렌더로 머티리얼 프로그램을 먼저 정상 컴파일해 둔다.
+    // (첫 프레임부터 거울 카메라로 씬을 먼저 그리면 일부 렌더러에서 머티리얼 program이 깨진 상태로 캐시된다)
+    const planarOn = composerOn && this._composerWarm && this.planarRefl && this.planarRefl.enabled;
+    if (planarOn) {
+      try { this.planarRefl.update(renderer, this.scene, this.camera); }
+      catch (e) { console.warn('[bowling] planar reflection failed — off', e); try { this.planarRefl.enabled = false; this.planarRefl.mesh.visible = false; } catch (_) {} }
+    } else if (this.planarRefl) this.planarRefl.mesh.visible = false;
+    if (composerOn) {
       try {
         if (this.cinemaPass) this.cinemaPass.uniforms.uTime.value = (typeof performance !== 'undefined' ? performance.now() : 0) * 0.001;
-        this.composer.render(); return;
+        this.composer.render(); this._composerWarm = true; return;
       }
       catch (e) { console.warn('[bowling] composer render failed — fallback', e); this.bloomBroken = true; }
     }
+    this._composerWarm = false;
     renderer.render(this.scene, this.camera);
   }
 
@@ -2980,6 +3101,62 @@ export class BowlingGame {
     } catch (e) { console.warn('[bowling] oil map unavailable', e); }
   }
 
+  /** v2.0 — 오일 패턴 마스크 캔버스 (R = 평면 반사 강도 · G = clearcoat roughness · B = base roughness) */
+  _buildOilMaskTex() {
+    if (this.oilMaskCanvas) return this.oilMaskTex;
+    const c = document.createElement('canvas'); c.width = 128; c.height = 512;
+    this.oilMaskCanvas = c;
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.NoColorSpace; tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping; tex.anisotropy = 4;
+    this.oilMaskTex = tex;
+    this._paintOilMask(this.oil || 'house');
+    return tex;
+  }
+
+  _paintOilMask(oil) {
+    const c = this.oilMaskCanvas; if (!c) return;
+    const O = OIL_PATTERNS[oil] || OIL_PATTERNS.house;
+    const ctx = c.getContext('2d'), W = c.width, H = c.height;
+    const img = ctx.createImageData(W, H);
+    const L = LANE.length;
+    const OIL_END = O.oilEndZ, TRANS_END = O.oilTransitionZ;
+    let rs = 0x2027; const rnd = () => { rs = (Math.imul(rs, 1664525) + 1013904223) >>> 0; return rs / 4294967296; };
+    const boards = 39; const boardBias = new Float32Array(boards); for (let i = 0; i < boards; i++) boardBias[i] = (rnd() - 0.5) * 10;
+    for (let y = 0; y < H; y++) {
+      const z = -(1 - y / H) * L;   // canvas top = pin deck (uv v=1) · bottom = foul line (v=0)
+      for (let x = 0; x < W; x++) {
+        const u = x / W; const cx = Math.abs(u - 0.5) * 2; const bi = Math.min(boards - 1, Math.floor(u * boards));
+        const crown = Math.pow(cx, 1.6);
+        const streak = (rnd() - 0.5) * 3;
+        let g, refl, base;
+        if (z >= OIL_END) {
+          g = 13 + 9 * crown + boardBias[bi] * 0.3 + streak * 0.15;
+          refl = 242 - 40 * crown + boardBias[bi] * 1.0;
+          base = 42 + 32 * crown + boardBias[bi] + streak;
+        } else if (z >= TRANS_END) {
+          const k = (OIL_END - z) / (OIL_END - TRANS_END);
+          const gOil = 13 + 9 * crown + boardBias[bi] * 0.3;
+          g = gOil + (182 - gOil) * k;
+          const rOil = 242 - 40 * crown;
+          refl = rOil + (26 - rOil) * k;
+          const bOil = 42 + 32 * crown + boardBias[bi];
+          base = bOil + (152 + boardBias[bi] - bOil) * k;
+        } else {
+          g = 182 + boardBias[bi] * 1.2 + streak;
+          refl = 26 + (x % 3) * 3;
+          base = 152 + boardBias[bi];
+        }
+        const i = (y * W + x) * 4;
+        img.data[i] = Math.max(0, Math.min(255, refl | 0));
+        img.data[i + 1] = Math.max(0, Math.min(255, g | 0));
+        img.data[i + 2] = Math.max(0, Math.min(255, base | 0));
+        img.data[i + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    if (this.oilMaskTex) this.oilMaskTex.needsUpdate = true;
+  }
+
   _paintOilMap(oil) {
     const c = this.oilMapCanvas; if (!c) return;
     const ctx = c.getContext('2d'), W = c.width, H = c.height;
@@ -3008,6 +3185,8 @@ export class BowlingGame {
     ctx.fillStyle = 'rgba(255,255,255,0.92)'; ctx.font = 'bold 30px "Arial Narrow", Arial, sans-serif';
     ctx.fillText(`${O.name} · ${O.ft} ft`, W / 2, zToY(-4.0));
     if (this.oilMapTex) this.oilMapTex.needsUpdate = true;
+    // v2.0: 같은 오일 패턴으로 clearcoat roughness · 평면 반사 강도 마스크 갱신
+    try { this._paintOilMask(oil); if (this.planarRefl && this.oilMaskTex) this.planarRefl.setMask(this.oilMaskTex); } catch (_) {}
   }
 
   /** v1.9 — toggle the oil heatmap overlay. Returns true when it is now visible. */
@@ -3028,6 +3207,8 @@ export class BowlingGame {
     this.gfxHigh = !!high;
     if (this.bloomPass) this.bloomPass.enabled = this.gfxHigh;
     this._applyGfxV17();
+    // v2.0: 그래픽 낮음 → 실시간 평면 반사 자동 OFF
+    if (this.planarRefl) { this.planarRefl.enabled = this.gfxHigh; if (!this.gfxHigh) this.planarRefl.mesh.visible = false; }
     const sz = this.gfxHigh ? (this.app.isMobile ? 1024 : 2048) : 1024;
     if (this.keyDir && this.keyDir.shadow && this.keyDir.shadow.mapSize.x !== sz) {
       this.keyDir.shadow.mapSize.set(sz, sz);
@@ -3059,6 +3240,12 @@ export class BowlingGame {
         this.composer.setSize(w, h);
         if (this.bloomPass) this.bloomPass.setSize(Math.max(2, Math.round(w * pr * 0.5)), Math.max(2, Math.round(h * pr * 0.5)));
         if (this.cinemaPass) this.cinemaPass.uniforms.uResolution.value.set(Math.max(1, Math.round(w * pr)), Math.max(1, Math.round(h * pr)));
+      } catch (_) {}
+    }
+    if (this.planarRefl) {
+      try {
+        const pr = Math.min(window.devicePixelRatio || 1, (w < 800 || h < 520) ? 1.25 : 1.6);
+        this.planarRefl.setSize(w, h, pr);
       } catch (_) {}
     }
   }

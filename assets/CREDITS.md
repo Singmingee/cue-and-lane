@@ -200,3 +200,18 @@ AI 생성물 0건. LottieFiles에서 내려받은 GIF 35종을 결과별 랜덤 
 | turkey_egg_hatch.mp4 | TURKEY1 | TURKEY (3연속) | TURKEY 부화 |
 
 > v1.6~v1.8에서 쓰던 LottieFiles 전광판 클립 35종(Lottie Simple License)은 v1.9에서 이 레트로 세트로 전면 교체되었습니다. `assets/crt/funny/*.mp4`(구 클립)는 참고용으로 남겨 두었습니다.
+
+
+## v2.0 추가 — CC0 HDRI / PBR (로컬 저장, 2027-01-02)
+- **HDRI**
+  - `assets/env/pub_billiard.hdr` — Poly Haven **Billiard Hall** (`billiard_hall`, 1K HDR) — https://polyhaven.com/a/billiard_hall — CC0
+  - `assets/env/bowling_alley.hdr` — Poly Haven **Cinema Lobby** (`cinema_lobby`, 1K HDR) — https://polyhaven.com/a/cinema_lobby — CC0 (네온 실내 로비 HDRI를 볼링장 환경광으로 사용)
+- **PBR 텍스처 (1K JPG, 각 color/normal/rough 3종)**
+  - `assets/textures/walnut_*` — Poly Haven **Dark Wood** (`dark_wood`) — https://polyhaven.com/a/dark_wood — CC0
+  - `assets/textures/leather_*` — Poly Haven **Brown Leather** (`brown_leather`) — https://polyhaven.com/a/brown_leather — CC0
+  - `assets/textures/brick_*` — Poly Haven **Brick Wall 10** (`brick_wall_10`) — https://polyhaven.com/a/brick_wall_10 — CC0
+  - `assets/textures/floor_*` — Poly Haven **Dark Wooden Planks** (`dark_wooden_planks`) — https://polyhaven.com/a/dark_wooden_planks — CC0
+  - `assets/textures/maple_*` — Poly Haven **Oak Wood Planks** (`oak_wood_planks`) — https://polyhaven.com/a/oak_wood_planks — CC0
+  - `assets/textures/felt_*` — ambientCG **Fabric 086** (`Fabric086`) — https://ambientcg.com/a/Fabric086 — CC0
+- **자체 생성 마스크** — `oil_pattern_mask.png`, `ball_scratch_roughness.png`, `pin_wear_roughness.png` (프로젝트 생성)
+- 상세: 루트 `THIRD_PARTY_NOTICES.md` · `assets/TEXTURE_GUIDE.md`

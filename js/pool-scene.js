@@ -4,14 +4,16 @@
  */
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/jsm/loaders/GLTFLoader.js';
-import { PoolPhysics, makePocketTable, makeCaromTable, powerToSpeed, speedToPower } from './pool-physics.js?v=1.9.6';
-import { PoolRules, chooseAIShot, POOL_MODES, POCKET_LABELS as POCKET_NAMES, isSolid, isStripe } from './pool-rules.js?v=1.9.6';
-import { CUE_SKINS, findSkin } from './skins.js?v=1.9.6';
+import { PoolPhysics, makePocketTable, makeCaromTable, powerToSpeed, speedToPower } from './pool-physics.js?v=2.0';
+import { PoolRules, chooseAIShot, POOL_MODES, POCKET_LABELS as POCKET_NAMES, isSolid, isStripe } from './pool-rules.js?v=2.0';
+import { CUE_SKINS, findSkin } from './skins.js?v=2.0';
 import { EffectComposer } from '../vendor/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from '../vendor/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from '../vendor/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from '../vendor/jsm/postprocessing/OutputPass.js';
-import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=1.9.6';
-import { spatialFromCamera, hapticPatternFor } from './audio.js?v=1.9.6';
+import { makeCinematicPass, ParticlePool, DustMotes, makeLightCone } from './cinema.js?v=2.0';
+import { tiled } from './pbr-env.js?v=2.0';
+import { spatialFromCamera, hapticPatternFor } from './audio.js?v=2.0';
 
 export const FELT_Y = 0.7614; // measured felt surface height of pool_table.glb (metres)
 // v1.2 cue power curve lives in pool-physics.js (powerToSpeed / speedToPower) so Node tests can import it
@@ -188,13 +190,15 @@ export class PoolGame {
   async init(onProgress) {
     const R = this.app.renderer;
     this.gfxHigh = !(this.app && this.app.gfxLow);
-    this.scene.environment = this.app.envMap;
-    this.scene.background = this.app.envMap;
+    const envPool = (this.app.envMaps && this.app.envMaps.pool && this.app.envMaps.pool.texture) || this.app.envMap;
+    this.scene.environment = envPool;
+    this.scene.background = envPool;
+    this.envSource = (this.app.envMaps && this.app.envMaps.pool && this.app.envMaps.pool.source) || 'legacy';
     this._envBg = this.scene.background;
     this._topBg = new THREE.Color(0x120f0c);   // v1.5: seam-free solid backdrop for the straight-down TOP view
     this._topBgActive = false;
     this.scene.backgroundBlurriness = 0.0;
-    this.scene.environmentIntensity = 0.55;
+    this.scene.environmentIntensity = 0.45;
     this.scene.backgroundIntensity = 0.45;   // v1.4: dimmer hall so the warm pool-table light carries the scene
     // ---- load GLBs in parallel (v1.8: real byte progress → loading % gauge)
     const loader = new GLTFLoader();
@@ -267,17 +271,17 @@ export class PoolGame {
       g.computeBoundingSphere();
       // v1.4: glass-like phenolic resin — MeshPhysicalMaterial (roughness 0.04 · clearcoat 1 · clearcoatRoughness 0.02 · env 1.2)
       const src = o.material;
+      // v2.0 Resin 극한 파라미터: metalness 0 · roughness ≤ 0.05 · envMapIntensity ≥ 1.5 + 미세 사용 스크래치 roughnessMap
+      const scratch = (this.app.pbr && this.app.pbr.ballScratch) || null;
       const mat = new THREE.MeshPhysicalMaterial({
         map: src.map || null, color: src.color ? src.color.clone() : new THREE.Color(0xffffff),
-        roughness: 0.04, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.02, envMapIntensity: 1.2,
-        specularIntensity: 1.0,
+        roughness: 0.05, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.02, envMapIntensity: 1.6,
+        specularIntensity: 1.0, roughnessMap: scratch || null,
       });
       // v1.9: international standard colour feel — cobalt 2 · deep crimson 3 · deep purple 4/12 · vivid orange 5 · burgundy 7.
-      // A multiply tint deepens those hues, and a softer roughness / lower env intensity tames the harsh vertical
-      // HDRI stripe reflections into a smooth pub/studio sheen.
       const BALL_TINT = { 2: 0xb6c8ff, 3: 0xffb9a8, 4: 0xbfa8ff, 12: 0xbfa8ff, 5: 0xffd9a8, 7: 0xff9a9a };
       if (BALL_TINT[id]) mat.color = new THREE.Color(BALL_TINT[id]);
-      mat.roughness = 0.10; mat.clearcoat = 0.9; mat.clearcoatRoughness = 0.08; mat.envMapIntensity = 0.62; mat.specularIntensity = 0.7;
+      mat.roughness = 0.05; mat.metalness = 0.0; mat.clearcoat = 1.0; mat.clearcoatRoughness = 0.02; mat.envMapIntensity = 1.6;
       this.templates[id] = { geometry: g, material: mat, radius };
     });
     // ---- procedural balls (cue ball + carom balls)
@@ -312,6 +316,8 @@ export class PoolGame {
     this._buildPoolUE5();
     // ---- v1.7 Steam-indie PBR resurface · diamond sights · volumetric dust/cones · pooled particles
     this._buildPoolV17();
+    // ---- v2.0 실존 소품(초크 큐브 · 램프 발광부 · 큐 랙 실루엣 · 바닥)
+    try { this._buildV20Props(); } catch (e) { console.warn('[pool] v2.0 props skipped', e); }
     // ---- ball sprite pool
     this.ballRoot = new THREE.Group(); this.scene.add(this.ballRoot);
     this.ready = true;
@@ -325,12 +331,15 @@ export class PoolGame {
     const feltMap = tex.felt.clone(); feltMap.needsUpdate = true; feltMap.wrapS = feltMap.wrapT = THREE.RepeatWrapping; feltMap.repeat.set(5, 10);
     const feltN = tex.feltN.clone(); feltN.needsUpdate = true; feltN.wrapS = feltN.wrapT = THREE.RepeatWrapping; feltN.repeat.set(5, 10);
     const feltBump = this._feltBumpTex ? this._feltBumpTex(5, 10) : null;
-    const feltMat = new THREE.MeshStandardMaterial({ map: feltMap, normalMap: feltN, bumpMap: feltBump, bumpScale: 0.015, color: 0x2a6a9e, roughness: 0.9, metalness: 0.0, normalScale: new THREE.Vector2(0.5, 0.5) });
-    const cushionMat = new THREE.MeshStandardMaterial({ map: feltMap, normalMap: feltN, color: 0x225d8c, roughness: 0.9, metalness: 0.0 });
-    const woodMap = tex.wood.clone(); woodMap.needsUpdate = true; woodMap.wrapS = woodMap.wrapT = THREE.RepeatWrapping; woodMap.repeat.set(2, 2);
-    const woodN = tex.woodN.clone(); woodN.needsUpdate = true; woodN.wrapS = woodN.wrapT = THREE.RepeatWrapping; woodN.repeat.set(2, 2);
-    const woodMat = new THREE.MeshPhysicalMaterial({ map: woodMap, normalMap: woodN, color: 0x7a4a26, roughness: 0.35, metalness: 0.05, clearcoat: 0.4, clearcoatRoughness: 0.2, envMapIntensity: 0.9 });
-    const darkWood = new THREE.MeshPhysicalMaterial({ map: woodMap, normalMap: woodN, color: 0x4a2a14, roughness: 0.4, clearcoat: 0.25, clearcoatRoughness: 0.25 });
+    // v2.0 Wool Felt 극한 파라미터: MeshPhysicalMaterial · roughness ≥ 0.85 · sheen 활성 + CC0 미세 보풀 normal
+    const P = this.app.pbr || {};
+    const cc0FeltN = tiled(P.feltNormal, 6, 12);
+    const feltMat = new THREE.MeshPhysicalMaterial({ map: feltMap, normalMap: cc0FeltN || feltN, bumpMap: feltBump, bumpScale: 0.015, color: 0x2a6a9e, roughness: 1.0, metalness: 0.0, normalScale: new THREE.Vector2(cc0FeltN ? 0.6 : 0.5, cc0FeltN ? 0.6 : 0.5), sheen: 1.0, sheenRoughness: 0.85, sheenColor: new THREE.Color(0x1c3f66), envMapIntensity: 0.12 });
+    const cushionMat = new THREE.MeshPhysicalMaterial({ map: feltMap, normalMap: cc0FeltN || feltN, color: 0x225d8c, roughness: 1.0, metalness: 0.0, normalScale: new THREE.Vector2(0.5, 0.5), sheen: 1.0, sheenRoughness: 0.85, sheenColor: new THREE.Color(0x183a60), envMapIntensity: 0.12 });
+    const woodMap = tiled(P.walnutColor, 5, 5) || (() => { const m = tex.wood.clone(); m.needsUpdate = true; m.wrapS = m.wrapT = THREE.RepeatWrapping; m.repeat.set(2, 2); return m; })();
+    const woodN = tiled(P.walnutNormal, 5, 5) || (() => { const m = tex.woodN.clone(); m.needsUpdate = true; m.wrapS = m.wrapT = THREE.RepeatWrapping; m.repeat.set(2, 2); return m; })();
+    const woodMat = new THREE.MeshPhysicalMaterial({ map: woodMap, normalMap: woodN, color: 0xb98a68, roughness: 0.42, metalness: 0.0, clearcoat: 0.55, clearcoatRoughness: 0.16, envMapIntensity: 1.0 });
+    const darkWood = new THREE.MeshPhysicalMaterial({ map: woodMap, normalMap: woodN, color: 0x6a4630, roughness: 0.48, metalness: 0.0, clearcoat: 0.35, clearcoatRoughness: 0.22, envMapIntensity: 0.8 });
     const add = (geo, mat, x, y, z, cast = true) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = cast; m.receiveShadow = true; g.add(m); return m; };
     // bed
     add(new THREE.BoxGeometry(W + 0.1, 0.04, L + 0.1), feltMat, 0, -0.02, 0, false);
@@ -583,7 +592,10 @@ export class PoolGame {
     // 1) v1.7 — deep tournament-green WOOL BAIZE: procedural CanvasTexture Albedo + Normal + Roughness
     //    (micro-fuzz · directional nap · slight colour variation · chalk wear at the break spot · head string & spots)
     const bz = this._buildBaizeTextures();
-    const clothMat = new THREE.MeshStandardMaterial({ map: bz.map, normalMap: bz.normalMap, normalScale: new THREE.Vector2(0.34, 0.34), roughnessMap: bz.roughnessMap, roughness: 1.0, metalness: 0.0, color: 0xffffff, envMapIntensity: 0.14 });
+    const P = this.app.pbr || {};
+    const cc0FeltN = tiled(P.feltNormal, 2.4, 4.8);
+    // v2.0 Wool Felt 극한 파라미터: MeshPhysicalMaterial · roughness ≥ 0.85 · sheen 활성 + CC0 미세 보풀 normal + 절제된 bump
+    const clothMat = new THREE.MeshPhysicalMaterial({ map: bz.map, normalMap: cc0FeltN || bz.normalMap, normalScale: new THREE.Vector2(cc0FeltN ? 0.8 : 0.34, cc0FeltN ? 0.8 : 0.34), bumpMap: bz.bumpMap || null, bumpScale: 0.012, roughnessMap: bz.roughnessMap, roughness: 1.0, metalness: 0.0, color: 0xffffff, envMapIntensity: 0.10, sheen: 1.0, sheenRoughness: 0.85, sheenColor: new THREE.Color(0x1f4f33) });
     this.poolClothMat = clothMat;
     const cloth = new THREE.Mesh(new THREE.PlaneGeometry(T.hx * 2, T.hz * 2), clothMat);
     cloth.rotation.x = -Math.PI / 2; cloth.position.set(0, FELT_Y + 0.0012, 0); cloth.receiveShadow = true; cloth.renderOrder = 1;
@@ -627,7 +639,10 @@ export class PoolGame {
     // v1.9: matte aged leather/rubber rim (no more glossy highlights) + subdued brass trim
     const metalMat = new THREE.MeshStandardMaterial({ color: 0x9c7a3c, roughness: 0.46, metalness: 0.55, envMapIntensity: 0.55 });
     this.pocketMetalMat = metalMat;
-    const leatherMat = new THREE.MeshStandardMaterial({ color: 0x17100c, roughness: 0.94, metalness: 0.0, envMapIntensity: 0.12 });
+    // v2.0 무광 에이징 가죽: CC0 brown_leather (albedo + normal) → 어둡게 틴트한 매트 가죽 포켓 림
+    const leaMap = tiled(P.leatherColor, 3, 2);
+    const leaN = tiled(P.leatherNormal, 3, 2);
+    const leatherMat = new THREE.MeshPhysicalMaterial({ color: leaMap ? 0x4a352b : 0x17100c, map: leaMap || null, normalMap: leaN || null, normalScale: new THREE.Vector2(0.65, 0.65), roughness: 0.94, metalness: 0.0, envMapIntensity: 0.2, sheen: leaMap ? 0.35 : 0.0, sheenRoughness: 0.85, sheenColor: new THREE.Color(0x6a5142) });
     this.pocketLeatherMat = leatherMat;
     const throatMat = new THREE.MeshBasicMaterial({ color: 0x020303, toneMapped: false });
     for (const pk of T.pockets) {
@@ -753,6 +768,11 @@ export class PoolGame {
       a.fillStyle = rnd() < 0.5 ? `rgba(210,255,225,${(0.018 + rnd() * 0.04).toFixed(3)})` : `rgba(0,20,10,${(0.02 + rnd() * 0.045).toFixed(3)})`;
       a.fillRect(gx, gy, 1 + rnd() * 1.2, 1 + rnd() * 1.2);
     }
+    // v2.0: CC0 Fabric086 felt(ambientCG)를 albedo에 미세 섬유 결로 합성 (overlay · 낮은 알파)
+    try {
+      const fc = this.app.pbr && this.app.pbr.feltColor && this.app.pbr.feltColor.image;
+      if (fc && fc.width) { a.save(); a.globalCompositeOperation = 'overlay'; a.globalAlpha = 0.30; a.drawImage(fc, 0, 0, W, H); a.restore(); }
+    } catch (_) {}
     const spot = (x, z, r, alpha) => {
       const g = a.createRadialGradient(px(x), py(z), 0, px(x), py(z), r);
       g.addColorStop(0, `rgba(230,240,230,${alpha})`); g.addColorStop(0.65, `rgba(230,240,230,${(alpha * 0.55).toFixed(3)})`); g.addColorStop(1, 'rgba(230,240,230,0)');
@@ -822,6 +842,17 @@ export class PoolGame {
   /** v1.7 — procedural varnished walnut / mahogany PBR maps for the wooden frame & rails. Grain runs along U. */
   _buildWalnutTextures() {
     if (this._walnut) return this._walnut;
+    // v2.0: CC0 월넛/마호가니 원목 (Poly Haven dark_wood 1K) — 있으면 실제 원목 맵 사용, 없으면 아래 절차적 폴백
+    const P = this.app.pbr || {};
+    if (P.walnutColor) {
+      const map = P.walnutColor.clone(); map.needsUpdate = true; map.wrapS = map.wrapT = THREE.RepeatWrapping; map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 8;
+      const normalMap = P.walnutNormal ? P.walnutNormal.clone() : null;
+      if (normalMap) { normalMap.needsUpdate = true; normalMap.wrapS = normalMap.wrapT = THREE.RepeatWrapping; normalMap.colorSpace = THREE.NoColorSpace; normalMap.anisotropy = 4; }
+      const roughnessMap = P.walnutRough ? P.walnutRough.clone() : null;
+      if (roughnessMap) { roughnessMap.needsUpdate = true; roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping; roughnessMap.colorSpace = THREE.NoColorSpace; roughnessMap.anisotropy = 4; }
+      this._walnut = { map, normalMap, roughnessMap, source: 'cc0' };
+      return this._walnut;
+    }
     const W = 512, H = 256;
     let s = 0x77a1c0; const rnd = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
     const alb = document.createElement('canvas'); alb.width = W; alb.height = H;
@@ -952,7 +983,9 @@ export class PoolGame {
       cgeo.setAttribute('uv', new THREE.Float32BufferAttribute(cUv, 2));
       cgeo.computeBoundingSphere();
       const bz = this._baize || this._buildBaizeTextures();
-      const cushMat = new THREE.MeshStandardMaterial({ map: bz.map, normalMap: bz.normalMap, normalScale: new THREE.Vector2(0.42, 0.42), roughnessMap: bz.roughnessMap, roughness: 1.0, metalness: 0.0, color: 0xe6efe6, envMapIntensity: 0.12 });
+      const P2 = this.app.pbr || {};
+      const cc0FeltNC = tiled(P2.feltNormal, 4.0, 2.2);
+      const cushMat = new THREE.MeshPhysicalMaterial({ map: bz.map, normalMap: cc0FeltNC || bz.normalMap, normalScale: new THREE.Vector2(cc0FeltNC ? 0.85 : 0.42, cc0FeltNC ? 0.85 : 0.42), roughnessMap: bz.roughnessMap, roughness: 1.0, metalness: 0.0, color: 0xe6efe6, envMapIntensity: 0.10, sheen: 1.0, sheenRoughness: 0.85, sheenColor: new THREE.Color(0x1d4a30) });
       this.cushionClothMat = cushMat;
       const cush = new THREE.Mesh(cgeo, cushMat);
       cush.receiveShadow = true; cush.castShadow = false; cush.renderOrder = 1;
@@ -968,8 +1001,8 @@ export class PoolGame {
       wgeo.computeBoundingSphere();
       const wt = this._walnut || this._buildWalnutTextures();
       const walnutMat = new THREE.MeshPhysicalMaterial({
-        map: wt.map, normalMap: wt.normalMap, normalScale: new THREE.Vector2(0.32, 0.32), roughnessMap: wt.roughnessMap,
-        roughness: 1.0, metalness: 0.0, clearcoat: 0.16, clearcoatRoughness: 0.48, envMapIntensity: 0.55, color: 0xffffff,
+        map: wt.map, normalMap: wt.normalMap, normalScale: new THREE.Vector2(0.4, 0.4), roughnessMap: wt.roughnessMap,
+        roughness: wt.source === 'cc0' ? 0.9 : 1.0, metalness: 0.0, clearcoat: 0.55, clearcoatRoughness: 0.16, envMapIntensity: 1.05, color: 0xffffff,
       });
       this.poolWoodMat = walnutMat;
       // NOTE: the GLB mesh sits deep inside a rotated/scaled node hierarchy — the remapped geometry is already in
@@ -1019,16 +1052,90 @@ export class PoolGame {
     };
   }
 
+  /** v2.0 — 실존 환경 소품: 레일 구석 파란 초크 큐브 · 램프 갓 발광부 · 뒷벽 큐 랙 실루엣 · CC0 빈티지 벽돌/원목 바닥 */
+  _buildV20Props() {
+    const P = this.app.pbr || {};
+    const g = new THREE.Group(); g.name = 'PoolV20Props'; this.scene.add(g); this.propsV20 = g;
+    // 1) 파란 초크 큐브 (당구장 레일 구석) + 초크 가루 자국
+    const chalkMat = new THREE.MeshPhysicalMaterial({ color: 0x1e63d6, roughness: 0.92, metalness: 0.0, clearcoat: 0.05, clearcoatRoughness: 0.9, envMapIntensity: 0.25, sheen: 0.4, sheenColor: new THREE.Color(0x7fb0ff), sheenRoughness: 0.9 });
+    const chalk = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.021, 0.024), chalkMat);
+    const cx = 0.652, cz = -1.05;
+    chalk.position.set(cx, 0.8158 + 0.0105, cz); chalk.rotation.y = 0.35; chalk.castShadow = true; chalk.receiveShadow = true; g.add(chalk);
+    const dustTex = makeCanvasTex(64, 64, (x, w, h) => {
+      const gr = x.createRadialGradient(w / 2, h / 2, 2, w / 2, h / 2, w / 2);
+      gr.addColorStop(0, 'rgba(40,110,230,0.42)'); gr.addColorStop(0.6, 'rgba(40,110,230,0.16)'); gr.addColorStop(1, 'rgba(40,110,230,0)');
+      x.fillStyle = gr; x.fillRect(0, 0, w, h);
+    });
+    const smudge = new THREE.Mesh(new THREE.PlaneGeometry(0.10, 0.10), new THREE.MeshBasicMaterial({ map: dustTex, transparent: true, depthWrite: false, toneMapped: false, opacity: 0.8 }));
+    smudge.rotation.x = -Math.PI / 2; smudge.position.set(cx + 0.012, 0.8168, cz + 0.03); g.add(smudge);
+    this.chalkCube = chalk;
+    // 2) 펜던트 램프 갓 아래 실제 발광부 (따뜻한 전구 3개)
+    const bulbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffe4b8).multiplyScalar(2.6), toneMapped: true, side: THREE.DoubleSide });
+    this.lampBulbs = [];
+    for (const z of [-0.62, 0, 0.62]) {
+      const bulb = new THREE.Mesh(new THREE.CircleGeometry(0.085, 24), bulbMat);
+      bulb.rotation.x = Math.PI / 2; bulb.position.set(0, FELT_Y + 1.02, z);
+      g.add(bulb); this.lampBulbs.push(bulb);
+    }
+    // 3) CC0 어두운 원목 바닥 + 빈티지 벽돌 뒷벽 + 큐 랙 실루엣
+    const floorTex = tiled(P.floorColor, 5, 5);
+    if (floorTex) {
+      const floorMat = new THREE.MeshStandardMaterial({ map: floorTex, color: 0x8a7460, roughness: 0.72, metalness: 0.0, envMapIntensity: 0.3 });
+      const floor = new THREE.Mesh(new THREE.PlaneGeometry(9, 9), floorMat);
+      floor.rotation.x = -Math.PI / 2; floor.position.set(0, -0.092, 0); floor.receiveShadow = true;
+      g.add(floor); this.poolFloor = floor;
+    }
+    const wallTex = tiled(P.brickColor, 4.0, 2.0);
+    if (wallTex) {
+      const wallMat = new THREE.MeshStandardMaterial({ map: wallTex, normalMap: tiled(P.brickNormal, 4.0, 2.0), normalScale: new THREE.Vector2(0.7, 0.7), color: 0x5a4a40, roughness: 0.95, metalness: 0.0, envMapIntensity: 0.22 });
+      const wall = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 2.6), wallMat);
+      wall.position.set(0, 1.15, -2.45); g.add(wall); this.poolWall = wall;
+    }
+    const rack = new THREE.Group();
+    const silMat = new THREE.MeshStandardMaterial({ color: 0x140c07, roughness: 0.78, metalness: 0.05, envMapIntensity: 0.25 });
+    const back = new THREE.Mesh(new THREE.BoxGeometry(0.62, 1.25, 0.035), silMat); rack.add(back);
+    const railTop = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.045, 0.07), silMat); railTop.position.set(0, 0.50, 0.03); rack.add(railTop);
+    const railBot = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.045, 0.07), silMat); railBot.position.set(0, -0.36, 0.03); rack.add(railBot);
+    const cueMat = new THREE.MeshStandardMaterial({ color: 0x3a2412, roughness: 0.5, metalness: 0.0, envMapIntensity: 0.35 });
+    for (let i = 0; i < 6; i++) {
+      const c = new THREE.Mesh(new THREE.CylinderGeometry(0.0075, 0.014, 1.42, 8), cueMat);
+      c.position.set(-0.25 + i * 0.10, 0.04, 0.055); c.rotation.z = (i - 2.5) * 0.012; rack.add(c);
+    }
+    rack.position.set(-0.92, FELT_Y + 0.98, -2.42); g.add(rack); this.cueRack = rack;
+  }
+
+  /** v2.0 — GPU 자원 해제 (지오메트리 · 머티리얼 · 텍스처 · 컴포저 렌더타겟) */
+  dispose() {
+    try {
+      this.scene.traverse((o) => {
+        if (o.geometry && o.geometry.dispose) o.geometry.dispose();
+        const ms = Array.isArray(o.material) ? o.material : (o.material ? [o.material] : []);
+        for (const m of ms) {
+          if (!m) continue;
+          for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'bumpMap', 'emissiveMap', 'alphaMap', 'clearcoatRoughnessMap', 'aoMap']) {
+            const t = m[k]; if (t && t.dispose && !t.userData || (t && t.dispose && t.userData && !t.userData.__shared)) { try { t.dispose && t.dispose(); } catch (_) {} }
+          }
+          try { if (m.dispose) m.dispose(); } catch (_) {}
+        }
+      });
+    } catch (_) {}
+    try { if (this.composer && this.composer.dispose) this.composer.dispose(); } catch (_) {}
+    this.composer = null; this.bloomPass = null; this.cinemaPass = null;
+  }
+
   /** v1.7 — post-processing: RenderPass → OutputPass (ACES + sRGB, identical to v1.6 colour) → CinematicPass (vignette + grain). */
   _buildCinema() {
     const renderer = this.app && this.app.renderer; if (!renderer) return;
     const w = this.app.width || innerWidth, h = this.app.height || innerHeight;
     const composer = new EffectComposer(renderer);
     composer.addPass(new RenderPass(this.scene, this.camera));
+    // v2.0 절제된 Bloom: 높은 threshold · 넓은 radius · 낮은 strength — 램프 발광부/사이트 하이라이트에만 미세하게
+    const bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.045, 0.62, 2.4);
+    composer.addPass(bloom);
     composer.addPass(new OutputPass());
     const cpass = makeCinematicPass({ vignette: 0.30, grain: 0.030 });
     composer.addPass(cpass);
-    this.composer = composer; this.cinemaPass = cpass;
+    this.composer = composer; this.bloomPass = bloom; this.cinemaPass = cpass;
     this._sizeComposer(w, h);
   }
 
@@ -1198,7 +1305,7 @@ export class PoolGame {
     let mesh;
     if (id === 0) {
       const geo = new THREE.SphereGeometry(R_POOL, 48, 32);
-      const mat = new THREE.MeshPhysicalMaterial({ map: this.cueBallTex, roughness: 0.16, metalness: 0.0, clearcoat: 0.55, clearcoatRoughness: 0.16, envMapIntensity: 0.4, specularIntensity: 0.45 });
+      const mat = new THREE.MeshPhysicalMaterial({ map: this.cueBallTex, roughness: 0.05, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.02, envMapIntensity: 1.6, specularIntensity: 1.0, roughnessMap: (this.app.pbr && this.app.pbr.ballScratch) || null });
       mesh = new THREE.Mesh(geo, mat);
     } else {
       const tpl = this.templates[id];
@@ -1214,7 +1321,7 @@ export class PoolGame {
     if (this.kind === 'carom') {
       const geo = new THREE.SphereGeometry(R_CAROM, 48, 32);
       const texKey = b.id === 0 ? 'white' : b.id === 1 ? 'yellow' : 'red';
-      const mat = new THREE.MeshPhysicalMaterial({ map: this.plainTex[texKey], roughness: 0.16, metalness: 0.0, clearcoat: 0.55, clearcoatRoughness: 0.16, envMapIntensity: 0.4, specularIntensity: 0.45 });
+      const mat = new THREE.MeshPhysicalMaterial({ map: this.plainTex[texKey], roughness: 0.05, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.02, envMapIntensity: 1.6, specularIntensity: 1.0, roughnessMap: (this.app.pbr && this.app.pbr.ballScratch) || null });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.castShadow = true; mesh.receiveShadow = true;
       return mesh;
@@ -2414,6 +2521,7 @@ export class PoolGame {
     this.gfxHigh = !!high;
     // v1.7: low graphics turns the vignette+grain pass and the volumetric layer OFF (plain render, zero cost)
     try { if (this.cinemaPass) this.cinemaPass.enabled = this.gfxHigh; } catch (_) {}
+    try { if (this.bloomPass) this.bloomPass.enabled = this.gfxHigh; } catch (_) {}
     try { if (this.sparkPool) this.sparkPool.setEnabled(true); if (this.dustPool) this.dustPool.setEnabled(true); } catch (_) {}
     try { this._updateLampVisibility(); } catch (_) {}
     const size = this.gfxHigh ? (this.app.isMobile ? 1024 : 2048) : 1024;

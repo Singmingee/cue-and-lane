@@ -10,9 +10,9 @@
  *
  * All game/coin/shop rules below are pure functions so they run in Node for the unit tests.
  */
-import { FB_BASE } from './net.js?v=1.9.6';
-import { CUE_SKINS, BALL_SKINS, findSkin, skinList } from './skins.js?v=1.9.6';
-import { freshProgress, normalizeProgress, mergeProgress, claimDaily as progClaimDaily, recordMatch as progRecordMatch, claimPassLevel as progClaimPass, clearBoss as progClearBoss, equipTitle as progEquipTitle, kstDateKey } from './progression.js?v=1.9.6';
+import { FB_BASE } from './net.js?v=2.0';
+import { CUE_SKINS, BALL_SKINS, findSkin, skinList } from './skins.js?v=2.0';
+import { freshProgress, normalizeProgress, mergeProgress, claimDaily as progClaimDaily, recordMatch as progRecordMatch, claimPassLevel as progClaimPass, clearBoss as progClearBoss, equipTitle as progEquipTitle, kstDateKey } from './progression.js?v=2.0';
 
 export const USERS_ROOT = '/cue-and-lane/users';
 export const SESSION_KEY = 'cue_lane_session_v1';

@@ -11,7 +11,7 @@
  * The pure helpers (countActivePresence / parsePresence) have no DOM or network so unit tests
  * can check the stale-session rule directly.
  */
-import { FB_BASE } from './net.js?v=1.9.6';
+import { FB_BASE } from './net.js?v=2.0';
 
 export const PRESENCE_ROOT = '/cue-and-lane/presence';
 export const PRESENCE_MAX_AGE_MS = 60000;

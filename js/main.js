@@ -3,20 +3,20 @@
  * redesign UI wiring, in-game HUD, online rooms over Firebase RTDB, toasts.
  */
 import * as THREE from 'three';
-import { HDRLoader } from '../vendor/jsm/loaders/HDRLoader.js';
-import { AudioManager, JINGLE_VOL, setHapticsEnabled, HAPTIC_KEY } from './audio.js?v=1.9.6';
-import { CRT } from './crt.js?v=1.9.6';
-import { PoolGame } from './pool-scene.js?v=1.9.6';
-import { BowlingGame } from './bowling-scene.js?v=1.9.6';
-import { HubStage } from './hub.js?v=1.9.6';
-import { POOL_MODES } from './pool-rules.js?v=1.9.6';
-import * as Net from './net.js?v=1.9.6';
-import { store as accountStore } from './account.js?v=1.9.6';
-import { initAccountUI, refreshAccountUI } from './account-ui.js?v=1.9.6';
-import { initAdmin } from './admin.js?v=1.9.6';
-import { initProgressionUI, refreshProgressUI, maybeShowWhatsNew } from './progression-ui.js?v=1.9.6';
-import { Presence } from './presence.js?v=1.9.6';
-import { countBowlingMarks } from './account.js?v=1.9.6';
+import { loadPbrAssets } from './pbr-env.js?v=2.0';
+import { AudioManager, JINGLE_VOL, setHapticsEnabled, HAPTIC_KEY } from './audio.js?v=2.0';
+import { CRT } from './crt.js?v=2.0';
+import { PoolGame } from './pool-scene.js?v=2.0';
+import { BowlingGame } from './bowling-scene.js?v=2.0';
+import { HubStage } from './hub.js?v=2.0';
+import { POOL_MODES } from './pool-rules.js?v=2.0';
+import * as Net from './net.js?v=2.0';
+import { store as accountStore } from './account.js?v=2.0';
+import { initAccountUI, refreshAccountUI } from './account-ui.js?v=2.0';
+import { initAdmin } from './admin.js?v=2.0';
+import { initProgressionUI, refreshProgressUI, maybeShowWhatsNew } from './progression-ui.js?v=2.0';
+import { Presence } from './presence.js?v=2.0';
+import { countBowlingMarks } from './account.js?v=2.0';
 
 const $ = (id) => document.getElementById(id);
 const show = (el) => el && el.classList.remove('hidden');
@@ -348,15 +348,27 @@ async function boot() {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   app.renderer = renderer;
 
+  // v2.0: WebGL 컨텍스트 손실 방어 — 기본 동작(컨텍스트 포기)을 막고, 복구 신호가 오면 씬을 다시 올린다
+  try {
+    canvas.addEventListener('webglcontextlost', (ev) => {
+      ev.preventDefault(); app.contextLost = true;
+      try { toast('그래픽 장치가 잠시 끊겼어요 — 복구 중…', 2400); } catch (_) {}
+    }, false);
+    canvas.addEventListener('webglcontextrestored', () => {
+      app.contextLost = false;
+      try { location.reload(); } catch (_) {}
+    }, false);
+  } catch (_) {}
+
   // v1.8: real % loading gauge — every boot stage reports its own progress
   loadingCtl.show('시스템 준비');
   loadingCtl.set(4, '환경광 불러오는 중');
-  const hdr = await new HDRLoader().loadAsync('assets/hdr/billiard_hall_1k.hdr');
-  hdr.mapping = THREE.EquirectangularReflectionMapping;
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  app.envMap = pmrem.fromEquirectangular(hdr).texture;
-  app.hdrTexture = hdr;
-  loadingCtl.set(20, '텍스처 준비');
+  // v2.0 — HDRI IBL (pub_billiard.hdr · bowling_alley.hdr) + CC0 PBR 텍스처 세트 (실패 시 절차적/폴백으로 계속)
+  const pbr = await loadPbrAssets(renderer, { onProgress: (f, label) => loadingCtl.span(4, 42, f, label || '환경광 불러오는 중') });
+  app.envMaps = pbr.env; app.pbr = pbr.textures; app.pbrMeta = pbr.meta;
+  app.envMap = (pbr.env.pool && pbr.env.pool.texture) || null;
+  window.__pbr = pbr.meta;
+  loadingCtl.set(44, '텍스처 준비');
 
   const tl = new THREE.TextureLoader();
   const texJobs = [
@@ -366,9 +378,11 @@ async function boot() {
   ];
   let texDone = 0;
   const loadTex = async (name, url, srgb) => {
-    const t = await tl.loadAsync(url); t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy()); app.textures[name] = t;
-    texDone++; loadingCtl.span(20, 42, texDone / texJobs.length, '텍스처 준비');
-    return t;
+    try {
+      const t = await tl.loadAsync(url); t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy()); app.textures[name] = t;
+    } catch (e) { console.warn('[tex] legacy fallback texture missing:', name, url); }
+    texDone++; loadingCtl.span(44, 48, texDone / texJobs.length, '텍스처 준비');
+    return app.textures[name] || null;
   };
   await Promise.all(texJobs.map(([n, u, s]) => loadTex(n, u, s)));
   await app.crt.init();
@@ -420,10 +434,24 @@ async function boot() {
   window.addEventListener('orientationchange', () => setTimeout(onResize, 250));
   try { if (window.visualViewport) window.visualViewport.addEventListener('resize', () => onResize(), { passive: true }); } catch (_) {}
   document.addEventListener('gesturestart', (e) => e.preventDefault());
-  window.addEventListener('pagehide', () => {
+  window.addEventListener('pagehide', (ev) => {
     if (net.code) { try { Net.fb.delKeepalive(`${Net.ROOT}/${net.code}/players/${net.pid}`); } catch (_) {} }
     try { if (accountStore.isSignedIn()) accountStore.flush(); } catch (_) {}
+    // v2.0: 페이지가 완전히 내려갈 때 GPU 자원 정리 (bfcache 보존 페이지는 유지)
+    if (ev && ev.persisted === false) { try { app.dispose(); } catch (_) {} }
   });
+  // v2.0: 명시적 dispose() — 지오메트리/머티리얼/텍스처/렌더타겟/컴포저까지 전부 해제 (누수 방지)
+  app.dispose = () => {
+    try { pool && pool.dispose && pool.dispose(); } catch (_) {}
+    try { bowling && bowling.dispose && bowling.dispose(); } catch (_) {}
+    try { for (const k in app.textures) { const t = app.textures[k]; if (t && t.dispose) t.dispose(); } } catch (_) {}
+    try { for (const k in app.pbr) { const t = app.pbr[k]; if (t && t.dispose) t.dispose(); } } catch (_) {}
+    try { if (app.envMaps) for (const k in app.envMaps) { const e = app.envMaps[k]; if (e && e.texture && e.texture.dispose) e.texture.dispose(); } } catch (_) {}
+    try { if (app.envMap && app.envMap.dispose) app.envMap.dispose(); } catch (_) {}
+    try { if (app.crt && app.crt.dispose) app.crt.dispose(); } catch (_) {}
+    try { renderer.dispose(); } catch (_) {}
+  };
+  window.__app = app;
   onResize();
 
   let last = performance.now();
@@ -452,6 +480,7 @@ async function boot() {
 
 function tick(dt) {
   if (window.__qaPause) return;
+  if (app.contextLost) return;   // v2.0: WebGL 컨텍스트 손실 중에는 아무 것도 그리지 않는다
   // v1.5: no physics step / no 3D render while the tab is hidden (only the active stage is ever stepped below)
   if (typeof document !== 'undefined' && document.hidden) return;
   if (app.crt) app.crt.update(dt);

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
   <meta name="theme-color" content="#0c0e11" />
   <title>CUE &amp; LANE — 3D 당구 · 볼링</title>
-  <link rel="stylesheet" href="css/style.css?v=1.9.6" />
+  <link rel="stylesheet" href="css/style.css?v=2.0" />
   <script type="importmap">
   { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/jsm/" } }
   </script>
@@ -811,17 +811,17 @@
     </div>
   </div>
 
-  <!-- ============ v1.9.6 What's New (버전당 1회) ============ -->
-  <div id="whatsnew-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="v1.9.6 업데이트 안내">
+  <!-- ============ v2.0 What's New (버전당 1회) ============ -->
+  <div id="whatsnew-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-label="v2.0 업데이트 안내">
     <div class="overlay-card prog-card whatsnew-card">
-      <div class="prog-head"><div><p class="kicker">UPDATE v1.9.6</p><h2>새로운 업데이트</h2></div><button class="icon-btn" id="whatsnew-close" aria-label="닫기"><svg class="ic"><use href="#i-close"/></svg></button></div>
+      <div class="prog-head"><div><p class="kicker">UPDATE v2.0</p><h2>새로운 업데이트</h2></div><button class="icon-btn" id="whatsnew-close" aria-label="닫기"><svg class="ic"><use href="#i-close"/></svg></button></div>
       <div class="hairline center"></div>
       <ul class="wn-list">
-        <li><b>볼링 전광판 애니메이션이 확실히 보입니다</b> — 스트라이크·스페어·거터·터키 등 레트로 애니메이션 34종이 3D 모니터에 뜰 때, 화면 후처리(톤매핑·블룸)에 씻겨 창백하게 보이던 문제를 없앴습니다. 이제 영상 원래의 선명한 색 그대로, 모니터 화면을 가득 채워 보여 줍니다.</li>
-        <li><b>애니메이션을 가리던 것들 제거</b> — 재생 중에는 상단 바·미니 점수 스트립·점수표·하단 도크·힌트가 모두 사라지고, 모니터 위 한글 결과 칩과 화면 한가운데의 <b>'스트라이크!' 팝·'+5 코인' 배지</b>도 나타나지 않습니다. 결과 팝과 코인 배지는 애니메이션이 끝나고 카메라가 돌아오면 보여 줍니다.</li>
-        <li><b>더 빠르고 또렷하게</b> — 모니터로 다가가는 카메라 이동이 빨라져 애니메이션 시작과 거의 동시에 크게 보입니다. 마지막 장면 잠시 멈춤 → 검정 페이드아웃 → 점수판 복귀 흐름은 그대로이고, 탭하면 바로 건너뛸 수 있습니다.</li>
-        <li><b>점수판·3D 모니터도 또렷하게</b> — 모니터 점수판이 칙칙한 베이지색으로 뜨던 것을 원래의 짙은 초록 LED 점수판 색으로 되돌렸습니다. 멀리서 보는 3D 모니터의 글자와 테두리도 한결 읽기 쉬워졌습니다.</li>
-        <li><b>모바일 세로 화면·긴 클립</b> — 390×844 세로 화면에서도 애니메이션이 화면 폭에 꽉 차게 선명하게 나오고, 8초가 넘는 긴 클립도 카메라가 중간에 빠지지 않고 끝까지 보여 줍니다.</li>
+        <li><b>실사풍 HDRI 환경광</b> — 당구장과 볼링장 공간의 실제 촬영 환경광(HDRI)을 불러와, 당구공·볼링공·레일·레인에 공간의 빛과 반사가 자연스럽게 맺힙니다.</li>
+        <li><b>고급 PBR 소재로 재질 업그레이드</b> — 당구대 울 천은 벨벳처럼 가장자리가 부드럽게 빛나는 sheen 마감, 볼링 레인은 오일 패턴에 따라 앞·중간 구간은 거울처럼 반짝이고 뒤쪽 드라이 구간은 매트하게 바뀌는 광택, 당구공·볼링공은 미세 사용 스크래치가 들어간 레진 마감으로 바뀌었습니다.</li>
+        <li><b>볼링 레인 실시간 평면 반사</b> — 핀·모니터·네온·조명이 레인에 실시간으로 비칩니다. 오일이 많은 앞·중간 구간은 선명하게, 핀 근처 드라이 구간은 흐리고 은은하게 표현됩니다. (그래픽 높음에서 켜지고, 그래픽 낮음에서는 자동으로 꺼져 부드럽게 유지됩니다)</li>
+        <li><b>현실적인 공간 소품</b> — 당구장에는 레일 구석 파란 초크 큐브, 펜던트 램프 발광부, 뒷벽 큐 랙 실루엣, 먼지 입자가 추가되었고, 볼링장에는 볼 리턴 고무 범퍼·금속 트림·예비 공·스위프 바 금속 프레임과 바닥 접촉 그림자가 보강되었습니다.</li>
+        <li><b>안정성</b> — 그래픽 메모리를 다 쓰고 나면 스스로 정리하고, 그래픽 장치가 잠시 끊겨도 자동으로 복구합니다.</li>
       </ul>
       <div class="overlay-actions"><button class="cta gold-cta" id="whatsnew-close2"><span>확인</span><svg class="ic"><use href="#i-check"/></svg></button></div>
     </div>
@@ -868,6 +868,6 @@
     </div>
   </div>
 
-  <script type="module" src="js/main.js?v=1.9.6"></script>
+  <script type="module" src="js/main.js?v=2.0"></script>
 </body>
 </html>
